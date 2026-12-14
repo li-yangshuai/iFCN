@@ -21,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 2
           sparse-checkout: CMakeLists.txt
           sparse-checkout-cone-mode: false
       - id: version
@@ -34,24 +35,32 @@ jobs:
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
-      - name: Find verified installers for this exact commit
+      - name: Find verified Windows and Ubuntu builds
         id: verified
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A tag can arrive before CI completes, or after its artifacts expire.
-          # In either case build and test the packages here.
-          sha=$(git rev-parse HEAD)
           api="repos/$GITHUB_REPOSITORY/actions"
-          run=$(gh api "$api/workflows/release.yml/runs?event=push&branch=master&head_sha=$sha&status=success&per_page=1" \
-            --jq '.workflow_runs[0].id // empty') || exit 0
-          if [[ "$run" =~ ^[0-9]+$ ]] && gh api "$api/runs/$run/artifacts" | jq -e --arg sha "$sha" '
-            [.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha)
-              | .name | select(startswith("release-"))] | sort ==
-              ["release-linux", "release-macos-arm64", "release-windows-x86_64"]'; then
-            echo "run=$run" >> "$GITHUB_OUTPUT"
+          # A macOS-only packaging fix does not change either installer.
+          commits=$(git rev-parse HEAD)
+          if git rev-parse --verify HEAD^ >/dev/null &&
+             git diff --quiet HEAD^ HEAD -- . ':!.github/workflows/release.yml' ':!src/packaging/macos/**'; then
+            commits="$commits $(git rev-parse HEAD^)"
           fi
+          for sha in $commits; do
+            run=$(gh api "$api/workflows/release.yml/runs?event=push&branch=master&head_sha=$sha&status=completed&per_page=1" \
+              --jq '.workflow_runs[0].id // empty') || continue
+            [[ "$run" =~ ^[0-9]+$ ]] || continue
+            gh api "$api/runs/$run/jobs" | jq -e '
+              [.jobs[] | select(.conclusion == "success") | .name] |
+              contains(["windows", "Ubuntu 24.04 x86_64"])' || continue
+            gh api "$api/runs/$run/artifacts" | jq -e --arg sha "$sha" '
+              [.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha) | .name] |
+              contains(["release-linux", "release-windows-x86_64"])' || continue
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+            break
+          done
 
   linux:
     needs: version
@@ -216,7 +225,6 @@ jobs:
 
   macos:
     needs: version
-    if: needs.version.outputs.verified_run == ''
     name: macOS 15 / Apple Silicon
     runs-on: macos-15
     timeout-minutes: 60
@@ -273,11 +281,11 @@ jobs:
   publish:
     name: Publish verified release
     concurrency: desktop-release-${{ github.ref }}
-    needs: [version, linux, windows, macos]
+    needs: [version, linux, windows]
     if: >-
       !cancelled() && github.ref_type == 'tag' && needs.version.result == 'success' &&
       (needs.version.outputs.verified_run != '' ||
-       (needs.linux.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success'))
+       (needs.linux.result == 'success' && needs.windows.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -289,24 +297,30 @@ jobs:
           path: dist
           github-token: ${{ github.token }}
           run-id: ${{ needs.version.outputs.verified_run || github.run_id }}
-          merge-multiple: true
-          pattern: release-*
+          name: release-linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.version.outputs.verified_run || github.run_id }}
+          name: release-windows-x86_64
       - name: Checksums and release notes
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          for asset in iFCN-ubuntu-24.04-amd64.deb iFCN-windows-x86_64-setup.exe iFCN-macos-arm64.dmg; do
+          for asset in iFCN-ubuntu-24.04-amd64.deb iFCN-windows-x86_64-setup.exe; do
             test -s "dist/$asset"
           done
+          git archive --format=tar.gz --prefix="iFCN-${{ needs.version.outputs.number }}/" -o dist/iFCN-source.tar.gz HEAD
           (cd dist && sha256sum * > SHA256SUMS)
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
           cat > release-notes.md <<EOF
           ## Install iFCN
 
-          [Windows x64 installer]($url/iFCN-windows-x86_64-setup.exe) · [Ubuntu 24.04 x64]($url/iFCN-ubuntu-24.04-amd64.deb) · [macOS 15+ Apple Silicon]($url/iFCN-macos-arm64.dmg)
+          [Windows x64 installer]($url/iFCN-windows-x86_64-setup.exe) · [Ubuntu 24.04 x64]($url/iFCN-ubuntu-24.04-amd64.deb)
 
           Open **Help → Check for Updates…** to install future stable versions.
-          The optional Python layout backend is bundled on Windows and uses system packages on Ubuntu. The macOS app includes the native engines only.
+          The optional Python layout backend is bundled on Windows and uses system packages on Ubuntu.
 
           [简体中文]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/README.md) · [English]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/README.en.md)
           EOF
@@ -323,3 +337,37 @@ jobs:
           fi
           gh release upload "$RELEASE_TAG" dist/* --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest
+
+  publish_macos:
+    name: Attach verified macOS packages
+    needs: [publish, macos]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.publish.result == 'success' &&
+      needs.macos.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-macos-arm64
+          path: dist
+      - name: Add the signed app and its checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          test -s dist/iFCN-macos-arm64.dmg
+          test -s dist/iFCN-macos-arm64.zip
+          gh release download "$RELEASE_TAG" -p SHA256SUMS
+          grep -v 'iFCN-macos-arm64' SHA256SUMS > dist/SHA256SUMS
+          (cd dist && sha256sum iFCN-macos-arm64.* >> SHA256SUMS)
+          gh release upload "$RELEASE_TAG" dist/* --clobber
+          gh release view "$RELEASE_TAG" --json body --jq .body > notes.md
+          if ! grep -q 'iFCN-macos-arm64.dmg' notes.md; then
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+            echo >> notes.md
+            echo "[macOS 15+ Apple Silicon]($url/iFCN-macos-arm64.dmg) includes native engines only. The app is not notarized." >> notes.md
+            gh release edit "$RELEASE_TAG" --notes-file notes.md
+          fi

@@ -202,28 +202,28 @@ def main() -> None:
     # install_name_tool invalidates arm64 code signatures. Sign the relocated
     # tools before executing dot to generate its plugin registry.
     for path in sorted(machos(app), key=lambda value: len(value.parts), reverse=True):
-        run("codesign", "--force", "--sign", "-", "--timestamp=none", path)
+        if path != binaries / "iFCN":
+            run("codesign", "--force", "--sign", "-", "--timestamp=none", path)
     # Generate the plugin registry inside the bundle, never copy Homebrew's
     # registry with paths that can point back to the build machine.
     environment = os.environ | {"GVBINDIR": str(plugins)}
     run(binaries / "dot", "-c", env=environment)
     if not list(plugins.glob("config*")):
         raise RuntimeError("Graphviz did not generate a bundled plugin registry")
-    # Every headless tool shares the bundle's Graphviz registry. The GUI sets
-    # GVBINDIR itself before constructing its Graphviz context.
-    for executable in list(binaries.iterdir()):
+    # Keep shell launchers under Resources. macOS expects every nested
+    # executable in Contents/MacOS to have a native code signature.
+    commands = resources / "bin"
+    commands.mkdir(exist_ok=True)
+    for executable in binaries.iterdir():
         if executable.name == "iFCN" or not is_macho(executable):
             continue
-        actual = executable.with_name(executable.name + ".bin")
-        executable.rename(actual)
-        # Graphviz infers the layout engine from argv[0]; dot.bin is not an engine.
-        engine = " -Kdot" if executable.name == "dot" else ""
-        executable.write_text(
+        command = commands / executable.name
+        command.write_text(
             '#!/bin/sh\nset -eu\n'
-            'ifcn_bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-            'export GVBINDIR="$ifcn_bin/../PlugIns/graphviz"\n'
-            f'exec "$ifcn_bin/{actual.name}"{engine} "$@"\n', encoding="utf-8")
-        executable.chmod(0o755)
+            'root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)\n'
+            'export GVBINDIR="$root/PlugIns/graphviz"\n'
+            f'exec "$root/MacOS/{executable.name}" "$@"\n', encoding="utf-8")
+        command.chmod(0o755)
     shutil.copy2(Path(__file__).with_name("README.txt"), stage / "README.txt")
     shutil.copy2(stage / "README.txt", resources / "README-macOS.txt")
     shutil.copy2(Path(__file__).with_name("update-macos.sh"), resources / "update-macos.sh")
@@ -234,7 +234,8 @@ def main() -> None:
     # Required for modified arm64 Mach-O files. This is deliberately ad-hoc,
     # without Developer ID, hardened runtime, entitlements, or notarization.
     for path in sorted(machos(app), key=lambda value: len(value.parts), reverse=True):
-        run("codesign", "--force", "--sign", "-", "--timestamp=none", path)
+        if path != binaries / "iFCN":
+            run("codesign", "--force", "--sign", "-", "--timestamp=none", path)
     run("codesign", "--force", "--deep", "--sign", "-", "--timestamp=none", app)
     run("codesign", "--verify", "--deep", "--strict", app)
     (stage / "Applications").symlink_to("/Applications")

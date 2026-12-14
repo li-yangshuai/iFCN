@@ -21,7 +21,7 @@ This package includes heuristic and random-clock placement and routing, editing,
 mapping, compaction, simulation, visualization, and native command-line tools.
 To report mapping metrics, run the command below.
 
-  /Applications/iFCN.app/Contents/MacOS/ifcn_mapping_metrics circuit.ifcn
+  /Applications/iFCN.app/Contents/Resources/bin/ifcn_mapping_metrics circuit.ifcn
 
 The optional classical Python 2DDWave backend and the external Yosys/Z3 RTL
 toolchain are not embedded in this macOS package. Build the Python backend from

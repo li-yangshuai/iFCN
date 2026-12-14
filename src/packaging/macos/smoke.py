@@ -30,6 +30,7 @@ def main() -> None:
     if not updater.is_file():
         raise RuntimeError("No bundled update helper")
     binaries = relocated / "Contents/MacOS"
+    commands = relocated / "Contents/Resources/bin"
     results = relocated / "Contents/Resources/results"
     sample = results / "Combinational/04-Fixed-2DDWave/TOY/xor2_demo/Fixed-2DDWave__TOY__xor2_demo.ifcn"
     assert sample.is_file(), sample
@@ -82,17 +83,17 @@ def main() -> None:
                 "IFCN_UI_SCREENSHOT_VIEW": view,
             })
             assert png.stat().st_size > 1000 and png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
-        execute("mapping", [binaries / "ifcn_mapping_metrics", sample, "--no-io-contraction"])
+        execute("mapping", [commands / "ifcn_mapping_metrics", sample, "--no-io-contraction"])
         dot = evidence / "probe.dot"
         dot.write_text("digraph probe { input -> gate -> output; }\n", encoding="utf-8")
         svg = evidence / "probe.svg"
-        execute("graphviz", [binaries / "dot", "-Tsvg", dot, "-o", svg])
+        execute("graphviz", [commands / "dot", "-Tsvg", dot, "-o", svg])
         assert "<svg" in svg.read_text(encoding="utf-8")
         source = evidence / "and2.v"
         source.write_text("module and2(a, b, y);\ninput a, b;\noutput y;\n"
                           "assign y = a & b;\nendmodule\n", encoding="utf-8")
         candidate = evidence / "and2.json"
-        execute("native-pnr", [binaries / "ifcn_combinational_pnr", "irregular", source,
+        execute("native-pnr", [commands / "ifcn_combinational_pnr", "irregular", source,
                                candidate, "--budget", "8", "--attempts", "32"])
         data = json.loads(candidate.read_text(encoding="utf-8"))
         assert data["routed"] is True and data["native_mapping_valid"] is True

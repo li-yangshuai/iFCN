@@ -12,8 +12,12 @@ permissions:
 jobs:
   version:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       number: ${{ steps.version.outputs.number }}
+      verified_run: ${{ steps.verified.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -30,8 +34,28 @@ jobs:
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
+      - name: Find verified installers for this exact commit
+        id: verified
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A tag can arrive before CI completes, or after its artifacts expire.
+          # In either case build and test the packages here.
+          sha=$(git rev-parse HEAD)
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/workflows/release.yml/runs?event=push&branch=master&head_sha=$sha&status=success&per_page=1" \
+            --jq '.workflow_runs[0].id // empty') || exit 0
+          if [[ "$run" =~ ^[0-9]+$ ]] && gh api "$api/runs/$run/artifacts" | jq -e --arg sha "$sha" '
+            [.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha)
+              | .name | select(startswith("release-"))] | sort ==
+              ["release-linux", "release-macos-arm64", "release-windows-x86_64"]'; then
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+          fi
+
   linux:
     needs: version
+    if: needs.version.outputs.verified_run == ''
     name: Ubuntu 24.04 x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -113,6 +137,7 @@ jobs:
 
   windows:
     needs: version
+    if: needs.version.outputs.verified_run == ''
     env:
       IFCN_RELEASE_VERSION: ${{ needs.version.outputs.number }}
     runs-on: windows-latest
@@ -191,6 +216,7 @@ jobs:
 
   macos:
     needs: version
+    if: needs.version.outputs.verified_run == ''
     name: macOS 15 / Apple Silicon
     runs-on: macos-15
     timeout-minutes: 60
@@ -247,16 +273,22 @@ jobs:
   publish:
     name: Publish verified release
     concurrency: desktop-release-${{ github.ref }}
-    needs: [linux, windows, macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, linux, windows, macos]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.version.result == 'success' &&
+      (needs.version.outputs.verified_run != '' ||
+       (needs.linux.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.version.outputs.verified_run || github.run_id }}
           merge-multiple: true
           pattern: release-*
       - name: Checksums and release notes

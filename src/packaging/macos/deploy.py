@@ -177,6 +177,12 @@ def main() -> None:
     extras = [f"-executable={path}" for path in sorted(binaries.iterdir())
               if path.name != "iFCN" and is_macho(path)]
     run(args.qt_prefix / "bin/macdeployqt", app, "-always-overwrite", "-verbose=2", *extras)
+    # macdeployqt normally copies only Cocoa. The relocated package also
+    # supports the offscreen platform used for unattended circuit rendering.
+    qt_plugins = Path(run(args.qt_prefix / "bin/qmake", "-query", "QT_INSTALL_PLUGINS").strip())
+    platforms = app / "Contents/PlugIns/platforms"
+    platforms.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(qt_plugins / "platforms/libqoffscreen.dylib", platforms / "libqoffscreen.dylib")
     provenance = relocate(app)
     (resources / "native-dependency-provenance.json").write_text(
         json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
@@ -197,11 +203,13 @@ def main() -> None:
             continue
         actual = executable.with_name(executable.name + ".bin")
         executable.rename(actual)
+        # Graphviz infers the layout engine from argv[0]; dot.bin is not an engine.
+        engine = " -Kdot" if executable.name == "dot" else ""
         executable.write_text(
             '#!/bin/sh\nset -eu\n'
             'ifcn_bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
             'export GVBINDIR="$ifcn_bin/../PlugIns/graphviz"\n'
-            f'exec "$ifcn_bin/{actual.name}" "$@"\n', encoding="utf-8")
+            f'exec "$ifcn_bin/{actual.name}"{engine} "$@"\n', encoding="utf-8")
         executable.chmod(0o755)
     shutil.copy2(Path(__file__).with_name("README.txt"), stage / "README.txt")
     shutil.copy2(stage / "README.txt", resources / "README-macOS.txt")

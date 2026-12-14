@@ -107,29 +107,36 @@ def relocate(app: Path) -> dict[str, str]:
             break
         for owner in pending:
             owner.chmod(owner.stat().st_mode | 0o200)
-            run("codesign", "--remove-signature", owner, check=False)
+            # Stripping a signature before editing can leave padding in
+            # __LINKEDIT that Apple's install_name_tool cannot process.
+            # Apply the edits in one pass and sign the completed bundle below.
+            edits = []
             for name in dependencies(owner):
                 if is_system(name):
                     continue
                 target = resolve_dependency(name, owner, app)
+                if app in target.parents and name.startswith(("@loader_path/", "@executable_path/")):
+                    continue
                 if app not in target.parents:
                     target = copy_dependency(target, app, provenance)
                 replacement = "@loader_path/" + os.path.relpath(target, owner.parent)
-                if name != replacement:
-                    run("install_name_tool", "-change", name, replacement, owner)
+                edits.extend(["-change", name, replacement])
             # Remove development-machine search paths even when no dependency
             # currently happens to use them.
             for path in rpaths(owner):
                 if path.startswith("/") and not is_system(path + "/"):
-                    run("install_name_tool", "-delete_rpath", path, owner)
-            if run("otool", "-D", owner, check=False).splitlines()[1:]:
-                run("install_name_tool", "-id", "@rpath/" + owner.name, owner)
+                    edits.extend(["-delete_rpath", path])
+            identity = run("otool", "-D", owner, check=False).splitlines()[1:]
+            if identity and identity[0].startswith("/"):
+                edits.extend(["-id", "@rpath/" + owner.name])
+            if edits:
+                run("install_name_tool", *edits, owner)
             done.add(owner)
     for owner in machos(app):
         for name in dependencies(owner):
             if is_system(name):
                 continue
-            if not name.startswith("@loader_path/"):
+            if not name.startswith(("@loader_path/", "@executable_path/")):
                 raise RuntimeError(f"Nonportable dependency {name} in {owner}")
             if app not in resolve_dependency(name, owner, app).parents:
                 raise RuntimeError(f"Dependency escapes application: {name} in {owner}")

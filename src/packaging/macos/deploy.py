@@ -60,7 +60,7 @@ def is_system(name: str) -> bool:
     return name.startswith(("/System/Library/", "/usr/lib/"))
 
 
-def resolve_dependency(name: str, owner: Path, app: Path) -> Path:
+def resolve_dependency(name: str, owner: Path, app: Path, brew: Path | None = None) -> Path:
     def expand(value: str) -> Path:
         return Path(value.replace("@loader_path", str(owner.parent))
                          .replace("@executable_path", str(app / "Contents/MacOS")))
@@ -74,6 +74,19 @@ def resolve_dependency(name: str, owner: Path, app: Path) -> Path:
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
+    # macdeployqt moves libraries out of their original keg. A sibling
+    # referenced via @rpath/../lib may consequently be missing from the app.
+    # Resolve it only during packaging; the final check has no Homebrew fallback.
+    if brew is not None and name.startswith(("@rpath/", "@loader_path/")):
+        library = Path(name).name
+        linked = brew / "lib" / library
+        if linked.is_file():
+            return linked.resolve()
+        matches = {p.resolve() for p in (brew / "opt").glob("*/lib/" + library) if p.is_file()}
+        if len(matches) == 1:
+            return matches.pop()
+        if matches:
+            raise RuntimeError(f"Ambiguous dependency {name!r} in {owner}: {matches}")
     raise RuntimeError(f"Unresolved dependency {name!r} in {owner}: {candidates}")
 
 
@@ -97,7 +110,7 @@ def copy_dependency(source: Path, app: Path, provenance: dict[str, str]) -> Path
     return target.resolve()
 
 
-def relocate(app: Path) -> dict[str, str]:
+def relocate(app: Path, brew: Path) -> dict[str, str]:
     (app / "Contents/Frameworks").mkdir(exist_ok=True)
     done: set[Path] = set()
     provenance: dict[str, str] = {}
@@ -114,7 +127,7 @@ def relocate(app: Path) -> dict[str, str]:
             for name in dependencies(owner):
                 if is_system(name):
                     continue
-                target = resolve_dependency(name, owner, app)
+                target = resolve_dependency(name, owner, app, brew)
                 if app in target.parents and name.startswith(("@loader_path/", "@executable_path/")):
                     continue
                 if app not in target.parents:
@@ -183,7 +196,7 @@ def main() -> None:
     platforms = app / "Contents/PlugIns/platforms"
     platforms.mkdir(parents=True, exist_ok=True)
     shutil.copy2(qt_plugins / "platforms/libqoffscreen.dylib", platforms / "libqoffscreen.dylib")
-    provenance = relocate(app)
+    provenance = relocate(app, Path(run("brew", "--prefix").strip()))
     (resources / "native-dependency-provenance.json").write_text(
         json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
     # install_name_tool invalidates arm64 code signatures. Sign the relocated

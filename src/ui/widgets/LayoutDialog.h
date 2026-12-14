@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <array>
 
+class QBoxLayout;
 class QComboBox;
 class QLabel;
 class QProcess;
@@ -30,6 +31,8 @@ QString title(LayoutMethod method);
 QString description(LayoutMethod method);
 QIcon icon(LayoutMethod method);
 QPushButton *button(LayoutMethod method, QWidget *parent);
+void scaleCard(QWidget *button, LayoutMethod method, int scale);
+int arrangeCard(QWidget *button, bool compact);
 }
 
 class LayoutDialog : public QDialog
@@ -44,6 +47,9 @@ public:
     QString selectedFile() const;
 
 private:
+    void resizeEvent(QResizeEvent *event) override;
+    void applyScale(int scale);
+    int px(int value) const;
     QWidget *searchOptions();
     QWidget *heuristicOptions(QPushButton *fixedChoice);
     QWidget *fixedClockOptions();
@@ -55,6 +61,9 @@ private:
     LayoutOptions settings;
     const bool hasEditor;
     QComboBox *source;
+    int controlScale = 0;
+    QBoxLayout *body = nullptr;
+    QList<QPushButton *> methodButtons;
     QLabel *heading;
     QLabel *description;
     QStackedWidget *pages;

@@ -1,6 +1,7 @@
 #include "LayoutDialog.h"
 #include "layout/SequentialLayout.h"
 #include "layout/VerilogHandler.h"
+#include "ui/UiScale.h"
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -16,7 +17,9 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabBar>
@@ -158,12 +161,11 @@ QPushButton *button(LayoutMethod method, QWidget *parent)
     button->setCursor(Qt::PointingHandCursor);
     button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto *grid = new QGridLayout(button);
-    grid->setContentsMargins(14, 12, 14, 12);
-    grid->setHorizontalSpacing(12);
-    grid->setVerticalSpacing(3);
+    // QPushButton normally computes its size from its own text and icon.
+    // Keep the full title and subtitle in the card's minimum size instead.
+    grid->setSizeConstraint(QLayout::SetMinimumSize);
     auto *image = new QLabel(button);
     image->setObjectName("methodIcon");
-    image->setPixmap(icon(method).pixmap(40, 40));
     auto *name = new QLabel(method == LayoutMethod::Irregular ? QObject::tr("Random Clocking") : title(method), button);
     auto *hint = new QLabel(subtitle(method), button);
     name->setObjectName("methodTitle");
@@ -172,15 +174,32 @@ QPushButton *button(LayoutMethod method, QWidget *parent)
     grid->addWidget(name, 0, 1, Qt::AlignBottom);
     grid->addWidget(hint, 1, 1, Qt::AlignTop);
     grid->setColumnStretch(1, 1);
-    button->setStyleSheet(QStringLiteral(
-        "QPushButton { min-width: 310px; min-height: 70px; padding: 0; background: white; border: 1px solid #d4dfeb; border-radius: 9px; }"
-        "QPushButton[compact=true] { min-width: 218px; min-height: 54px; }"
+    return button;
+}
+
+void scaleCard(QWidget *button, LayoutMethod method, int scale)
+{
+    auto *grid = static_cast<QGridLayout *>(button->layout());
+    auto *image = button->findChild<QLabel *>("methodIcon");
+    const auto px = [scale](int n) { return UiScale::px(n, scale); };
+    grid->setContentsMargins(px(12), px(8), px(12), px(8));
+    grid->setHorizontalSpacing(px(9));
+    grid->setVerticalSpacing(px(2));
+    image->setPixmap(icon(method).pixmap(px(34), px(34)));
+    button->setStyleSheet(UiScale::style(QStringLiteral(
+        "QPushButton { padding: 0; background: #ffffff; border: 1px solid #c1cad6; border-radius: 4px; }"
         "QPushButton:hover, QPushButton:focus { background: #f6faff; border-color: #6695e5; }"
         "QPushButton:checked { background: #eef5ff; border: 2px solid #2563eb; }"
         "QLabel { background: transparent; color: #52647a; font-size: 12px; }"
-        "QLabel#methodTitle { color: #142b49; font-weight: 600; font-size: 15px; }"
-        "QPushButton[compact=true] QLabel#methodTitle { font-size: 13px; }"));
-    return button;
+        "QLabel#methodTitle { color: #142b49; font-weight: 600; font-size: 15px; }"), scale));
+}
+
+int arrangeCard(QWidget *button, bool compact)
+{
+    auto *image = button->findChild<QLabel *>("methodIcon");
+    if (image->isHidden() != compact) image->setHidden(compact);
+    button->layout()->activate();
+    return button->layout()->minimumSize().width();
 }
 } // namespace LayoutMethods
 
@@ -190,21 +209,9 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
 {
     setWindowTitle(tr("Place & Route"));
     setObjectName("layoutDialog");
-    setStyleSheet(QStringLiteral(
-        "QDialog#layoutDialog { background: #f5f8fc; }"
-        "QWidget#methodPanel { background: white; border: 1px solid #dbe3ed; border-radius: 9px; }"
-        "QStackedWidget, QStackedWidget > QWidget, QLabel, QCheckBox, QRadioButton { background: transparent; }"
-        "QLabel#heading { color: #142b49; font-size: 18px; font-weight: 600; }"
-        "QLabel#description { color: #52647a; }"
-        "QTabBar#circuitFamily::tab { min-width: 90px; padding: 8px 5px; background: #e7edf5; color: #52647a; border: none; border-radius: 6px; }"
-        "QTabBar#circuitFamily::tab:selected { background: #1d4ed8; color: white; font-weight: 600; }"
-        "QRadioButton::indicator { width: 12px; height: 12px; border: 1px solid #94a3b8; border-radius: 7px; background: white; }"
-        "QRadioButton::indicator:checked { width: 6px; height: 6px; border: 4px solid #2563eb; }"
-        "QCheckBox::indicator { width: 15px; height: 15px; background: white; border: 1px solid #a7b7c9; border-radius: 4px; }"
-        "QCheckBox::indicator:checked { background: #2563eb; border-color: #2563eb; image: url(:/checked.svg); }"));
+    const auto target = UiScale::windowSize(this, QSize(744, 510));
+    controlScale = UiScale::workspacePercent(target.width());
     auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(20, 18, 20, 16);
-    outer->setSpacing(16);
     auto *input = new QHBoxLayout;
     input->addWidget(new QLabel(tr("Verilog source"), this));
     source = new QComboBox(this);
@@ -240,31 +247,37 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
     connect(source, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &LayoutDialog::updateRunButton);
 
-    auto *body = new QHBoxLayout;
-    body->setSpacing(16);
+    // Keep the source selector and Run/Cancel actions reachable on short screens.
+    auto *scroll = new QScrollArea(this);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    auto *contents = new QWidget;
+    contents->setObjectName("layoutContents");
+    body = new QBoxLayout(QBoxLayout::LeftToRight, contents);
+    body->setContentsMargins(0, 0, 0, 0);
     auto *sidebar = new QVBoxLayout;
-    sidebar->setSpacing(10);
-    auto *family = new QTabBar(this);
+    auto *family = new QTabBar(contents);
     family->setObjectName("circuitFamily");
     family->setExpanding(true);
+    family->setUsesScrollButtons(false);
     family->setDrawBase(false);
     family->addTab(tr("Combinational"));
     family->addTab(tr("Sequential"));
-    auto *lists = new QStackedWidget(this);
     sidebar->addWidget(family);
-    sidebar->addWidget(lists, 1);
-    body->addLayout(sidebar);
+    body->addLayout(sidebar, 2);
     // Keep each family's selection when switching tabs.
     QPushButton *fixedChoice = nullptr;
-    const auto addMethods = [&](const auto &methods) {
-        auto *page = new QWidget(lists);
-        const int index = lists->addWidget(page);
+    const auto addMethods = [&](const auto &methods, int index) {
+        auto *page = new QWidget(contents);
+        sidebar->addWidget(page, 1);
+        page->setVisible(index == family->currentIndex());
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(8);
+        layout->setSpacing(px(6));
         auto *group = new QButtonGroup(page);
         for (auto method : methods) {
             auto *choice = LayoutMethods::button(method, page);
+            methodButtons.append(choice);
             if (method == LayoutMethod::Fixed2DDWave) fixedChoice = choice;
             choice->setCheckable(true);
             group->addButton(choice, static_cast<int>(method));
@@ -275,28 +288,25 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
                 else family->setCurrentIndex(index);
             });
         }
-        connect(family, &QTabBar::currentChanged, this, [this, index, group](int current) {
+        connect(family, &QTabBar::currentChanged, this, [this, index, group, page](int current) {
+            page->setVisible(current == index);
             if (current == index) selectMethod(static_cast<LayoutMethod>(group->checkedId()));
         });
         return layout;
     };
-    addMethods(LayoutMethods::combinational);
-    auto *sequential = addMethods(LayoutMethods::sequential);
+    addMethods(LayoutMethods::combinational, 0);
+    auto *sequential = addMethods(LayoutMethods::sequential, 1);
     auto *guide = new QLabel(tr("For single-clock RTL, leave pairs blank. Yosys extracts only the logic driving register D inputs.\n\n"
                                 "For cut netlists, auto-detect finds d:q and d0:q0. "
-                                "Separate custom pairs with commas."), lists);
+                                "Separate custom pairs with commas."), sequential->parentWidget());
     guide->setWordWrap(true);
     guide->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    guide->setStyleSheet("color: #52647a; background: #eaf1fb; border-radius: 8px; padding: 12px;");
+    guide->setStyleSheet(UiScale::style("color: #52647a; background: #eaf1fb; border-radius: 8px; padding: 10px;", controlScale));
     sequential->addWidget(guide);
-    connect(family, &QTabBar::currentChanged, lists, &QStackedWidget::setCurrentIndex);
 
-    auto *panel = new QWidget(this);
+    auto *panel = new QWidget(contents);
     panel->setObjectName("methodPanel");
-    panel->setMinimumWidth(390);
     auto *right = new QVBoxLayout(panel);
-    right->setContentsMargins(20, 18, 20, 18);
-    right->setSpacing(10);
     heading = new QLabel(panel);
     heading->setObjectName("heading");
     heading->setWordWrap(true);
@@ -311,33 +321,95 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
     pages->addWidget(fixedPage = fixedClockOptions());
     pages->addWidget(sequentialPage = sequentialOptions());
     right->addWidget(pages, 1);
-    body->addWidget(panel, 1);
-    outer->addLayout(body, 1);
+    body->addWidget(panel, 3);
+    scroll->setWidget(contents);
+    outer->addWidget(scroll, 1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     runButton = buttons->addButton(tr("Run layout"), QDialogButtonBox::AcceptRole);
     runButton->setObjectName("runLayout");
-    runButton->setStyleSheet(QStringLiteral(
-        "QPushButton:enabled { background: #2563eb; border-color: #2563eb; color: white; font-weight: 600; }"
-        "QPushButton:hover { background: #1d4ed8; }"));
     runButton->setDefault(true);
-    runButton->setMinimumWidth(126);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    auto *footer = new QHBoxLayout;
     validationError = new QLabel(this);
     validationError->setObjectName("layoutValidationError");
-    validationError->setStyleSheet("color: #ae351c;");
+    validationError->setStyleSheet(UiScale::style("color: #ae351c;"));
     validationError->setWordWrap(true);
     validationError->setTextFormat(Qt::PlainText);
-    footer->addWidget(validationError, 1);
-    footer->addWidget(buttons);
-    outer->addLayout(footer);
+    outer->addWidget(validationError);
+    outer->addWidget(buttons);
     if (initial.method == LayoutMethod::RegisterCut || initial.method == LayoutMethod::CyclicFeedback)
         family->setCurrentIndex(1);
     else
         selectMethod(initial.method);
-    resize(820, 570);
+    applyScale(controlScale);
+    resize(target);
+}
+
+int LayoutDialog::px(int value) const
+{
+    return UiScale::px(value, controlScale);
+}
+
+void LayoutDialog::applyScale(int scale)
+{
+    controlScale = scale;
+    setFont(UiScale::uiFont(scale));
+    setStyleSheet(UiScale::style(QStringLiteral(
+        "QLabel, QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox, QCheckBox, QRadioButton { font-size: 15px; }"
+        "QPushButton { padding: 3px 9px; min-height: 18px; }"
+        "QToolButton { padding: 2px 5px; min-height: 18px; }"
+        "QComboBox, QLineEdit, QSpinBox { padding: 2px 6px; min-height: 18px; }"
+        "QComboBox::drop-down { width: 18px; }"
+        "QSpinBox::up-button, QSpinBox::down-button { width: 16px; }"
+        "QDialog#layoutDialog, QScrollArea, QWidget#layoutContents { background: #f5f8fc; }"
+        "QWidget#methodPanel { background: #ffffff; border: 1px solid #dbe3ed; border-radius: 4px; }"
+        "QStackedWidget, QStackedWidget > QWidget, QLabel, QCheckBox, QRadioButton { background: transparent; }"
+        "QLabel#heading { color: #142b49; font-size: 18px; font-weight: 600; }"
+        "QLabel#description { color: #52647a; }"
+        "QTabBar#circuitFamily { font-size: 14px; }"
+        "QTabBar#circuitFamily::tab { min-width: 0; padding: 6px 5px; background: #e7edf5; color: #52647a; border: none; border-radius: 3px; }"
+        "QTabBar#circuitFamily::tab:selected { background: @primary; color: white; }"
+        "QRadioButton::indicator { width: 12px; height: 12px; border: 1px solid #94a3b8; border-radius: 7px; background: #ffffff; }"
+        "QRadioButton::indicator:checked { width: 6px; height: 6px; border: 4px solid #2563eb; }"
+        "QCheckBox::indicator { width: 15px; height: 15px; background: #ffffff; border: 1px solid #a7b7c9; border-radius: 4px; }"
+        "QCheckBox::indicator:checked { background: #2563eb; border-color: #2563eb; image: url(:/checked.svg); }"), scale));
+    layout()->setContentsMargins(px(14), px(12), px(14), px(12));
+    layout()->setSpacing(px(12));
+    body->setSpacing(px(12));
+    body->itemAt(0)->layout()->setSpacing(px(8));
+    auto *right = heading->parentWidget()->layout();
+    right->setContentsMargins(px(14), px(12), px(14), px(12));
+    right->setSpacing(px(8));
+    runButton->setMinimumWidth(px(110));
+    for (int i = 0; i < methodButtons.size(); ++i)
+        LayoutMethods::scaleCard(methodButtons.at(i), LayoutMethods::all.at(i), scale);
+    for (auto *scheme : heuristicPage->findChildren<QToolButton *>()) {
+        scheme->setIconSize(QSize(px(40), px(40)));
+        scheme->setMinimumHeight(px(54) + scheme->fontMetrics().height());
+    }
+    backendStatus->setMargin(px(8));
+    backendStatus->setMinimumHeight(backendStatus->fontMetrics().height() + px(16));
+}
+
+void LayoutDialog::resizeEvent(QResizeEvent *event)
+{
+    QDialog::resizeEvent(event);
+    if (!body) return;
+    const int scale = UiScale::workspacePercent(width());
+    if (scale != controlScale) applyScale(scale);
+    // The layout can still have its previous geometry during a scale change.
+    const int available = width() - 2 * px(14) - body->spacing()
+                        - style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    const int sidebar = available - px(285);
+    // Drop decorative icons before moving options beneath the method list.
+    const bool compact = sidebar >= px(174) && sidebar < px(226);
+    int minimum = px(174);
+    for (auto *button : methodButtons)
+        minimum = qMax(minimum, LayoutMethods::arrangeCard(button, compact));
+    const bool narrow = sidebar < minimum;
+    body->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    body->setStretch(0, narrow ? 0 : 2);
 }
 
 LayoutDialog::~LayoutDialog()
@@ -363,6 +435,7 @@ void LayoutDialog::updateRunButton()
     const QString issue = pages->currentWidget() == sequentialPage
         ? SequentialLayout::validate(settings) : QString();
     validationError->setText(issue);
+    validationError->setVisible(!issue.isEmpty());
     runButton->setEnabled(hasInput && issue.isEmpty()
                           && (pages->currentWidget() != fixedPage || backendReady));
 }
@@ -402,8 +475,9 @@ QWidget *LayoutDialog::searchOptions()
 {
     auto *page = new QWidget;
     auto *form = new QFormLayout(page);
-    form->setContentsMargins(0, 10, 0, 0);
-    form->setVerticalSpacing(12);
+    form->setContentsMargins(0, px(8), 0, 0);
+    form->setVerticalSpacing(px(10));
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto *phases = new QComboBox(page);
     phases->addItem(tr("4 phases"), 4);
@@ -429,8 +503,9 @@ QWidget *LayoutDialog::sequentialOptions()
 {
     auto *page = new QWidget;
     auto *form = new QFormLayout(page);
-    form->setContentsMargins(0, 4, 0, 0);
-    form->setVerticalSpacing(9);
+    form->setContentsMargins(0, px(4), 0, 0);
+    form->setVerticalSpacing(px(8));
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
     auto *states = new QLineEdit(settings.statePairs, page);
@@ -456,7 +531,7 @@ QWidget *LayoutDialog::sequentialOptions()
     sequentialClock = new QStackedWidget(page);
     sequentialClock->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *freeClock = new QLabel(tr("Free · 4 phases"), sequentialClock);
-    freeClock->setIndent(9);
+    freeClock->setIndent(px(9));
     sequentialClock->addWidget(freeClock);
     auto *clock = new QComboBox(sequentialClock);
     clock->setObjectName("sequentialClock");
@@ -511,7 +586,7 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
     auto *page = new QWidget;
     auto *grid = new QGridLayout(page);
     grid->setContentsMargins(0, 0, 0, 0);
-    grid->setVerticalSpacing(10);
+    grid->setVerticalSpacing(px(8));
     auto *schemes = new QButtonGroup(page);
     const QStringList names = {"USE", "RES", "2DDWave"};
     const QStringList images = {":/use.svg", ":/res.svg", ":/2dd.svg"};
@@ -528,8 +603,6 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
         scheme->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
         scheme->setText(names.at(i));
         scheme->setIcon(QIcon(images.at(i)));
-        scheme->setIconSize(QSize(48, 48));
-        scheme->setMinimumHeight(scheme->iconSize().height() + scheme->fontMetrics().height() + 14);
         scheme->setCheckable(true);
         if (names.at(i) == "2DDWave") {
             scheme->setToolTip(tr("Run GA+A* on the 2DDWave clock grid."));
@@ -545,7 +618,7 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
     grid->addWidget(shortcut, 1, 0, 1, 2);
 
     auto *mode = new QHBoxLayout;
-    mode->setSpacing(18);
+    mode->setSpacing(px(12));
     mode->addWidget(new QLabel(tr("Grid size"), page));
     auto *automatic = new QRadioButton(tr("Automatic"), page);
     auto *manual = new QRadioButton(tr("Manual"), page);
@@ -614,17 +687,15 @@ QWidget *LayoutDialog::fixedClockOptions()
 {
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 4, 0, 0);
-    layout->setSpacing(10);
+    layout->setContentsMargins(0, px(4), 0, 0);
+    layout->setSpacing(px(8));
     backendStatus = new QLabel(page);
     backendStatus->setObjectName("backendStatus");
     backendStatus->setWordWrap(true);
     backendStatus->setTextFormat(Qt::PlainText);
-    backendStatus->setMargin(9);
-    backendStatus->setMinimumHeight(backendStatus->fontMetrics().height() + 18);
     layout->addWidget(backendStatus);
     auto *exports = new QLabel(tr("Optional exports"), page);
-    exports->setStyleSheet("font-weight: 600; color: #142b49; padding-top: 6px;");
+    exports->setStyleSheet(UiScale::style("font-weight: 600; color: #142b49; padding-top: 6px;", controlScale));
     layout->addWidget(exports);
     const auto addExport = [this, page, layout](const QString &text, bool &value) {
         auto *check = new QCheckBox(text, page);
@@ -644,9 +715,9 @@ void LayoutDialog::checkBackend()
     probe = new QProcess(this);
     const auto finish = [this](bool ready, const QString &text) {
         backendReady = ready;
-        backendStatus->setStyleSheet(ready
+        backendStatus->setStyleSheet(UiScale::style(ready
             ? "color: #116552; background: #e6f7f1; border-radius: 6px;"
-            : "color: #92400e; background: #fff4de; border-radius: 6px;");
+            : "color: #92400e; background: #fff4de; border-radius: 6px;", controlScale));
         backendStatus->setText(text);
         backendStatus->updateGeometry();
         updateRunButton();

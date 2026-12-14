@@ -200,7 +200,8 @@ GraphDrawSearchResult searchGraphDrawCandidates(
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     };
     const auto expired = [&]() {
-        return options.timeBudgetSeconds > 0.0 && elapsed() >= options.timeBudgetSeconds;
+        return (options.cancelled && options.cancelled()) ||
+               (options.timeBudgetSeconds > 0.0 && elapsed() >= options.timeBudgetSeconds);
     };
     if ((options.phaseCount != 3 && options.phaseCount != 4) || options.maxAttempts < 1 ||
         parse.get_input_num() == 0 || parse.get_output_num() == 0 ||
@@ -213,50 +214,69 @@ GraphDrawSearchResult searchGraphDrawCandidates(
     std::optional<GraphDrawCandidate> best;
     int updates = 0;
     std::string lastFailure;
+    if (progress) progress({0, limit, 0, false, false, "Searching graph placements", nullptr});
+
+    // Only spacing, orientation and the routing cost vary. Compute the DOT
+    // placement once per netlist. Keep the routing board local to each attempt.
+    GridChessboard placementBoard;
+    Astar placementRouter(placementBoard, false);
+    CircuitGraph placement(parse, sourceFile, placementBoard, placementRouter);
+    try {
+        placement.processAndGenerateGraph(options.writeInitialSvg, true, true, true);
+    } catch (const std::exception& error) {
+        result.error = error.what();
+        result.elapsedSeconds = elapsed();
+        return result;
+    }
+    const auto evaluate = [&](const LayoutAttempt& attempt) {
+        if (attempt.elasticPlacement)
+            placement.sortNodesByElasticLayeredGrid(attempt.xSpacing, attempt.ySpacing, 4, 4,
+                                                    attempt.reverseWithinLayer);
+        else
+            placement.sortNodesByLayeredGrid(attempt.xSpacing, attempt.ySpacing, 4, 4,
+                                             attempt.reverseWithinLayer);
+        // Routing never moves the gates, so their bounding box is a lower
+        // bound on area. Ties still compete on cell count and route length.
+        if (best) {
+            const auto bounds = calculateOccupiedBounds(placement);
+            if (bounds && bounds->area > best->bounds.area) return false;
+        }
+        GridChessboard board;
+        Astar router(board, false, attempt.searchCost);
+        CircuitGraph graph(parse, sourceFile, board, router);
+        graph.setCancellationCallback(expired);
+        graph.nodeIndex_pos.swap(placement.nodeIndex_pos);
+        if (attempt.horizontal)
+            for (auto& node : graph.nodeIndex_pos) std::swap(node.second.first, node.second.second);
+        // routeGraphPlacement accepts a path only after clock assignment.
+        if (!graph.routeGraphPlacement(options.phaseCount)) {
+            lastFailure = "route or phase assignment failed";
+            return false;
+        }
+        auto candidate = captureCandidate(parse, graph, board, attempt, options.phaseCount);
+        if (best && !isBetterLayout(candidate, *best)) return false;
+        best = std::move(candidate);
+        ++updates;
+        return true;
+    };
     for (int index = 0; index < limit; ++index) {
         if (expired()) { result.budgetExpired = true; break; }
-        const auto& attempt = attempts[index];
+        bool improved = false;
+        try {
+            improved = evaluate(attempts[index]);
+        } catch (const std::exception& error) {
+            lastFailure = error.what();
+        }
+        if (!improved && expired()) { result.budgetExpired = true; break; }
         result.attempts = index + 1;
         if (progress) {
             std::ostringstream message;
-            message << "Candidate " << index + 1 << '/' << limit << ": spacing=("
-                    << attempt.xSpacing << ',' << attempt.ySpacing << "), search cost="
-                    << attempt.searchCost << ", phase=" << options.phaseCount
-                    << "; placement=" << (attempt.elasticPlacement ? "elastic" : "regular")
-                    << "; flow=" << (attempt.horizontal ? "horizontal" : "vertical");
-            progress({index + 1, limit, updates, false, false, message.str(), best ? &*best : nullptr});
-        }
-        try {
-            GridChessboard board;
-            Astar router(board, false, attempt.searchCost);
-            CircuitGraph graph(parse, sourceFile, board, router);
-            graph.setCancellationCallback(expired);
-            graph.processAndGenerateGraph(options.writeInitialSvg && index == 0, true, true, true);
-            if (attempt.elasticPlacement)
-                graph.sortNodesByElasticLayeredGrid(attempt.xSpacing, attempt.ySpacing, 4, 4,
-                                                     attempt.reverseWithinLayer);
-            else
-                graph.sortNodesByLayeredGrid(attempt.xSpacing, attempt.ySpacing, 4, 4,
-                                              attempt.reverseWithinLayer);
-            if (attempt.horizontal)
-                for (auto& node : graph.nodeIndex_pos) std::swap(node.second.first, node.second.second);
-            if (!graph.routeGraphPlacement(options.phaseCount)) { lastFailure = "route failed"; continue; }
-            if (!graph.assignPhases(options.phaseCount)) { lastFailure = "phase assignment failed"; continue; }
-            auto candidate = captureCandidate(parse, graph, board, attempt, options.phaseCount);
-            if (!best || isBetterLayout(candidate, *best)) {
-                best = std::move(candidate);
-                ++updates;
-                if (progress) {
-                    std::ostringstream message;
-                    message << "Candidate " << index + 1 << '/' << limit << " success: "
-                            << best->bounds.width << 'x' << best->bounds.height << '=' << best->bounds.area
-                            << ", cells=" << best->physicalCellCount << ", max same-phase run="
-                            << best->phaseRuns.maxRun << "/4";
-                    progress({index + 1, limit, updates, true, false, message.str(), &*best});
-                }
-            }
-        } catch (const std::exception& error) {
-            lastFailure = error.what();
+            message << "Candidate " << result.attempts << '/' << limit;
+            if (improved)
+                message << " success: " << best->bounds.width << 'x' << best->bounds.height
+                        << '=' << best->bounds.area << ", cells=" << best->physicalCellCount
+                        << ", max same-phase run=" << best->phaseRuns.maxRun << "/4";
+            progress({result.attempts, limit, updates, improved, false, message.str(), best ? &*best : nullptr});
         }
     }
     if (best && !expired()) {

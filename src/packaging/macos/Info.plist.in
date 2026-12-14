@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>iFCN</string>
+    <key>CFBundleIconFile</key><string>@MACOSX_BUNDLE_ICON_FILE@</string>
     <key>CFBundleIdentifier</key><string>org.ifcn.desktop</string>
     <key>CFBundleName</key><string>iFCN</string>
     <key>CFBundleDisplayName</key><string>iFCN</string>
@@ -15,6 +16,7 @@
     <array>
         <dict>
             <key>CFBundleTypeName</key><string>iFCN Circuit</string>
+            <key>CFBundleTypeIconFile</key><string>@MACOSX_BUNDLE_ICON_FILE@</string>
             <key>CFBundleTypeExtensions</key><array><string>ifcn</string><string>qca</string></array>
             <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Alternate</string>

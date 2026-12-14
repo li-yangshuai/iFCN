@@ -123,6 +123,8 @@ private:
         LayoutOptions layoutOptions;
         EnergySettings energySettings;
         QString writeVerilogSourceRunFile(QString *errorMessage) const;
+        bool saveVerilogSource(bool saveAs);
+        bool saveLayout();
         QWidget* createCellWidget(const QString &text, CellType type);
         QWidget* createClockSchemeWidget(const QString &text, const QString &image);
         void setEditMode(EditMode mode);
@@ -145,7 +147,6 @@ public:
         QWidget* phaseCodecPanel;
         QWidget* layoutInfoPanel = nullptr;
         //view select mode
-        QLabel *viewLabel;
         QButtonGroup *viewModeButtonGroup;
         QToolButton *selectModeButton;
         QToolButton *insertModeButton;
@@ -196,6 +197,25 @@ private:
         void createActions();
         void createMenus();
         void createToolBars();
+        void createAppearanceControls();
+        void adaptWorkspace(bool refreshStyle = false);
+        void requestInspectorFit();
+        void fitInspector();
+        double inspectorFraction = 0.24;
+        double inspectorTopFraction = 0.0; // Zero follows the schematic aspect ratio.
+        int libraryWidth = 0;
+        bool phaseWasActive = false;
+        bool workspaceShowsSource = false;
+        int workspaceWidth = -1;
+        int workspaceHeight = -1;
+        int workspaceZoom = -1;
+        bool draggingInspector = false;
+        bool draggingInspectorSplit = false;
+        bool inspectorFitPending = false;
+        void resizeEvent(QResizeEvent *event) override;
+        void mousePressEvent(QMouseEvent *event) override;
+        void mouseReleaseEvent(QMouseEvent *event) override;
+        QList<QAction *> panelActions;
         int selectedClockPhase() const;
         void loadClockRegionsFromFile(const QString &fileName);
         void writeClockRegions(QTextStream &out) const;
@@ -232,6 +252,7 @@ private:
         QAction *redoAction;
 
         /********视图菜单项********/
+        QAction *toggleCellGridAction;
         QAction *toggleClockGridAction;
         QAction *toggleHighQualityViewAction;
         QAction *toggleStatusBarAction;
@@ -296,7 +317,11 @@ private:
 
         struct DesignSnapshot {
             QVector<QString> layerNames;
+            QVector<bool> layerVisible;
+            int activeLayer = 0;
             QVector<QVector<SnapshotCell>> cellsByLayer;
+            bool fastRender = false;
+            QVector<QVector<QCADScene::FastCellRecord>> fastCellsByLayer;
             QVector<QCADScene::ClockRegionRecord> clockRegions;
         };
 
@@ -309,13 +334,8 @@ private:
         QVector<QCADScene::ClockRegionRecord> ioContractionOriginalClockRegions;
         DesignSnapshot ioContractionOriginalSnapshot;
 
-        struct ClipboardCell {
-            SnapshotCell cell;
-        };
-
-        QVector<ClipboardCell> clipboardCells;
-        QPoint clipboardAnchor;
-        int clipboardPasteCount = 0;
+        bool sourceEditTarget = false;
+        int savedSnapshotIndex = -1;
         QVector<DesignSnapshot> undoSnapshots;
         int undoSnapshotIndex = -1;
         bool restoringSnapshot = false;
@@ -333,7 +353,11 @@ private:
         QVector<QGraphicsItem*> phaseCodecHighlightItems;
         QVector<QGraphicsItem*> circuitNodeHighlightItems;
 
-        QVector<ClipboardCell> selectedCellsForClipboard() const;
+        void createEditActions();
+        void connectEditActions();
+        bool editingSource() const;
+        bool copySelectedCells();
+        void refreshInputNames();
         DesignSnapshot captureDesignSnapshot() const;
         void restoreDesignSnapshot(const DesignSnapshot &snapshot, bool markDirty);
         void resetUndoHistory();
@@ -341,12 +365,11 @@ private:
         void restoreOriginalLayoutBeforeIoContraction();
         void clearIoContractionPreviewState();
         void syncIoContractionControls(bool checked);
-        void updateUndoRedoActions();
+        void updateEditActions();
         bool snapshotsEqual(const DesignSnapshot &lhs, const DesignSnapshot &rhs) const;
         bool snapshotCellsEqual(const SnapshotCell &lhs, const SnapshotCell &rhs) const;
         bool clockRegionsEqual(const QCADScene::ClockRegionRecord &lhs,
                                const QCADScene::ClockRegionRecord &rhs) const;
-        bool positionOccupied(int layer, int x, int y) const;
         void ensureLayerExists(int layer);
         void addCellToScene(QCADCellItem *cellItem, int layerIndex);
         int selectedPhaseCodecCount(const QVector<QCADScene::ClockRegionRecord> &regions) const;

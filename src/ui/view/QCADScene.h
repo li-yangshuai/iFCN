@@ -71,8 +71,11 @@ public:
     void addFastClock(int x, int y, int phase);
     void finalizeFastRenderBuild();
     void placeCellLabels(QCADCellItem *inserted = nullptr);
+    static constexpr qreal MaxCellLabelScale = 2.5;
+    qreal cellLabelScale(qreal lod) const;
     void clearFastRender();
     bool hasFastRender() const;
+    bool usesFastCells() const { return fastRenderEnabled; }
     QRectF fastRenderBounds() const;
     QRectF exportContentBounds() const;
     const QVector<QVector<FastCellRecord>>& fastCellsByLayer() const;
@@ -80,6 +83,9 @@ public:
     void replaceFastClockRegions(const QVector<ClockRegionRecord> &regions);
     void setFastLayerVisible(int layer, bool visible);
     bool isFastLayerVisible(int layer) const;
+    bool isFastCellOccupied(int layer, int x, int y) const;
+    void selectFastCells(int layer, int firstIndex);
+    bool setCellPhase(QCADCellItem *cellItem, int phase);
     void updateFastCellPosition(int layer, int index, int x, int y);
     void updateFastCellPhase(int layer, int index, int phase);
     void updateFastCellName(int layer, int index, const QString &name);
@@ -114,14 +120,22 @@ private:
     void drawFastCell(QPainter *painter, const FastCellRecord &cell, qreal lod);
     QColor colorForPhase(int phase) const;
     QPointF clockCenterForPosition(const QPointF &pos) const;
-    QCADClockScheme* clockSchemeAt(const QPointF &pos) const;
+    struct ClockHit {
+        QCADClockScheme *item = nullptr;
+        int fastIndex = -1;
+        QRectF region;
+        int phase = -1;
+        explicit operator bool() const { return item != nullptr || fastIndex >= 0; }
+    };
+    ClockHit clockSchemeAt(const QPointF &pos) const;
     int phaseAtPosition(const QPointF &pos, int fallbackPhase) const;
     void insertOrUpdateClockScheme(const QPointF &pos);
     bool showClockPhaseMenu(const QPointF &pos, const QPoint &screenPos);
-    void applyClockPhase(QCADClockScheme *clockItem, int phase);
-    void deleteClockScheme(QCADClockScheme *clockItem);
-    bool syncCellsWithClockScheme(QCADClockScheme *clockItem);
-    bool setCellPhase(QCADCellItem *cellItem, int phase);
+    void applyClockPhase(const ClockHit &clock, int phase);
+    void deleteClockScheme(const ClockHit &clock);
+    bool syncCellsWithClockScheme(const QRectF &region, int phase);
+    void commitEdit();
+    void updateFastBounds();
     int normalizedCellPhase(int phase) const;
 
     EditMode currentMode;

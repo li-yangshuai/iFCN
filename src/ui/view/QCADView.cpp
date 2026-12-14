@@ -1,4 +1,5 @@
 #include "QCADView.h"
+#include "ui/UiScale.h"
 #include "ui/items/QCADCellItem.h"
 
 #include "ui/mainwindow/MainWindow.h"
@@ -8,14 +9,18 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QResizeEvent>
+#include <QScrollArea>
 #include <QStyle>
 #include <QPainter>
+#include <QtMath>
 #include <algorithm>
 #include <cmath>
 QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
 {
     setDragMode(RubberBandDrag);
-    setStyleSheet("QCADView { padding: 0px; border: none; background: #ffffff; }");
+    // Let the scene paint its white background and large clock maps. An opaque
+    // view brush bypasses QCADScene::drawBackground entirely.
+    setBackgroundBrush(QBrush(Qt::white, Qt::NoBrush));
     setMouseTracking(true);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
@@ -24,38 +29,31 @@ QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
     setCacheMode(QGraphicsView::CacheNone);
     setOptimizationFlag(QGraphicsView::DontSavePainterState, true);
     setOptimizationFlag(QGraphicsView::DontAdjustForAntialiasing, true);
-    setBackgroundBrush(QColor("#FFFFFF"));
     setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
 
     parentWindow = parent;
     setHighQualityMode(false);
 
-    startPanel = new QWidget(viewport());
+    startScroll = new QScrollArea(viewport());
+    startScroll->setFrameShape(QFrame::NoFrame);
+    startScroll->setAlignment(Qt::AlignCenter);
+    startPanel = new QWidget;
     startPanel->setObjectName("startPanel");
-    startPanel->setStyleSheet("QWidget#startPanel, QLabel { background: white; }");
     auto *layout = new QVBoxLayout(startPanel);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(10);
     auto *title = new QLabel(tr("Place & route"), startPanel);
-    title->setStyleSheet("font-size: 24px; font-weight: 600; color: #142b49;");
+    title->setObjectName("startTitle");
     layout->addWidget(title, 0, Qt::AlignHCenter);
     auto *family = new QTabBar(startPanel);
     family->setObjectName("startCircuitFamily");
     family->setDrawBase(false);
     family->setExpanding(true);
     family->setUsesScrollButtons(false);
-    family->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    family->setStyleSheet(QStringLiteral(
-        "QTabBar { font-size: 13px; }"
-        "QTabBar::tab { min-width: 88px; padding: 7px 4px; background: #f1f5f9; color: #52647a;"
-        " border: 1px solid #d4dfeb; }"
-        "QTabBar::tab:selected { background: #eaf2ff; border-color: #6695e5; color: #1d4ed8; }"));
     family->addTab(tr("Combinational"));
     family->addTab(tr("Sequential"));
     layout->addWidget(family);
     methodGrid = new QGridLayout;
-    methodGrid->setSpacing(12);
-    methodGrid->setContentsMargins(0, 12, 0, 12);
+    methodGrid->setColumnStretch(0, 1);
     layout->addLayout(methodGrid);
     for (const auto method : LayoutMethods::all) {
         auto *choice = LayoutMethods::button(method, startPanel);
@@ -67,19 +65,22 @@ QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
         methodGrid->addWidget(choice);
         connect(choice, &QPushButton::clicked, this, [this, method] { emit layoutRequested(method); });
     }
-    connect(family, &QTabBar::currentChanged, this, [this] {
-        methodGrid->invalidate();
-        startPanel->layout()->invalidate();
-        startPanel->layout()->activate();
-        updateStartPanel();
-    });
+    connect(family, &QTabBar::currentChanged, this, &QCADView::updateStartPanel);
     auto *open = new QPushButton(tr("Open design…"), startPanel);
+    open->setObjectName("openDesign");
     open->setToolTip(tr("Open or drop a .v, .ifcn or .qca file"));
     open->setCursor(Qt::PointingHandCursor);
-    open->setStyleSheet("QPushButton { color: #1d4ed8; font-weight: 600; }");
     connect(open, &QPushButton::clicked, this, &QCADView::openRequested);
     layout->addWidget(open, 0, Qt::AlignHCenter);
-    updateStartPanel();
+    startScroll->setWidget(startPanel);
+    UiScale::onChanged(this, [this] {
+        setStyleSheet(UiScale::style(
+            "QCADView { padding: 0; border: none; background: white; }"
+            "QScrollArea, QScrollArea QWidget#qt_scrollarea_viewport, QWidget#startPanel {"
+            " padding: 0; border: none; background: #ffffff; }"));
+        startScale = 0;
+        updateStartPanel();
+    });
 }
 
 void QCADView::setHighQualityMode(bool enabled)
@@ -100,12 +101,57 @@ bool QCADView::isHighQualityMode() const
     return highQualityMode;
 }
 
+void QCADView::setCellGridVisible(bool visible)
+{
+    if (cellGridVisible == visible) return;
+    cellGridVisible = visible;
+    updateStartPanel();
+    viewport()->update();
+}
+
+void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
+{
+    QGraphicsView::drawForeground(painter, rect);
+    if (!cellGridVisible || rect.isEmpty()) return;
+
+    // Cell centers snap to multiples of GRID_SIZE. Outline their boundaries
+    // and emphasize every 5 x 5 clock tile, including at negative coordinates.
+    // Draw in the view only, so guides never enter the document or its exports.
+    const qreal scale = std::abs(painter->worldTransform().m11());
+    if (scale <= 0) return;
+    constexpr qreal origin = -GRID_SIZE / 2.0;
+    constexpr int cellsPerZone = CLOCK_SCHEME_SIZE_5 / GRID_SIZE;
+    qreal step = GRID_SIZE;
+    while (step * scale < 9) step *= cellsPerZone;
+    QVector<QLineF> minor, major;
+    const auto lines = [&](qreal from, qreal to, bool vertical) {
+        const auto first = qCeil((from - origin) / step);
+        const auto last = qFloor((to - origin) / step);
+        for (int i = first; i <= last; ++i) {
+            const qreal pos = origin + i * step;
+            auto &batch = step > GRID_SIZE || i % cellsPerZone == 0 ? major : minor;
+            batch.append(vertical ? QLineF(pos, rect.top(), pos, rect.bottom())
+                                  : QLineF(rect.left(), pos, rect.right(), pos));
+        }
+    };
+    lines(rect.left(), rect.right(), true);
+    lines(rect.top(), rect.bottom(), false);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, false);
+    painter->setPen(QPen(QColor(58, 77, 97, 46), 0));
+    painter->drawLines(minor);
+    painter->setPen(QPen(QColor(40, 60, 82, 90), 0));
+    painter->drawLines(major);
+    painter->restore();
+}
+
 void QCADView::setEmptyStateVisible(bool visible)
 {
     if (emptyStateVisible == visible) {
         return;
     }
     emptyStateVisible = visible;
+    if (visible) fittedBounds = {};
     updateStartPanel();
 }
 
@@ -120,21 +166,95 @@ void QCADView::setStartPanelEnabled(bool enabled)
     updateStartPanel();
 }
 
+void QCADView::setSearchPreview(const QImage &image, const QString &caption)
+{
+    searchPreview = image;
+    previewCaption = caption;
+    viewport()->update();
+}
+
+// A transient overlay on an empty view. It never enters the editable scene,
+// the undo stack, a simulation snapshot or a layout export.
+void QCADView::paintEvent(QPaintEvent *event)
+{
+    QGraphicsView::paintEvent(event);
+    if (searchPreview.isNull() || !emptyStateVisible || startPanelEnabled) return;
+    QPainter painter(viewport());
+    painter.setFont(UiScale::uiFont(UiScale::workspacePercent(window()->width())));
+    const int line = painter.fontMetrics().height();
+    const QRect area = viewport()->rect().adjusted(12, 12, -12, -line - 20);
+    if (area.isEmpty()) return;
+    QRect target(QPoint(), searchPreview.size().scaled(area.size(), Qt::KeepAspectRatio));
+    target.moveCenter(area.center());
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(target, searchPreview);
+    painter.setPen(QColor("#405169"));
+    painter.drawText(QRect(area.left(), area.bottom() + 8, area.width(), line), Qt::AlignCenter,
+                     painter.fontMetrics().elidedText(previewCaption, Qt::ElideRight, area.width()));
+}
+
+void QCADView::fitLayout(const QRectF &rect)
+{
+    // The owner computes bounds once, including fast-rendered cells and margins.
+    fittedBounds = rect;
+    if (scene() && rect.isValid() && viewport()->width() > 4 && viewport()->height() > 4) {
+        fitInView(rect, Qt::KeepAspectRatio);
+        // Layouts near the scene origin need extra room on the left and top
+        // when the viewport becomes wider or taller than the fitted design.
+        ensurePanTargetVisible(rect.center());
+        centerOn(rect.center());
+    }
+    fittedViewport = viewportTransform();
+}
+
 void QCADView::resizeEvent(QResizeEvent *event)
 {
+    // Check before Qt adjusts the scroll bars. Zoom, pan and explicit navigation
+    // (such as centering a selected gate) all change the viewport transform.
+    if (fittedBounds.isValid() && fittedViewport != viewportTransform())
+        fittedBounds = {};
     QGraphicsView::resizeEvent(event);
+    if (fittedBounds.isValid()) fitLayout(fittedBounds);
     updateStartPanel();
 }
 
 void QCADView::updateStartPanel()
 {
     if (!startPanel) return;
-    if (!emptyStateVisible || !startPanelEnabled) {
-        startPanel->hide();
+    if (!emptyStateVisible || !startPanelEnabled || cellGridVisible) {
+        startScroll->hide();
         return;
     }
-    const int available = viewport()->width() - 16;
-    const int count = available >= 640 ? 2 : 1;
+    const int scale = UiScale::workspacePercent(window()->width());
+    const auto px = [scale](int value) { return UiScale::px(value, scale); };
+    if (scale != startScale) {
+        startScale = scale;
+        startPanel->setFont(UiScale::uiFont(scale));
+        startPanel->setStyleSheet(UiScale::style(
+            "QLabel#startTitle { background: transparent; font-size: 22px; font-weight: 600; color: #142b49; }"
+            "QTabBar { font-size: 13px; background: transparent; }"
+            "QTabBar::tab { min-width: 0; padding: 6px 5px; background: #f1f5f9; color: #52647a;"
+            " border: 1px solid #d4dfeb; }"
+            "QTabBar::tab:selected { background: @primary; border-color: @primary; color: white; }"
+            "QPushButton#openDesign { color: #1d4ed8; font-weight: 600; font-size: 15px;"
+            " padding: 3px 9px; min-height: 18px; }", scale));
+        startPanel->layout()->setSpacing(px(8));
+        methodGrid->setSpacing(px(8));
+        methodGrid->setContentsMargins(0, px(4), 0, px(4));
+        for (int i = 0; i < methodGrid->count(); ++i)
+            LayoutMethods::scaleCard(methodGrid->itemAt(i)->widget(), LayoutMethods::all.at(i), scale);
+    }
+    startScroll->setGeometry(viewport()->rect());
+    // Reserve room for a scrollbar so showing it cannot trigger another reflow.
+    const int available = viewport()->width() - px(12)
+                          - style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    const bool compact = available < px(248);
+    int cardWidth = px(248);
+    for (int i = 0; i < methodGrid->count(); ++i) {
+        auto *card = methodGrid->itemAt(i)->widget();
+        cardWidth = qMax(cardWidth, LayoutMethods::arrangeCard(card, compact));
+    }
+    const int count = available >= 2 * cardWidth + methodGrid->horizontalSpacing() ? 2 : 1;
     if (columns != count) {
         columns = count;
         QList<QWidget *> buttons;
@@ -155,38 +275,14 @@ void QCADView::updateStartPanel()
         };
         addFamily(LayoutMethods::combinational.size());
         addFamily(LayoutMethods::sequential.size());
-        const int spacing = columns == 1 ? 6 : 12;
-        methodGrid->setVerticalSpacing(spacing);
-        methodGrid->setContentsMargins(0, spacing, 0, spacing);
+        methodGrid->setColumnStretch(1, columns == 2 ? 1 : 0);
     }
-    const bool compact = columns == 1 && (available < 316 || viewport()->height() < 536);
-    if (startPanel->property("compact").toBool() != compact) {
-        startPanel->setProperty("compact", compact);
-        for (int i = 0; i < methodGrid->count(); ++i) {
-            auto *button = methodGrid->itemAt(i)->widget();
-            button->findChild<QLabel *>("methodIcon")->setVisible(!compact);
-            button->layout()->setContentsMargins(compact ? QMargins(10, 6, 10, 6) : QMargins(14, 12, 14, 12));
-            button->setProperty("compact", compact);
-            button->style()->unpolish(button);
-            button->style()->polish(button);
-            auto *label = button->findChild<QLabel *>("methodTitle");
-            label->style()->unpolish(label);
-            label->style()->polish(label);
-            button->updateGeometry();
-        }
-        methodGrid->invalidate();
-        startPanel->layout()->invalidate();
-        startPanel->layout()->activate();
-    }
-    const int width = qMin(available, columns == 2 ? 664 : 326);
-    const int height = startPanel->minimumSizeHint().height();
-    if (width < startPanel->minimumSizeHint().width() || height > viewport()->height() - 8) {
-        startPanel->hide();
-        return;
-    }
-    startPanel->setGeometry((viewport()->width() - width) / 2,
-                            (viewport()->height() - height) / 2, width, height);
-    startPanel->show();
+    methodGrid->invalidate();
+    startPanel->layout()->activate();
+    const int width = qMin(available, columns == 2 ? px(604) : px(312));
+    const auto minimum = startPanel->minimumSizeHint();
+    startPanel->resize(qMax(width, minimum.width()), minimum.height());
+    startScroll->show();
 }
 
 void QCADView::ensurePanTargetVisible(const QPointF &targetCenter)

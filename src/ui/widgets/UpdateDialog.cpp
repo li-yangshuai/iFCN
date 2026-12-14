@@ -1,4 +1,5 @@
 #include "UpdateDialog.h"
+#include "ui/UiScale.h"
 
 #include <QApplication>
 #include <QCryptographicHash>
@@ -97,7 +98,6 @@ public:
     explicit Dialog(QWidget *parent) : QDialog(parent)
     {
         setWindowTitle(tr("Check for Updates"));
-        setMinimumWidth(430);
         auto *layout = new QVBoxLayout(this);
         layout->addWidget(new QLabel(tr("Installed version   iFCN %1").arg(current)));
         message->setTextFormat(Qt::PlainText);
@@ -113,6 +113,10 @@ public:
         });
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         install = buttons->addButton(tr("Download and Install"), QDialogButtonBox::ActionRole);
+        layout->addWidget(buttons);
+        const auto preferred = UiScale::windowSize(this, {430, 160});
+        if (minimumSizeHint().width() > preferred.width())
+            buttons->setOrientation(Qt::Vertical);
         install->hide();
         connect(install, &QPushButton::clicked, this, [this] {
             install->hide();
@@ -126,7 +130,7 @@ public:
             message->setText(tr("Downloading iFCN %1…").arg(release.version));
             fetch(release.url, true);
         });
-        layout->addWidget(buttons);
+        resize(preferred.width(), sizeHint().height());
         fetch(latest, false);
     }
 
@@ -242,7 +246,7 @@ bool closeAndLaunch(QWidget *window, const QString &program, const QStringList &
     if (!closed) return false;
     if (!QProcess::startDetached(program, args)) {
         window->show();
-        QMessageBox::warning(window, "iFCN", "Could not start the update. Please use View Releases.");
+        QMessageBox::warning(window, "iFCN", QObject::tr("Could not start the update. Please use View Releases."));
         return false;
     }
     QApplication::quit();
@@ -254,7 +258,7 @@ bool installDeb(QWidget *parent, const QString &helper, const Dialog &dialog)
 {
     QProcess process;
     QMessageBox waiting(QMessageBox::Information, "iFCN",
-                        "Installing iFCN… Approve the system prompt to continue.",
+                        QObject::tr("Installing iFCN… Approve the system prompt to continue."),
                         QMessageBox::NoButton, parent);
     waiting.setWindowFlag(Qt::WindowCloseButtonHint, false);
     auto *button = waiting.addButton(QMessageBox::Ok);
@@ -301,9 +305,9 @@ void check(QWidget *parent)
     const QString helper = bin + "/ifcn-update";
     if (bin == "/usr/lib/ifcn/bin" && QFileInfo(helper).isExecutable()) {
         if (!installDeb(parent, helper, dialog)) {
-            QMessageBox::warning(parent, "iFCN", "Installation was cancelled or failed. "
-                                 "Check your permissions and try again.");
-        } else if (QMessageBox::question(parent, "iFCN", "Update installed. Restart iFCN now?")
+            QMessageBox::warning(parent, "iFCN", QObject::tr("Installation was cancelled or failed. "
+                                 "Check your permissions and try again."));
+        } else if (QMessageBox::question(parent, "iFCN", QObject::tr("Update installed. Restart iFCN now?"))
                    == QMessageBox::Yes) {
             closeAndLaunch(parent, "/usr/bin/ifcn", {});
         }
@@ -313,6 +317,6 @@ void check(QWidget *parent)
     // Portable copies and read-only app bundles require an interactive install.
     dialog.stage.setAutoRemove(false);
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(installer)))
-        QMessageBox::information(parent, "iFCN", "Open the verified installer at\n" + installer);
+        QMessageBox::information(parent, "iFCN", QObject::tr("Open the verified installer at\n%1").arg(installer));
 }
 }

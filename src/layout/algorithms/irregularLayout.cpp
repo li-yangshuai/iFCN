@@ -111,7 +111,10 @@ IrregularLayoutResult searchIrregularLayout(const std::string& sourceFile,
         return result;
     }
     std::exception_ptr observerFailure;
-    const auto expired = [&] { return observerFailure || elapsed() >= options.timeBudgetSeconds; };
+    const auto expired = [&] {
+        return observerFailure || elapsed() >= options.timeBudgetSeconds ||
+               (options.cancelled && options.cancelled());
+    };
     const auto observe = [&](Parse& parse, const GraphDrawCandidate& candidate,
                              const CombinationalLayoutMetrics& metrics, const std::string& seed) {
         if (!options.onCandidate || !metrics.valid || observerFailure) return;
@@ -169,6 +172,7 @@ IrregularLayoutResult searchIrregularLayout(const std::string& sourceFile,
                 GraphDrawSearchProgress event;
                 event.improved = true;
                 event.best = &result.layout;
+                event.refining = !collecting;
                 event.message = "Accepted smaller DRC-clean irregular layout";
                 progress(event);
             }
@@ -252,6 +256,7 @@ IrregularLayoutResult searchIrregularLayout(const std::string& sourceFile,
             IrregularLayoutAttempt attempt;
             attempt.seed = "graph_placements";
             GraphDrawSearchOptions search;
+            search.cancelled = options.cancelled;
             search.phaseCount = options.phaseCount;
             search.maxAttempts = options.maxAttempts;
             search.timeBudgetSeconds = std::max(0.001, (options.timeBudgetSeconds - elapsed()) * 0.72);
@@ -290,6 +295,9 @@ IrregularLayoutResult searchIrregularLayout(const std::string& sourceFile,
             }
             result.attempts.push_back(std::move(attempt));
         }
+
+        if (progress && !expired())
+            progress({0, 0, 0, false, true, "Compacting routed layouts", nullptr});
 
         // Tight initial spacing is useful for small graphs. Large-graph
         // baselines spend their budget expanding it, so use that time on

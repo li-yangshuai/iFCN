@@ -791,9 +791,8 @@ CircuitSchematicView::CircuitSchematicView(QWidget *parent)
     setDragMode(QGraphicsView::ScrollHandDrag);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
-    setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    setMinimumHeight(310);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setBackgroundBrush(QColor(250, 252, 255));
 
     connect(schematicScene, &QGraphicsScene::selectionChanged,
@@ -810,6 +809,7 @@ void CircuitSchematicView::setCircuit(const QString &circuitName,
 
     if (nodes.isEmpty() && clockGrid.isEmpty()) {
         schematicScene->setSceneRect(QRectF(0.0, 0.0, 240.0, 160.0));
+        fitToCircuit();
         return;
     }
 
@@ -965,6 +965,10 @@ void CircuitSchematicView::zoomOut()
 
 void CircuitSchematicView::fitToCircuit()
 {
+    // Scrollbars change the viewport size. Letting them appear during a fit
+    // can cause an endless resize / fit cycle at particular aspect ratios.
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     userAdjustedZoom = false;
     fitCircuit();
 }
@@ -982,6 +986,9 @@ void CircuitSchematicView::setNodeLabelsVisible(bool visible)
         }
     }
     schematicScene->setSceneRect(schematicScene->itemsBoundingRect().adjusted(-28.0, -28.0, 28.0, 28.0));
+    if (!userAdjustedZoom) {
+        fitCircuit();
+    }
 }
 
 bool CircuitSchematicView::nodeLabelsVisible() const
@@ -1117,13 +1124,14 @@ void CircuitSchematicView::resizeEvent(QResizeEvent *event)
 
 void CircuitSchematicView::wheelEvent(QWheelEvent *event)
 {
-    const int delta = event->angleDelta().y();
+    const int delta = event->angleDelta().isNull() ? event->pixelDelta().y() : event->angleDelta().y();
     if (delta == 0) {
         QGraphicsView::wheelEvent(event);
         return;
     }
 
-    zoomBy(delta > 0 ? 1.12 : 1.0 / 1.12);
+    // One wheel notch is 120 units. Trackpads send many smaller deltas.
+    zoomBy(std::pow(1.08, std::clamp(delta / 120.0, -3.0, 3.0)));
     event->accept();
 }
 
@@ -1220,37 +1228,50 @@ void CircuitSchematicView::handleSelectionChanged()
     }
 }
 
+qreal CircuitSchematicView::fittedScale() const
+{
+    // Use the padded scene bounds and the space available once the scrollbars
+    // disappear. Reserve two pixels per edge for integer scroll positions.
+    const QSize available = maximumViewportSize() - QSize(4, 4);
+    const QRectF target = schematicScene->sceneRect();
+    if (available.isEmpty() || !target.isValid()) return 0.0;
+    return qMin(available.width() / target.width(), available.height() / target.height());
+}
+
 void CircuitSchematicView::fitCircuit()
 {
-    if (schematicScene == nullptr || schematicScene->items().isEmpty()) {
-        return;
-    }
-
-    const QRectF target = schematicScene->itemsBoundingRect().adjusted(-24.0, -24.0, 24.0, 24.0);
-    if (!target.isValid() || target.isEmpty()) {
-        return;
-    }
-
-    resetTransform();
-    fitInView(target, Qt::KeepAspectRatio);
-    currentZoom = transform().m11();
+    const qreal fit = fittedScale();
+    if (fit <= 0.0) return;
+    setTransform(QTransform::fromScale(fit, fit));
+    centerOn(schematicScene->sceneRect().center());
 }
 
 void CircuitSchematicView::zoomBy(qreal factor)
 {
-    if (factor <= 0.0) {
-        return;
-    }
+    const qreal fit = fittedScale();
+    if (factor <= 0.0 || fit <= 0.0) return;
 
-    const qreal nextZoom = qBound(0.15, currentZoom * factor, 5.0);
-    const qreal appliedFactor = nextZoom / currentZoom;
-    if (qFuzzyCompare(appliedFactor, 1.0)) {
+    // A wide circuit can fit at well below 0.15. Keep both zoom directions
+    // available around the fitted scale, even in a narrow dock.
+    const qreal currentZoom = transform().m11();
+    const qreal minZoom = std::min({0.15, fit / 2, currentZoom});
+    const qreal maxZoom = std::max({5.0, fit * 2, currentZoom});
+    const qreal nextZoom = qBound(minZoom, currentZoom * factor, maxZoom);
+    if (qFuzzyCompare(nextZoom, currentZoom)) return;
+
+    // Returning to the fitted scale re-enables automatic sizing on splitter moves.
+    if (userAdjustedZoom && (qFuzzyCompare(nextZoom, fit) ||
+                             (currentZoom > fit && nextZoom < fit) ||
+                             (currentZoom < fit && nextZoom > fit))) {
+        fitToCircuit();
         return;
     }
 
     userAdjustedZoom = true;
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    const qreal appliedFactor = nextZoom / currentZoom;
     scale(appliedFactor, appliedFactor);
-    currentZoom = nextZoom;
 }
 
 QPainterPath CircuitSchematicView::addEdge(CircuitSchematicNodeItem *sourceItem,

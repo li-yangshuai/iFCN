@@ -45,9 +45,11 @@ struct GraphDrawSearchOptions {
     // returns the best completed legal candidate, if one has been found.
     double timeBudgetSeconds = 0.0;
     bool writeInitialSvg = false;
+    std::function<bool()> cancelled;
 };
 
 struct GraphDrawSearchProgress {
+    // Completed candidates, starting at zero. Uncounted stages use limit zero.
     int attempt = 0;
     int attemptLimit = 0;
     int bestUpdates = 0;

@@ -65,6 +65,7 @@ private slots:
     void handleSelectionChanged();
 
 private:
+    qreal fittedScale() const;
     void fitCircuit();
     void zoomBy(qreal factor);
     QPainterPath addEdge(CircuitSchematicNodeItem *sourceItem,
@@ -83,7 +84,6 @@ private:
     int pressedNodeIndex = -1;
     int pressedEdgeSource = -1;
     int pressedEdgeSink = -1;
-    qreal currentZoom = 1.0;
 };
 
 #endif // CIRCUITSCHEMATICVIEW_H

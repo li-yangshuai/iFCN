@@ -53,6 +53,7 @@ public slots:
     void zoomOut();
 
 protected:
+    void drawForeground(QPainter *painter, const QRectF &rect) override;
     void resizeEvent(QResizeEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 
@@ -83,6 +84,7 @@ private:
     void addCellLayer(int layerIndex, qreal z);
     void addCellBridge(const CellRecord &cell, qreal z);
     void rebuildScene();
+    qreal fittedScale() const;
     void zoomBy(qreal factor);
     QRectF encodedTileRect(const EncodedTileRecord &tile) const;
 
@@ -97,7 +99,6 @@ private:
     QVector<QVector<CellRecord>> layerCells;
     QVector<EncodedTileRecord> encodedTileRecords;
     QRectF cachedBounds;
-    qreal currentZoom = 1.0;
     bool userAdjustedZoom = false;
 };
 

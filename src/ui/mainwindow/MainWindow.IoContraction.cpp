@@ -231,8 +231,8 @@ bool MainWindow::contractCurrentCellLevelIo()
 
     ioContractionRequiresSaveAs = true;
     ioContractionSourceFilePath = curFile;
-    resetUndoHistory();
     setDirty(true);
+    resetUndoHistory();
     updateLayoutInfoAfterIoContraction(stats);
     centerViewOnItems(true);
     updateStructure3DView();

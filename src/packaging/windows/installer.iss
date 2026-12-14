@@ -31,6 +31,7 @@ OutputBaseFilename=iFCN-windows-x86_64-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\..\ui\resources\icons\ifcn.ico
 UninstallDisplayIcon={app}\iFCN.exe
 LicenseFile={#PackageDir}\src\packaging\GPL-3.0.txt
 ChangesAssociations=yes
@@ -52,6 +53,7 @@ Name: "{autodesktop}\iFCN"; Filename: "{app}\iFCN.exe"; Tasks: desktopicon
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\.ifcn\OpenWithProgids"; ValueType: string; ValueName: "iFCN.Circuit"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassociation
 Root: HKCU; Subkey: "Software\Classes\iFCN.Circuit"; ValueType: string; ValueName: ""; ValueData: "iFCN circuit"; Flags: uninsdeletekey; Tasks: fileassociation
+Root: HKCU; Subkey: "Software\Classes\iFCN.Circuit\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\iFCN.exe"",0"; Tasks: fileassociation
 Root: HKCU; Subkey: "Software\Classes\iFCN.Circuit\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\iFCN.exe"" ""%1"""; Tasks: fileassociation
 
 [Run]

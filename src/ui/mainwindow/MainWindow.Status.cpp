@@ -1,7 +1,9 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/UiScale.h"
 #include "ui/widgets/LayoutDialog.h"
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QTableWidgetItem>
 
@@ -146,6 +148,7 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
         return;
     }
 
+    const bool firstPopulation = layoutInfoTable->rowCount() == 0;
     layoutInfoTable->setUpdatesEnabled(false);
     layoutInfoTable->clearContents();
     layoutInfoTable->setRowCount(rows.size());
@@ -158,11 +161,6 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
         QString tooltip = raw;
         if (metric == tr("Algorithm")) {
             valueItem->setText(algorithmTitle(raw));
-            QFont font = layoutInfoTable->font();
-            font.setBold(true);
-            if (QFontMetrics(font).horizontalAdvance(valueItem->text()) > 118 && font.pointSizeF() > 9)
-                font.setPointSizeF(9);
-            valueItem->setFont(font);
         } else if (metric == tr("Clock scheme") && raw.compare("irregular", Qt::CaseInsensitive) == 0) {
             valueItem->setText(tr("Random Clocking"));
         } else if (metric == tr("Area")) {
@@ -172,9 +170,14 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
         } else if (metric == tr("Input sync")) {
             tooltip = tr("Checks whether primary inputs start in the same clock cycle.");
             if (raw == "Misaligned") {
-                valueItem->setForeground(QColor(QStringLiteral("#c44929")));
+                valueItem->setText(tr("Misaligned"));
                 tooltip = tr("Inputs start in different cycles. Use this layout as a geometry preview only.");
+            } else if (raw == "Aligned") {
+                valueItem->setText(tr("Aligned"));
             }
+        } else if (metric == tr("Grid mode")) {
+            if (raw == "Automatic") valueItem->setText(tr("Automatic"));
+            else if (raw == "Manual") valueItem->setText(tr("Manual"));
         } else if (metric == tr("Physical check")) {
             valueItem->setText(physicalCheckTitle(raw));
             tooltip = tr("The source IFCN file records %1.").arg(raw);
@@ -202,7 +205,26 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
         layoutInfoTable->setItem(row, 1, valueItem);
     }
 
-    layoutInfoTable->resizeRowsToContents();
+    // Restyle the existing rows without discarding the current mapping or I/O preview.
+    const auto refresh = [table = layoutInfoTable] {
+        for (int row = 0; row < table->rowCount(); ++row) {
+            const auto metric = table->item(row, 0)->text();
+            auto *value = table->item(row, 1);
+            if (metric == tr("Algorithm")) {
+                QFont font = table->font();
+                font.setBold(true);
+                if (QFontMetrics(font).horizontalAdvance(value->text()) > UiScale::px(118))
+                    font.setPointSizeF(UiScale::font(9).pointSizeF());
+                value->setFont(font);
+            } else if (metric == tr("Input sync") && value->text() == tr("Misaligned")) {
+                value->setForeground(UiScale::color(QColor("#c44929")));
+            }
+        }
+        table->verticalHeader()->setMinimumSectionSize(UiScale::px(25));
+        table->resizeRowsToContents();
+    };
+    if (firstPopulation) UiScale::onChanged(layoutInfoTable, refresh);
+    else refresh();
     layoutInfoTable->setUpdatesEnabled(true);
 }
 
@@ -285,6 +307,9 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
     });
     if (!consistency.isEmpty()) {
         QString value = consistency;
+        if (consistency == "success") value = tr("success");
+        else if (consistency == "failed") value = tr("failed");
+        else if (consistency == "disabled") value = tr("disabled");
         if (!conflicts.isEmpty()) {
             value += tr(" (%1 conflicts)").arg(conflicts);
         }
@@ -382,6 +407,7 @@ void MainWindow::setDirty(bool on)
         return;
     }
     //禁止其他页面响应
+    if (!on) savedSnapshotIndex = undoSnapshotIndex;
     setWindowModified(on);
     updateUi();
     if (on) {
@@ -398,7 +424,7 @@ void MainWindow::setDirty(bool on)
 
 void MainWindow::updateUi()
 {
-    saveAction->setEnabled(isWindowModified());
+    saveAction->setEnabled(isWindowModified() || verilogSourceEditor->document()->isModified());
     //更新Action状态
 }
 void MainWindow::toggleStatusBar(bool checked)

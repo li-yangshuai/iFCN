@@ -13,7 +13,8 @@
 namespace DesignFile {
 inline bool isVerilog(const QString &fileName)
 {
-    return QFileInfo(fileName).suffix().compare(QStringLiteral("v"), Qt::CaseInsensitive) == 0;
+    const auto suffix = QFileInfo(fileName).suffix().toLower();
+    return suffix == QStringLiteral("v") || suffix == QStringLiteral("sv");
 }
 
 inline QString firstSupportedDrop(const QMimeData *mimeData)
@@ -29,7 +30,7 @@ inline QString firstSupportedDrop(const QMimeData *mimeData)
         const QString path = url.toLocalFile();
         const QFileInfo info(path);
         const QString suffix = info.suffix().toLower();
-        if ((suffix == QStringLiteral("ifcn") || suffix == QStringLiteral("qca") || suffix == QStringLiteral("v"))
+        if ((suffix == QStringLiteral("ifcn") || suffix == QStringLiteral("qca") || isVerilog(path))
             && info.isFile()) {
             return path;
         }

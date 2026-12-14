@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
+  <title>iFCN · XOR</title>
+  <desc>56 QCA cells from GA-USE__TOY__xor2_demo.qca on a 15 by 15 grid.</desc>
+  <defs>
+    <linearGradient id="substrate" x1="0" y1="0" x2=".68" y2="1">
+      <stop stop-color="#35415b"/><stop offset=".56" stop-color="#202938"/><stop offset="1" stop-color="#111824"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#6b7b99"/><stop offset="1" stop-color="#222b3a"/>
+    </linearGradient>
+    <g id="dots" fill="#19243a" fill-opacity=".83">
+      <circle cx="-5.6" cy="-5.6" r="3.45"/>
+      <circle cx="-5.6" cy="5.6" r="3.45"/>
+      <circle cx="5.6" cy="-5.6" r="3.45"/>
+      <circle cx="5.6" cy="5.6" r="3.45"/>
+    </g>
+    <g id="cell0">
+      <rect x="-12.9" y="-12.9" width="25.8" height="25.8" rx="5.2" fill="#97e598"/>
+      <use xlink:href="#dots"/>
+    </g>
+    <g id="cell1">
+      <rect x="-12.9" y="-12.9" width="25.8" height="25.8" rx="5.2" fill="#e4a1ff"/>
+      <use xlink:href="#dots"/>
+    </g>
+    <g id="cell2">
+      <rect x="-12.9" y="-12.9" width="25.8" height="25.8" rx="5.2" fill="#44d8dc"/>
+      <use xlink:href="#dots"/>
+    </g>
+    <g id="cell3">
+      <rect x="-12.9" y="-12.9" width="25.8" height="25.8" rx="5.2" fill="#e5eafb"/>
+      <use xlink:href="#dots"/>
+    </g>
+    <g id="cell4">
+      <rect x="-12.9" y="-12.9" width="25.8" height="25.8" rx="5.2" fill="#489aff"/>
+      <use xlink:href="#dots"/>
+    </g>
+    <g id="cell5">
+      <rect x="-12.9" y="-12.9" width="25.8" height="25.8" rx="5.2" fill="#ff6f7d"/>
+      <use xlink:href="#dots"/>
+    </g>
+    <g id="cell6">
+      <rect x="-12.9" y="-12.9" width="25.8" height="25.8" rx="5.2" fill="#ffc36a"/>
+      <circle cx="-5.25" cy="-5.25" r="4.1" fill="#19243a"/>
+      <circle cx="5.25" cy="5.25" r="4.1" fill="#19243a"/>
+    </g>
+    <g id="cell7">
+      <rect x="-12.9" y="-12.9" width="25.8" height="25.8" rx="5.2" fill="#ffc36a"/>
+      <circle cx="-5.25" cy="5.25" r="4.1" fill="#19243a"/>
+      <circle cx="5.25" cy="-5.25" r="4.1" fill="#19243a"/>
+    </g>
+  </defs>
+  <rect x="5" y="5" width="502" height="502" rx="108" fill="url(#substrate)" stroke="url(#rim)" stroke-width="5"/>
+  <use xlink:href="#cell6" x="60" y="256"/>
+  <use xlink:href="#cell6" x="396" y="60"/>
+  <use xlink:href="#cell7" x="256" y="452"/>
+  <use xlink:href="#cell4" x="116" y="396"/>
+  <use xlink:href="#cell4" x="256" y="256"/>
+  <use xlink:href="#cell2" x="116" y="172"/>
+  <use xlink:href="#cell2" x="144" y="144"/>
+  <use xlink:href="#cell2" x="144" y="116"/>
+  <use xlink:href="#cell2" x="172" y="116"/>
+  <use xlink:href="#cell1" x="116" y="228"/>
+  <use xlink:href="#cell1" x="116" y="256"/>
+  <use xlink:href="#cell1" x="116" y="284"/>
+  <use xlink:href="#cell1" x="116" y="312"/>
+  <use xlink:href="#cell1" x="88" y="256"/>
+  <use xlink:href="#cell1" x="144" y="256"/>
+  <use xlink:href="#cell1" x="172" y="256"/>
+  <use xlink:href="#cell1" x="116" y="200"/>
+  <use xlink:href="#cell0" x="144" y="396"/>
+  <use xlink:href="#cell0" x="172" y="396"/>
+  <use xlink:href="#cell0" x="116" y="368"/>
+  <use xlink:href="#cell0" x="116" y="340"/>
+  <use xlink:href="#cell0" x="228" y="256"/>
+  <use xlink:href="#cell0" x="200" y="256"/>
+  <use xlink:href="#cell0" x="256" y="284"/>
+  <use xlink:href="#cell0" x="256" y="312"/>
+  <use xlink:href="#cell1" x="256" y="340"/>
+  <use xlink:href="#cell1" x="256" y="368"/>
+  <use xlink:href="#cell1" x="256" y="396"/>
+  <use xlink:href="#cell1" x="256" y="424"/>
+  <use xlink:href="#cell1" x="200" y="396"/>
+  <use xlink:href="#cell1" x="228" y="396"/>
+  <use xlink:href="#cell1" x="284" y="396"/>
+  <use xlink:href="#cell1" x="312" y="396"/>
+  <use xlink:href="#cell0" x="396" y="88"/>
+  <use xlink:href="#cell0" x="396" y="116"/>
+  <use xlink:href="#cell0" x="396" y="144"/>
+  <use xlink:href="#cell0" x="396" y="172"/>
+  <use xlink:href="#cell0" x="340" y="116"/>
+  <use xlink:href="#cell0" x="368" y="116"/>
+  <use xlink:href="#cell0" x="424" y="116"/>
+  <use xlink:href="#cell5" x="452" y="116"/>
+  <use xlink:href="#cell3" x="200" y="116"/>
+  <use xlink:href="#cell3" x="228" y="116"/>
+  <use xlink:href="#cell3" x="256" y="116"/>
+  <use xlink:href="#cell3" x="284" y="116"/>
+  <use xlink:href="#cell3" x="312" y="116"/>
+  <use xlink:href="#cell2" x="340" y="396"/>
+  <use xlink:href="#cell2" x="368" y="396"/>
+  <use xlink:href="#cell3" x="396" y="200"/>
+  <use xlink:href="#cell3" x="396" y="228"/>
+  <use xlink:href="#cell3" x="396" y="256"/>
+  <use xlink:href="#cell3" x="396" y="284"/>
+  <use xlink:href="#cell3" x="396" y="312"/>
+  <use xlink:href="#cell2" x="396" y="340"/>
+  <use xlink:href="#cell2" x="396" y="368"/>
+  <use xlink:href="#cell2" x="396" y="396"/>
+</svg>

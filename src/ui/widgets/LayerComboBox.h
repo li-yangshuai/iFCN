@@ -28,51 +28,6 @@ struct ItemInfo
     }
 };
 
-//事件过滤器
-/**/
-class KeyPressEater : public QObject
-{
-    Q_OBJECT
-    public:  
-        KeyPressEater(QObject* parent=nullptr) : QObject(parent) {}
-        ~KeyPressEater() {}
-
-    signals: 
-        void signalActivated(int idx); 
-
-    protected:
-        bool eventFilter(QObject *obj, QEvent *event)   
-        {
-            if (event->type() == QEvent::KeyPress)    
-            {
-                QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event); 
-                if (keyEvent->key() == Qt::Key_Space) 
-                {
-                    QListView* lstV = qobject_cast<QListView*>(obj);
-                    //QAbstractItemView* lstV = qobject_cast<QAbstractItemView*>(obj);
-                    if (nullptr != lstV)   
-                    {
-                        int idx = lstV->currentIndex().row();   
-                        if (-1 != idx) 
-                        {
-                            emit signalActivated(idx);
-                        }
-                    }
-                }
-                else if (keyEvent->key() == Qt::Key_Up || keyEvent->key() == Qt::Key_Down)  
-                {
-                    return QObject::eventFilter(obj, event);           
-                }
-                return true;    
-            } 
-            else { 
-                // standard event processing 
-                return QObject::eventFilter(obj, event);    
-            }
-        }
-};
-/**/
-
 class LayerComboBox : public QComboBox
 {
     Q_OBJECT
@@ -128,10 +83,8 @@ signals:
         void currentActiveIndex(int index);
 
     protected:
-        void showPopup();	
-        // 重写QComboBox的hidePopup函数	
-        // 目的选择过程中，不要隐藏listview	
-        void hidePopup();
+        void showPopup() override;
+        void hidePopup() override;
         bool eventFilter(QObject *obj, QEvent *event) override;
         virtual void mousePressEvent(QMouseEvent * event);
         virtual void mouseReleaseEvent(QMouseEvent * event);	
@@ -153,6 +106,7 @@ signals:
         //QTableView* pTableView;
         QStandardItemModel *m_model;
         QWidget *parentWindow;
+        bool controlPressed = false;
 };
 
 

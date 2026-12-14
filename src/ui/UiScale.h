@@ -1,0 +1,34 @@
+#pragma once
+
+#include <QColor>
+#include <QFont>
+#include <QSize>
+#include <QString>
+#include <functional>
+
+class QObject;
+class QSettings;
+class QWidget;
+
+namespace UiScale {
+QSettings &settings();
+void initialize();
+void installZoomShortcuts(QWidget *host);
+int percent();
+int defaultPercent(QSize available);
+void setPercent(int value);
+int workspacePercent(int windowWidth);
+int px(int value, int scale = percent());
+QFont font(int pointSize, int scale = percent());
+QFont uiFont(int scale = percent());
+QFont codeFont(int pointSize, int scale = percent());
+QSize windowSize(QWidget *widget, QSize base);
+QString style(const QString &css, int scale = percent());
+void onChanged(QObject *context, std::function<void()> apply);
+QString theme();
+bool isDark();
+QColor color(QColor original);
+void setAppearance(const QString &theme, int percent);
+QString language();
+void setLanguage(const QString &language);
+}

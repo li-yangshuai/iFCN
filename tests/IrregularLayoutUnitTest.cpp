@@ -21,6 +21,25 @@ int main()
         if (!condition) throw std::runtime_error(message);
     };
     try {
+        // The router may turn outside the obstacle box, but must not keep
+        // a previous net's bounds or populate unused cells during probes.
+        {
+            GridChessboard grid;
+            Astar router(grid, false, 600.0);
+            for (unsigned y = 0; y < 4; ++y) grid.placeNode({1, y});
+            require(grid.is_addWire({20, 20}) && grid.gridMap.size() == 4,
+                    "A wire probe allocated an empty cell");
+            const auto detour = router.findPath({0, 0}, {2, 0});
+            require(detour.size() == 11 && !router.searchBoundsEnabled(),
+                    "The first free row was lost or the search bounds leaked");
+            router.reset();
+            router.setSearchBounds({0, 0}, {2, 3});
+            require(router.findPath({0, 0}, {2, 0}).empty() && router.searchBoundsEnabled(),
+                    "The router ignored or cleared explicit search bounds");
+            router.clearSearchBounds();
+            require(!router.findPath({40, 40}, {41, 40}).empty(),
+                    "A distant net inherited stale bounds");
+        }
         IrregularLayoutOptions options;
         options.timeBudgetSeconds = 1.0;
         options.maxAttempts = 1;

@@ -1,5 +1,6 @@
 #include "AlgorithmReferencesDialog.h"
 #include "LayoutDialog.h"
+#include "ui/UiScale.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -7,7 +8,6 @@
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QPushButton>
-#include <QScreen>
 #include <QScrollArea>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -19,11 +19,13 @@ const QString publishedSource = repository + "/blob/60908578ef53e3539b073e422a90
 const QString tcas = QStringLiteral("IEEE Transactions on Circuits and Systems I: Regular Papers");
 
 struct Source {
-    QString label, path;
+    const char *label;
+    QString path;
 };
 
 struct Paper {
-    QString method, edition, description, title;
+    const char *method, *edition, *description;
+    QString title;
     QStringList authors;
     QString journal, date, year, doi, key;
     QString volume, issue, pages, note;
@@ -92,22 +94,24 @@ const Paper papers[] = {
 
 QString link(const QString &label, const QString &url)
 {
-    return QString("<a style='color:#165cb6' href='%1' title='%1'>%2</a>")
-        .arg(url.toHtmlEscaped(), label.toHtmlEscaped().replace(" ", "&nbsp;"));
+    return QString("<a style='color:%1' href='%2' title='%2'>%3</a>")
+        .arg(UiScale::color(QColor("#165cb6")).name(), url.toHtmlEscaped(),
+             label.toHtmlEscaped().replace(" ", "&nbsp;"));
 }
 } // namespace
 
 AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(parent)
 {
+    using UiScale::px;
     setWindowTitle(tr("Algorithm References"));
     setObjectName("algorithmReferencesDialog");
-    setStyleSheet(QStringLiteral(
-        "QWidget#referenceList, QWidget#referenceList QLabel { background: white; }"
+    setStyleSheet(UiScale::style(QStringLiteral(
+        "QWidget#referenceList, QWidget#referenceList QLabel { background: #ffffff; }"
         "QLabel { background: transparent; color: #435269; font-size: 13px; }"
         "QLabel#method { color: #16498a; font-weight: 600; font-size: 15px; }"
         "QLabel#paperTitle { color: #18283e; font-weight: 600; font-size: 15px; }"
         "QFrame#divider { background: #d6dfe9; }"
-        "QPushButton { border-radius: 3px; min-height: 21px; padding: 2px 9px; font-size: 12px; }"));
+        "QPushButton { border-radius: 3px; min-height: 21px; padding: 2px 9px; font-size: 12px; }")));
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
@@ -118,8 +122,8 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
     auto *content = new QWidget;
     content->setObjectName("referenceList");
     auto *list = new QVBoxLayout(content);
-    list->setContentsMargins(22, 16, 22, 16);
-    list->setSpacing(6);
+    list->setContentsMargins(px(22), px(16), px(22), px(16));
+    list->setSpacing(px(6));
     scroll->setWidget(content);
     outer->addWidget(scroll, 1);
 
@@ -141,26 +145,26 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
     int index = 0;
     for (const Paper &paper : papers) {
         if (index) {
-            list->addSpacing(8);
+            list->addSpacing(px(8));
             auto *line = new QFrame(content);
             line->setObjectName("divider");
             line->setFixedHeight(1);
             list->addWidget(line);
-            list->addSpacing(8);
+            list->addSpacing(px(8));
         }
         auto *bar = new QHBoxLayout;
-        bar->setSpacing(10);
-        auto *method = new QLabel(paper.method);
+        bar->setSpacing(px(10));
+        auto *method = new QLabel(tr(paper.method));
         method->setObjectName("method");
         bar->addWidget(method);
-        auto *edition = new QLabel(paper.edition);
+        auto *edition = new QLabel(tr(paper.edition));
         edition->setWordWrap(true);
         bar->addWidget(edition, 1);
         const auto copyButton = [&](const QString &label, const QString &name,
                                     const QString &text, const QString &confirmation) {
             auto *button = new QPushButton(label);
             button->setObjectName(name + QString::number(index));
-            button->setAccessibleName(label + " — " + paper.method);
+            button->setAccessibleName(label + " — " + method->text());
             button->setAutoDefault(false);
             connect(button, &QPushButton::clicked, this, [status, text, confirmation] {
                 QApplication::clipboard()->setText(text);
@@ -179,22 +183,23 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
             list->addWidget(label);
             return label;
         };
-        addText(paper.description);
+        addText(tr(paper.description));
         addText(paper.title)->setObjectName("paperTitle");
         addText(paper.authors.join(", "));
         addText(paper.publication());
         QStringList sources;
         for (const auto &source : paper.sources)
-            sources << link(source.label, publishedSource + source.path);
+            sources << link(tr(source.label), publishedSource + source.path);
         list->addWidget(links(tr("DOI&nbsp; %1 &nbsp;&nbsp;&nbsp; Source code&nbsp; %2")
             .arg(link(paper.doi, "https://doi.org/" + paper.doi), sources.join(" &nbsp;·&nbsp; "))));
         ++index;
     }
     // The fixed-clock method has no separate paper in this bibliography.
-    list->addSpacing(12);
+    list->addSpacing(px(12));
     auto *lgd = new QLabel(tr("%1 · Layered Graph Drawing")
                            .arg(LayoutMethods::title(LayoutMethod::Fixed2DDWave)));
     lgd->setObjectName("method");
+    lgd->setWordWrap(true);
     list->addWidget(lgd);
     auto *guide = new QLabel(tr("Under Place & Route → Combinational, choose %1 to keep inputs aligned "
                                 "on the four-phase 2DDWave grid. Choose %2 to remove more rows and columns "
@@ -206,13 +211,12 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
     list->addStretch();
 
     auto *footer = new QHBoxLayout;
-    footer->setContentsMargins(22, 10, 16, 10);
+    footer->setContentsMargins(px(22), px(10), px(16), px(10));
     footer->addWidget(links(link(tr("iFCN on GitHub"), repository)));
     footer->addWidget(status, 1, Qt::AlignCenter);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     footer->addWidget(buttons);
     outer->addLayout(footer);
-    const auto *screen = QGuiApplication::primaryScreen();
-    resize(QSize(920, 590).boundedTo(screen->availableGeometry().size() - QSize(40, 60)));
+    resize(UiScale::windowSize(this, {920, 590}));
 }

@@ -1,0 +1,286 @@
+#include "ui/mainwindow/MainWindow.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QDockWidget>
+#include <QPlainTextEdit>
+#include <QTextCursor>
+#include <algorithm>
+#include <limits>
+#include <tuple>
+
+namespace {
+using Cell = QCADScene::FastCellRecord;
+
+// Layout tabs share a cell clipboard. Copying a circuit must not replace the
+// system text clipboard used by the source editor.
+QVector<Cell> cellClipboard;
+
+bool canPasteCells(LayerComboBox *layers)
+{
+    const int active = layers->currentIndex();
+    if (active < 0 || cellClipboard.isEmpty()) return false;
+    // The clipboard is ordered by layer. Check each destination only once.
+    const int shift = active - cellClipboard.first().layer;
+    for (auto it = cellClipboard.cbegin(); it != cellClipboard.cend();) {
+        const int layer = it->layer;
+        if (layer + shift >= layers->count()) break; // New layers start visible.
+        if (layers->GetItem(layer + shift)->checkState() != Qt::Checked) return false;
+        it = std::upper_bound(it, cellClipboard.cend(), layer,
+                              [](int value, const Cell &cell) { return value < cell.layer; });
+    }
+    return true;
+}
+
+Cell cellRecord(const QCADCellItem &item)
+{
+    return {qRound(item.pos().x()), qRound(item.pos().y()), qRound(item.zValue()),
+            simon::timezone(item), item.getCellType(), QString::fromStdString(simon::name(item))};
+}
+}
+
+void MainWindow::createEditActions()
+{
+    const auto action = [this](const char *name, const QString &title, QKeySequence::StandardKey key,
+                               void (MainWindow::*slot)()) {
+        auto *command = new QAction(title, this);
+        command->setObjectName(QString::fromLatin1(name));
+        command->setShortcuts(key);
+        command->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        addAction(command);
+        connect(command, &QAction::triggered, this, slot);
+        return command;
+    };
+    copyAction = action("editCopy", tr("&Copy"), QKeySequence::Copy, &MainWindow::slotCopyItems);
+    cutAction = action("editCut", tr("&Cut"), QKeySequence::Cut, &MainWindow::slotCutItems);
+    pasteAction = action("editPaste", tr("&Paste"), QKeySequence::Paste, &MainWindow::slotPasteItems);
+    deleteAction = action("editDelete", tr("&Delete"), QKeySequence::Delete, &MainWindow::slotDeleteItem);
+    undoAction = action("editUndo", tr("&Undo"), QKeySequence::Undo, &MainWindow::slotUndo);
+    redoAction = action("editRedo", tr("&Redo"), QKeySequence::Redo, &MainWindow::slotRedo);
+    auto redoKeys = redoAction->shortcuts();
+    for (const auto &key : {QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")})
+        if (!redoKeys.contains(key)) redoKeys.append(key);
+    redoAction->setShortcuts(redoKeys);
+}
+
+void MainWindow::connectEditActions()
+{
+    // A menu or toolbar click should act on the editor the user came from.
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *next) {
+        if (!next || !isAncestorOf(next) || qobject_cast<QMenu *>(next)
+            || qobject_cast<QToolButton *>(next)) return;
+        sourceEditTarget = next == verilogSourceEditor || verilogSourceEditor->isAncestorOf(next);
+        updateEditActions();
+    });
+    connect(scene, &QGraphicsScene::selectionChanged, this, &MainWindow::updateEditActions);
+    connect(verilogSourceEditor, &QPlainTextEdit::selectionChanged, this, &MainWindow::updateEditActions);
+    connect(verilogSourceEditor, &QPlainTextEdit::cursorPositionChanged, this, &MainWindow::updateEditActions);
+    connect(verilogSourceEditor, &QPlainTextEdit::undoAvailable, this, &MainWindow::updateEditActions);
+    connect(verilogSourceEditor, &QPlainTextEdit::redoAvailable, this, &MainWindow::updateEditActions);
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateEditActions);
+    connect(layerComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::updateEditActions);
+    connect(layerComboBox->model(), &QAbstractItemModel::dataChanged, this, &MainWindow::updateEditActions);
+    connect(editMenu, &QMenu::aboutToShow, this, &MainWindow::updateEditActions);
+    connect(verilogSourceDock, &QDockWidget::visibilityChanged, this, &MainWindow::updateEditActions);
+}
+
+bool MainWindow::editingSource() const
+{
+    return sourceEditTarget && verilogSourceEditor->isVisible();
+}
+
+void MainWindow::updateEditActions()
+{
+    if (isBatchUpdating || restoringSnapshot) return;
+    const bool source = editingSource();
+    const bool writable = !source || !verilogSourceEditor->isReadOnly();
+    const auto cursor = verilogSourceEditor->textCursor();
+    const auto *doc = verilogSourceEditor->document();
+    bool selected = cursor.hasSelection();
+    if (!source) {
+        const auto items = scene->selectedItems();
+        selected = std::any_of(items.cbegin(), items.cend(), [](auto *item) {
+            return item->type() == QCADCellItem::Type;
+        });
+    }
+    copyAction->setEnabled(selected);
+    cutAction->setEnabled(selected && writable);
+    deleteAction->setEnabled(writable && (selected || (source && !cursor.atEnd())));
+    pasteAction->setEnabled(writable && (source ? verilogSourceEditor->canPaste() : canPasteCells(layerComboBox)));
+    undoAction->setEnabled(writable && (source ? doc->isUndoAvailable() : undoSnapshotIndex > 0));
+    redoAction->setEnabled(writable && (source ? doc->isRedoAvailable()
+                                             : undoSnapshotIndex >= 0 && undoSnapshotIndex + 1 < undoSnapshots.size()));
+    addLayerAction->setEnabled(!ioContractionPreviewActive);
+    const int layer = layerComboBox->currentIndex();
+    deleteLayerAction->setEnabled(!ioContractionPreviewActive && layers.size() > 1
+                                  && layer >= 0 && layer < layers.size());
+
+    const auto tip = [](QAction *action, const QString &text) {
+        if (action->statusTip() == text) return;
+        action->setStatusTip(text);
+        action->setToolTip(text + " (" + action->shortcut().toString(QKeySequence::NativeText) + ")");
+    };
+    tip(copyAction, source ? tr("Copy selected text") : tr("Copy selected cells"));
+    tip(cutAction, source ? tr("Cut selected text") : tr("Cut selected cells"));
+    tip(pasteAction, source ? tr("Paste text") :
+        !cellClipboard.isEmpty() && !pasteAction->isEnabled() ? tr("Show the destination layers to paste cells")
+                                                            : tr("Paste cells"));
+    tip(deleteAction, source ? tr("Delete text") : tr("Delete selected cells"));
+    tip(undoAction, source ? tr("Undo source edit") : tr("Undo layout edit"));
+    tip(redoAction, source ? tr("Redo source edit") : tr("Redo layout edit"));
+}
+
+void MainWindow::refreshInputNames()
+{
+    QVector<QString> names;
+    const auto &fast = scene->fastCellsByLayer();
+    for (int i = 0; i < layers.size(); ++i) {
+        if (scene->hasFastRender() && i < fast.size()) {
+            for (const auto &cell : fast[i])
+                if (cell.type == CellType::InputCell) names.append(cell.name);
+        } else {
+            for (auto *item : layers[i]) {
+                const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
+                if (cell && cell->getCellType() == CellType::InputCell)
+                    names.append(QString::fromStdString(simon::name(*cell)));
+            }
+        }
+    }
+    setInputNames(names);
+}
+
+bool MainWindow::copySelectedCells()
+{
+    QVector<Cell> cells;
+    for (auto *item : scene->selectedItems()) {
+        if (const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item))
+            cells.append(cellRecord(*cell));
+    }
+    if (cells.isEmpty()) return false;
+    std::sort(cells.begin(), cells.end(), [](const Cell &a, const Cell &b) {
+        return std::tie(a.layer, a.y, a.x) < std::tie(b.layer, b.y, b.x);
+    });
+    cellClipboard = std::move(cells);
+    for (auto *widget : QApplication::allWidgets())
+        if (auto *editor = qobject_cast<MainWindow *>(widget)) editor->updateEditActions();
+    return true;
+}
+
+void MainWindow::slotCopyItems()
+{
+    if (editingSource()) return verilogSourceEditor->copy();
+    if (copySelectedCells())
+        customStatusBar->addMessage(tr("Copied %1 cell(s)").arg(cellClipboard.size()));
+}
+
+void MainWindow::slotCutItems()
+{
+    if (editingSource()) return verilogSourceEditor->cut();
+    if (copySelectedCells()) {
+        slotDeleteItem();
+        customStatusBar->addMessage(tr("Cut %1 cell(s)").arg(cellClipboard.size()));
+    }
+}
+
+void MainWindow::slotDeleteItem()
+{
+    if (editingSource()) {
+        if (!verilogSourceEditor->isReadOnly()) verilogSourceEditor->textCursor().deleteChar();
+        return;
+    }
+    QHash<int, QSet<int>> indices;
+    QSet<QGraphicsItem *> regular;
+    for (auto *item : scene->selectedItems()) {
+        if (item->type() != QCADCellItem::Type) continue;
+        const auto layer = item->data(QCADScene::FastLayerRole);
+        const auto index = item->data(QCADScene::FastIndexRole);
+        if (layer.isValid() && index.isValid()) indices[layer.toInt()].insert(index.toInt());
+        else regular.insert(item);
+    }
+    if (indices.isEmpty() && regular.isEmpty()) return;
+    scene->clearSelection();
+    if (!regular.isEmpty()) {
+        for (auto &layer : layers) {
+            layer.erase(std::remove_if(layer.begin(), layer.end(), [&](auto *item) {
+                return regular.contains(item);
+            }), layer.end());
+        }
+        for (auto *item : regular) {
+            scene->removeItem(item);
+            delete item;
+        }
+        scene->placeCellLabels();
+    }
+    if (!indices.isEmpty()) {
+        // Rebuild the active proxy layer once, after collecting every index.
+        auto cells = scene->fastCellsByLayer();
+        for (auto it = indices.cbegin(); it != indices.cend(); ++it) {
+            auto &layer = cells[it.key()];
+            int write = 0;
+            for (int i = 0; i < layer.size(); ++i) {
+                if (it.value().contains(i)) continue;
+                if (write != i) layer[write] = std::move(layer[i]);
+                ++write;
+            }
+            layer.resize(write);
+        }
+        scene->replaceFastCells(cells);
+    }
+    refreshInputNames();
+    setDirty(true);
+    pushUndoSnapshot();
+}
+
+void MainWindow::slotPasteItems()
+{
+    if (editingSource()) return verilogSourceEditor->paste();
+    if (!canPasteCells(layerComboBox)) return;
+    const int active = layerComboBox->currentIndex();
+    const int shift = active - cellClipboard.first().layer;
+    // Find one collision-free translation for the entire group, including
+    // different layers. Moving individual cells would break the wiring.
+    QHash<int, QSet<quint64>> occupied;
+    if (!scene->usesFastCells()) {
+        for (int i = 0; i < layers.size(); ++i)
+            for (auto *item : layers[i]) occupied[i].insert(packSceneCoord(qRound(item->x()), qRound(item->y())));
+    }
+    int offset = GRID_SIZE;
+    for (;;) {
+        bool collision = false;
+        for (const auto &cell : cellClipboard) {
+            if (cell.x > std::numeric_limits<int>::max() - offset ||
+                cell.y > std::numeric_limits<int>::max() - offset) return;
+            const int x = cell.x + offset, y = cell.y + offset;
+            const int layer = cell.layer + shift;
+            if (scene->isFastCellOccupied(layer, x, y) || occupied[layer].contains(packSceneCoord(x, y))) {
+                collision = true;
+                break;
+            }
+        }
+        if (!collision) break;
+        if (offset > std::numeric_limits<int>::max() - GRID_SIZE) return;
+        offset += GRID_SIZE;
+    }
+    scene->clearSelection();
+    ensureLayerExists(cellClipboard.last().layer + shift);
+    if (scene->usesFastCells()) {
+        const auto &cells = scene->fastCellsByLayer();
+        const int first = active < cells.size() ? cells.at(active).size() : 0;
+        for (const auto &cell : cellClipboard)
+            scene->addFastCell(cell.x + offset, cell.y + offset, cell.layer + shift, cell.phase, cell.type, cell.name);
+        scene->finalizeFastRenderBuild();
+        scene->selectFastCells(active, first);
+    } else {
+        for (const auto &cell : cellClipboard) {
+            const int layer = cell.layer + shift;
+            auto *item = new QCADCellItem(cell.x + offset, cell.y + offset, layer,
+                                          cell.phase, cell.type, cell.name);
+            addCellToScene(item, layer);
+            item->setSelected(true);
+        }
+    }
+    refreshInputNames();
+    setDirty(true);
+    pushUndoSnapshot();
+    customStatusBar->addMessage(tr("Pasted %1 cell(s)").arg(cellClipboard.size()));
+}

@@ -1,11 +1,11 @@
 #include "EnergyResultsDialog.h"
 #include "power/EnergyRun.h"
-#include <QApplication>
+#include "ui/UiScale.h"
 #include <QFileInfo>
-#include <QFontDatabase>
 #include <QFile>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsView>
 #include <QHeaderView>
@@ -14,7 +14,7 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
-#include <QScreen>
+#include <QScrollArea>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QVBoxLayout>
@@ -22,13 +22,42 @@
 namespace {
 QString number(double value) { return QString::number(value, 'g', 6); }
 
+// Results and reports stay open while the user resizes them or changes zoom.
+class WindowScale final : public QObject {
+    QWidget *window;
+    std::function<void(int)> apply;
+    int scale = 0;
+    void refresh(bool force) {
+        const int next = UiScale::workspacePercent(window->width());
+        if (!force && scale == next) return;
+        scale = next;
+        apply(scale);
+    }
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::Resize) refresh(false);
+        return false;
+    }
+public:
+    WindowScale(QWidget *host, std::function<void(int)> update)
+        : QObject(host), window(host), apply(std::move(update))
+    {
+        window->installEventFilter(this);
+        UiScale::onChanged(this, [this] { refresh(true); });
+    }
+};
+
 class CycleChart final : public QWidget {
     std::vector<simon::EnergyCycleDissipation> values;
+    int scale = 100;
+    int px(int value) const { return UiScale::px(value, scale); }
 public:
-    explicit CycleChart(const simon::EnergyAnalysisSummary &summary) : values(summary.cycles)
+    explicit CycleChart(const simon::EnergyAnalysisSummary &summary) : values(summary.cycles) {}
+    void setScale(int percent)
     {
-        setMinimumHeight(116);
-        setMaximumHeight(200);
+        scale = percent;
+        setMinimumSize(px(310), px(108));
+        setMaximumHeight(px(200));
+        update();
     }
 
     void paintEvent(QPaintEvent *) override
@@ -36,19 +65,32 @@ public:
         if (values.empty()) return;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        const QColor blue("#2563eb"), amber("#c05c13"), muted("#53667c");
-        const QRectF plot(86, 32, width() - 104, height() - 57);
-        p.setPen(muted);
-        p.drawText(0, 16, tr("Energy (eV)"));
+        const auto blue = UiScale::color(QColor("#2563eb"));
+        const auto amber = UiScale::color(QColor("#c05c13"));
+        const auto muted = UiScale::color(QColor("#53667c"));
+        const auto grid = UiScale::color(QColor("#dce4ee"));
+        const auto metrics = p.fontMetrics();
+        const int labelWidth = qMax(px(76), metrics.horizontalAdvance("-9.99e-123"));
+        const int line = qMax(px(20), metrics.height());
+        const int left = labelWidth + px(10);
+        const QRectF plot(left, line + px(12), width() - left - px(18), height() - 2 * line - px(17));
+        const int baseline = metrics.ascent();
+        int x = 0;
+        const auto legend = [&](const QString &text) {
+            p.setPen(muted);
+            p.drawText(x, baseline, text);
+            x += metrics.horizontalAdvance(text) + px(30);
+        };
+        legend(tr("Energy (eV)"));
         p.setBrush(blue);
         p.setPen(Qt::NoPen);
-        p.drawRoundedRect(110, 6, 11, 11, 2, 2);
-        p.setPen(muted);
-        p.drawText(128, 16, tr("Bath"));
-        p.setPen(QPen(amber, 2));
-        p.drawLine(198, 12, 216, 12);
-        p.setPen(muted);
-        p.drawText(224, 16, tr("Residual"));
+        p.drawRoundedRect(x, baseline - px(10), px(11), px(11), px(2), px(2));
+        x += px(18);
+        legend(tr("Bath"));
+        p.setPen(QPen(amber, px(2)));
+        p.drawLine(x, baseline - px(4), x + px(18), baseline - px(4));
+        x += px(26);
+        legend(tr("Residual"));
         double low = 0, high = 0;
         for (const auto &cycle : values) {
             low = std::min({low, cycle.bath_eV, cycle.error_eV});
@@ -58,15 +100,15 @@ public:
         const auto y = [&](double v) { return plot.bottom() - (v - low) * plot.height() / (high - low); };
         for (int tick = 0; tick <= 2; ++tick) {
             const double value = low + (high - low) * tick * 0.5;
-            p.setPen(QColor("#dce4ee"));
+            p.setPen(grid);
             p.drawLine(QPointF(plot.left(), y(value)), QPointF(plot.right(), y(value)));
             p.setPen(muted);
-            p.drawText(QRectF(0, y(value) - 10, 76, 20), Qt::AlignRight | Qt::AlignVCenter,
+            p.drawText(QRectF(0, y(value) - line / 2, labelWidth, line), Qt::AlignRight | Qt::AlignVCenter,
                        QString::number(value, 'g', 3));
         }
         const double step = plot.width() / values.size();
-        const double bar = std::min(step * .53, 54.);
-        const int stride = std::max(1, int(std::ceil(40 / step)));
+        const double bar = std::min(step * .53, double(px(54)));
+        const int stride = std::max(1, int(std::ceil(px(40) / step)));
         QPolygonF residual;
         for (int i = 0; i < int(values.size()); ++i) {
             const auto &cycle = values[i];
@@ -75,14 +117,15 @@ public:
             p.fillRect(QRectF(x - bar / 2, std::min(top, y(0)), bar, std::abs(top - y(0))), blue);
             residual << QPointF(x, y(cycle.error_eV));
             if (i % stride == 0)
-                p.drawText(QRectF(x - 20, plot.bottom() + 4, 40, 20), Qt::AlignCenter,
+                p.drawText(QRectF(x - px(20), plot.bottom() + px(4), px(40), line), Qt::AlignCenter,
                            QString::number(cycle.cycle_index));
         }
-        p.drawText(QRectF(0, plot.bottom() + 4, 76, 20), Qt::AlignRight | Qt::AlignVCenter, tr("Cycle"));
-        p.setPen(QPen(amber, 2));
+        p.drawText(QRectF(0, plot.bottom() + px(4), labelWidth, line), Qt::AlignRight | Qt::AlignVCenter, tr("Cycle"));
+        p.setPen(QPen(amber, px(2)));
         p.drawPolyline(residual);
         p.setBrush(amber);
-        if (step >= 10) for (const auto &point : residual) p.drawEllipse(point, 2.5, 2.5);
+        const double radius = px(5) / 2.;
+        if (step >= px(10)) for (const auto &point : residual) p.drawEllipse(point, radius, radius);
     }
 };
 
@@ -93,18 +136,21 @@ public:
     {
         setScene(new QGraphicsScene(this));
         scene()->addPixmap(image)->setTransformationMode(Qt::SmoothTransformation);
-        setBackgroundBrush(Qt::white);
+        UiScale::onChanged(this, [this] { setBackgroundBrush(UiScale::color(Qt::white)); });
         setFrameShape(QFrame::NoFrame);
         setDragMode(ScrollHandDrag);
+        fit(true);
     }
     void fit(bool on) {
         fitted = on;
-        if (on) fitInView(scene()->itemsBoundingRect(), Qt::KeepAspectRatio);
+        setHorizontalScrollBarPolicy(on ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+        setVerticalScrollBarPolicy(on ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+        if (on) fitInView(sceneRect(), Qt::KeepAspectRatio);
         else resetTransform();
     }
     void resizeEvent(QResizeEvent *event) override {
         QGraphicsView::resizeEvent(event);
-        if (fitted) fit(true);
+        if (fitted) fitInView(sceneRect(), Qt::KeepAspectRatio);
     }
 };
 
@@ -116,16 +162,19 @@ void showReport(QWidget *parent, const QString &path)
         return;
     }
     auto *window = new QDialog(parent);
+    UiScale::installZoomShortcuts(window);
     window->setAttribute(Qt::WA_DeleteOnClose);
     window->setWindowTitle(QFileInfo(path).fileName());
     auto *layout = new QVBoxLayout(window);
     auto *text = new QPlainTextEdit(window);
     text->setReadOnly(true);
     text->setLineWrapMode(QPlainTextEdit::NoWrap);
-    text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     text->setPlainText(QString::fromUtf8(file.readAll()));
     layout->addWidget(text);
-    window->resize(760, 510);
+    window->resize(UiScale::windowSize(window, {760, 510}));
+    new WindowScale(window, [text](int scale) {
+        text->setStyleSheet(UiScale::style("QPlainTextEdit { font-size: 15px; }", scale));
+    });
     window->show();
 }
 }
@@ -134,40 +183,43 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     : QDialog(parent)
 {
     setObjectName("energyResults");
+    UiScale::installZoomShortcuts(this);
     setWindowTitle(tr("Energy Analysis · %1").arg(QFileInfo(report.sourceFile).fileName()));
-    setStyleSheet(QStringLiteral(
-        "QDialog#energyResults { background: #f5f8fc; }"
-        "QLabel { background: transparent; color: #52647a; }"
-        "QLabel#title { color: #142b49; font-size: 19px; font-weight: 600; }"
-        "QWidget#metrics { background: white; border: 1px solid #dbe3ed; border-radius: 8px; }"
-        "QLabel[metric=true] { color: #17498f; font-size: 17px; font-weight: 600; }"));
     const auto &info = report.info;
     const auto &energy = report.summary;
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(18, 14, 18, 14);
-    layout->setSpacing(9);
+    auto *outer = new QVBoxLayout(this);
+    auto *scroll = new QScrollArea(this);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    auto *contents = new QWidget;
+    contents->setObjectName("energyContents");
+    auto *layout = new QVBoxLayout(contents);
+    layout->setContentsMargins(0, 0, 0, 0);
     const auto mode = info.mode == EnergySettings::Mode::Fast ? tr("Fast preview") :
                       info.mode == EnergySettings::Mode::Accurate ? tr("Accurate") : tr("Balanced");
     auto *heading = new QHBoxLayout;
     auto *title = new QLabel(tr("Energy analysis"));
     title->setObjectName("title");
     heading->addWidget(title);
-    heading->addStretch();
-    heading->addWidget(new QLabel(tr("%1  ·  %2 cells  ·  %3 ps period  ·  %4 fs step  ·  %5 cycles recorded")
+    auto *details = new QLabel(tr("%1  ·  %2 cells  ·  %3 ps period  ·  %4 fs step  ·  %5 cycles recorded")
         .arg(mode).arg(info.cellCount).arg(number(info.clockPeriod * 1e12))
-        .arg(number(info.timeStep * 1e15)).arg(energy.cycle_count)));
+        .arg(number(info.timeStep * 1e15)).arg(energy.cycle_count));
+    details->setWordWrap(true);
+    details->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    heading->addWidget(details, 1);
     layout->addLayout(heading);
 
-    auto *card = new QWidget(this);
+    auto *card = new QWidget(contents);
     card->setObjectName("metrics");
     auto *grid = new QGridLayout(card);
-    grid->setContentsMargins(14, 10, 14, 10);
     const auto metric = [&](int col, const QString &caption, double value, const QString &unit) {
         auto *label = new QLabel(number(value) + " " + unit);
         label->setProperty("metric", true);
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
         label->setToolTip(QString::number(value, 'g', 15) + " " + unit);
-        grid->addWidget(new QLabel(caption), 0, col);
+        auto *name = new QLabel(caption);
+        name->setWordWrap(true);
+        grid->addWidget(name, 0, col);
         grid->addWidget(label, 1, col);
         grid->setColumnStretch(col, 1);
         return label;
@@ -178,19 +230,21 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     auto *estimate = metric(2, tr("Est. mean bath power"), power, "nW");
     estimate->setObjectName("estimatedBathPower");
     estimate->setToolTip(tr("Mean bath energy per cycle in joules divided by the clock period in seconds."));
-    metric(3, tr("Total residual"), energy.total_error_eV, "eV")->setStyleSheet("color:#a64b0c;");
+    metric(3, tr("Total residual"), energy.total_error_eV, "eV")->setObjectName("totalResidual");
     layout->addWidget(card);
 
     auto *tabs = new QTabWidget;
     auto *cycles = new QWidget;
     auto *body = new QVBoxLayout(cycles);
-    body->addWidget(new CycleChart(energy), 2);
+    auto *chart = new CycleChart(energy);
+    body->addWidget(chart, 2);
     auto *table = new QTableWidget(int(energy.cycles.size()), 5);
+    table->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
     table->setObjectName("energyCyclesTable");
     table->setHorizontalHeaderLabels({tr("Cycle"), tr("Bath (eV)"), tr("Clock (eV)"), tr("I/O (eV)"), tr("Residual (eV)")});
     table->verticalHeader()->hide();
+    table->setWordWrap(false);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setAlternatingRowColors(true);
@@ -212,9 +266,11 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
         auto *page = new QWidget;
         auto *content = new QVBoxLayout(page);
         auto *map = new Heatmap(image);
+        map->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         auto *toolbar = new QHBoxLayout;
-        toolbar->addWidget(new QLabel(tr("Absolute bath energy per cell across recorded cycles")));
-        toolbar->addStretch();
+        auto *description = new QLabel(tr("Absolute bath energy per cell across recorded cycles"));
+        description->setWordWrap(true);
+        toolbar->addWidget(description, 1);
         auto *zoom = new QPushButton(tr("Actual size"));
         zoom->setCheckable(true);
         connect(zoom, &QPushButton::toggled, map, [map](bool checked) { map->fit(!checked); });
@@ -232,6 +288,8 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     note->setToolTip(tr("Residual = bath + clock + I/O. Compare results across time steps and run lengths."));
     note->setWordWrap(true);
     layout->addWidget(note);
+    scroll->setWidget(contents);
+    outer->addWidget(scroll, 1);
     auto *buttons = new QHBoxLayout;
     auto *open = new QPushButton(tr("Open report"));
     open->setObjectName("openEnergyReport");
@@ -249,6 +307,31 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     auto *close = new QPushButton(tr("Close"));
     connect(close, &QPushButton::clicked, this, &QDialog::accept);
     buttons->addWidget(close);
-    layout->addLayout(buttons);
-    resize(QSize(900, 680).boundedTo(QApplication::primaryScreen()->availableGeometry().size() - QSize(32, 60)));
+    outer->addLayout(buttons);
+    resize(UiScale::windowSize(this, {900, 680}));
+    new WindowScale(this, [this, outer, layout, grid, table, chart, body](int scale) {
+        const auto px = [scale](int value) { return UiScale::px(value, scale); };
+        setStyleSheet(UiScale::style(QStringLiteral(
+            "QWidget { font-size: 15px; }"
+            "QDialog#energyResults, QWidget#energyContents { background: #f5f8fc; }"
+            "QLabel { background: transparent; color: #52647a; }"
+            "QLabel#title { color: #142b49; font-size: 19px; font-weight: 600; }"
+            "QWidget#metrics { background: #ffffff; border: 1px solid #dbe3ed; border-radius: 8px; }"
+            "QLabel[metric=true] { color: #17498f; font-size: 17px; font-weight: 600; }"
+            "QLabel#totalResidual { color: #a64b0c; }"
+            "QHeaderView::section { padding: 2px 4px; }"
+            "QTabBar::tab { padding: 3px 8px; }"
+            "QPushButton { min-height: 18px; padding: 3px 9px; }"), scale));
+        outer->setContentsMargins(px(9), px(8), px(9), px(8));
+        outer->setSpacing(px(6));
+        layout->setSpacing(px(6));
+        grid->setContentsMargins(px(8), px(6), px(8), px(6));
+        grid->setHorizontalSpacing(px(7));
+        grid->setVerticalSpacing(px(3));
+        body->setContentsMargins(px(5), px(4), px(5), px(4));
+        chart->setScale(scale);
+        table->setMinimumHeight(px(90));
+        table->verticalHeader()->setDefaultSectionSize(px(24));
+        table->horizontalHeader()->setMinimumSectionSize(px(100));
+    });
 }

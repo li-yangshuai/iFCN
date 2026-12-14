@@ -1229,7 +1229,8 @@ namespace fcngraph
                 return validateMappedRoutePorts(constrainIo) &&
                        (phaseCount <= 0 || assignPhases(phaseCount, 4));
             };
-            return placeAndRouteInternal(8, nullptr, true, 7, accept) && accept();
+            // Every successful routing order has already passed accept().
+            return placeAndRouteInternal(8, nullptr, true, 7, accept);
         };
         if (nodeIndex_pos.empty() || cancellationRequested()) return false;
         if (astar.searchBoundsEnabled()) return run(false);

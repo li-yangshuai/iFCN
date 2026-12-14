@@ -1,4 +1,5 @@
 #include "QCADCellItem.h"
+#include <QGraphicsEffect>
 #include <QPainter>
 #include <QRectF>
 #include <QPen>
@@ -12,6 +13,66 @@ constexpr qreal kCellLabelOffsetX = 12.0;
 constexpr qreal kCellLabelOffsetY = -5.0;
 constexpr int kCellLabelPointSize = 7;
 constexpr qreal kCellLabelMinLod = 0.45;
+
+// A paint effect expands the repaint area without changing a movable label's
+// scene coordinates, collision bounds, fit-to-view bounds or exported size.
+class CellLabelEffect final : public QGraphicsEffect
+{
+public:
+    explicit CellLabelEffect(QGraphicsSimpleTextItem *item) : label(item) {}
+
+    QRectF boundingRectFor(const QRectF &rect) const override
+    {
+        const qreal dx = rect.width() * (QCADScene::MaxCellLabelScale - 1);
+        const qreal dy = rect.height() * (QCADScene::MaxCellLabelScale - 1);
+        return rect.adjusted(-dx, -dy, dx, dy);
+    }
+
+    void draw(QPainter *painter) override
+    {
+        const auto *scene = qobject_cast<QCADScene *>(label->scene());
+        const qreal lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
+        qreal scale = scene ? scene->cellLabelScale(lod) : 1.0;
+        if (scale <= 1.0) {
+            drawSource(painter);
+            return;
+        }
+
+        // Grow away from the cell, including labels placed above or to its left.
+        const QRectF bounds = label->boundingRect();
+        const QPointF anchor(qBound(bounds.left(), -label->x(), bounds.right()),
+                             qBound(bounds.top(), -label->y(), bounds.bottom()));
+        QTransform transform;
+        transform.translate(anchor.x(), anchor.y()).scale(scale, scale).translate(-anchor.x(), -anchor.y());
+        const QRectF expanded = label->mapRectToScene(transform.mapRect(bounds));
+        for (const auto *other : scene->items(expanded, Qt::IntersectsItemBoundingRect)) {
+            if (other == label || other == label->parentItem()) continue;
+            if (other->type() != QCADCellItem::Type && other->type() != QGraphicsSimpleTextItem::Type) continue;
+            const QRectF obstacle = label->mapRectFromScene(other->sceneBoundingRect()).adjusted(-1, -1, 1, 1);
+            // Reduce the magnification only as far as the nearest obstacle.
+            const auto clearance = [](qreal edge, qreal distance) {
+                return distance > 0 ? edge / distance : 0.0;
+            };
+            const qreal x = qMax(clearance(anchor.x() - obstacle.right(), anchor.x() - bounds.left()),
+                                 clearance(obstacle.left() - anchor.x(), bounds.right() - anchor.x()));
+            const qreal y = qMax(clearance(anchor.y() - obstacle.bottom(), anchor.y() - bounds.top()),
+                                 clearance(obstacle.top() - anchor.y(), bounds.bottom() - anchor.y()));
+            scale = qBound<qreal>(1.0, qMax(x, y), scale);
+        }
+        painter->save();
+        painter->translate(anchor);
+        painter->scale(scale, scale);
+        painter->translate(-anchor);
+        // drawSource restores Qt's original scene transform. Paint the text
+        // directly here so the glyphs use the adjusted scale.
+        QStyleOptionGraphicsItem option;
+        label->paint(painter, &option, nullptr);
+        painter->restore();
+    }
+
+private:
+    QGraphicsSimpleTextItem *label;
+};
 
 void configureCellNameLabel(QGraphicsSimpleTextItem *label, const QString &text)
 {
@@ -107,9 +168,12 @@ QCADCellItem::QCADCellItem(CellType _qcaCellType) : myCellType(_qcaCellType)
 
 
 QPixmap QCADCellItem::image(int _clockIdx) {
-    QPixmap pixmap(20, 20);
+    constexpr int iconScale = 6;
+    QPixmap pixmap(20 * iconScale, 20 * iconScale);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(iconScale, iconScale);
     painter.setPen(QPen(Qt::black,1,Qt::SolidLine,Qt::SquareCap,Qt::MiterJoin));
     painter.translate(10, 10);
     QColor cellColor;
@@ -392,6 +456,15 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 
     if (isFixed) {
         drawFixedCell(painter, simon::QCACell(*this).name);
+        // Fixed polarization uses black and white irrespective of the clock.
+        // Keep the dots visible and mark selection on the outline instead.
+        if (option->state & QStyle::State_Selected) {
+            painter->save();
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(Qt::red, 2.0));
+            painter->drawRect(-width / 2, -height / 2, width, height);
+            painter->restore();
+        }
         return;
     }
     if (isCrossover) {
@@ -507,6 +580,7 @@ void QCADCellItem::createNameLabel(const QString &name) {
     }
     if (nameLabel == nullptr) {
         nameLabel = new QGraphicsSimpleTextItem(name, this);
+        nameLabel->setGraphicsEffect(new CellLabelEffect(nameLabel));
         nameLabel->setPos(kCellLabelOffsetX, kCellLabelOffsetY);
     }
     configureCellNameLabel(nameLabel, name);

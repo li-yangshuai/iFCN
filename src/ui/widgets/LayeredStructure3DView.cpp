@@ -17,6 +17,7 @@
 #include <QWheelEvent>
 #include <QtMath>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 constexpr qreal kXYScale = 0.62;
@@ -29,6 +30,21 @@ constexpr qreal kPatternZ = 78.0;
 constexpr qreal kFirstCellLayerZ = 128.0;
 constexpr qreal kCellLayerStepZ = 7.0;
 constexpr int kVisibleCellLayers = 3;
+constexpr qreal kDetailScale = 0.7;
+constexpr qreal kBottomPadding = 100.0;
+
+class StructureLabel final : public QGraphicsSimpleTextItem
+{
+public:
+    using QGraphicsSimpleTextItem::QGraphicsSimpleTextItem;
+
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
+    {
+        // Scene exports have no viewport and always include every label.
+        if (widget && painter->worldTransform().m11() < kDetailScale) return;
+        QGraphicsSimpleTextItem::paint(painter, option, widget);
+    }
+};
 
 QColor withAlpha(QColor color, int alpha)
 {
@@ -42,6 +58,7 @@ LayeredStructure3DView::LayeredStructure3DView(QWidget *parent)
       structureScene(new QGraphicsScene(this))
 {
     setObjectName(QStringLiteral("layeredStructure3DView"));
+    setMinimumSize(0, 55);
     setScene(structureScene);
     setRenderHint(QPainter::Antialiasing, true);
     setRenderHint(QPainter::TextAntialiasing, true);
@@ -50,8 +67,8 @@ LayeredStructure3DView::LayeredStructure3DView(QWidget *parent)
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
     setFrameShape(QFrame::NoFrame);
     setBackgroundBrush(QColor(247, 250, 253));
-    setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 }
 
 void LayeredStructure3DView::setStructure(int phaseCount,
@@ -70,8 +87,6 @@ void LayeredStructure3DView::setStructure(int phaseCount,
         layerCells.resize(kVisibleCellLayers);
     }
 
-    cachedBounds = sourceBounds();
-    userAdjustedZoom = false;
     rebuildScene();
     fitToStructure();
 }
@@ -234,13 +249,16 @@ void LayeredStructure3DView::addLabel(const QString &text,
                                       int pointSize,
                                       bool bold)
 {
-    auto *label = structureScene->addSimpleText(text);
+    auto *label = new StructureLabel(text);
+    structureScene->addItem(label);
     QFont font = label->font();
     font.setPointSize(pointSize);
     font.setBold(bold);
     label->setFont(font);
     label->setBrush(color);
-    label->setFlag(QGraphicsItem::ItemIgnoresTransformations, true);
+    // Scale the label with its anchor. Fixed-size text collides with adjacent
+    // layers and encoded tiles when the structure is docked in a small panel.
+    label->setToolTip(text);
     label->setPos(pos);
     label->setZValue(10000.0);
 }
@@ -369,7 +387,7 @@ void LayeredStructure3DView::addClockGenerator(const QRectF &bounds)
              12,
              true);
     addLabel(QStringLiteral("%1-phase clock generator").arg(activePhaseCount),
-             frontLabelPos + QPointF(0.0, 20.0),
+             frontLabelPos + QPointF(0.0, 24.0),
              QColor(79, 92, 111),
              10,
              false);
@@ -393,7 +411,7 @@ void LayeredStructure3DView::addClockPattern(qreal z)
              12,
              true);
     addLabel(QStringLiteral("pattern"),
-             frontLabelPos + QPointF(0.0, 20.0),
+             frontLabelPos + QPointF(0.0, 24.0),
              QColor(79, 92, 111),
              10,
              false);
@@ -466,11 +484,10 @@ void LayeredStructure3DView::addEncodedPattern(qreal z)
 void LayeredStructure3DView::addCellLayer(int layerIndex, qreal z)
 {
     const QRectF plateRect = cachedBounds.adjusted(-10.0, -10.0, 10.0, 10.0);
+    const QPointF anchor = project(plateRect.right(), plateRect.bottom(), z + 8.0);
     addLeaderLabel(QStringLiteral("Cell layer %1").arg(layerIndex + 1),
-                   project(plateRect.right(), plateRect.bottom(), z + 8.0),
-                   project(plateRect.right() + 24.0,
-                           plateRect.bottom() - layerIndex * 42.0,
-                           z + 14.0),
+                   anchor,
+                   anchor + QPointF(32.0, -10.0 - layerIndex * 22.0),
                    QColor(58, 70, 90),
                    12,
                    true);
@@ -568,35 +585,51 @@ void LayeredStructure3DView::rebuildScene()
         addCellLayer(layer, kFirstCellLayerZ + layer * kCellLayerStepZ);
     }
 
-    const QRectF itemsRect = structureScene->itemsBoundingRect().adjusted(-80.0, -80.0, 100.0, 100.0);
+    const QRectF itemsRect = structureScene->itemsBoundingRect().adjusted(-80.0, -80.0, 100.0, kBottomPadding);
     structureScene->setSceneRect(itemsRect);
+}
+
+qreal LayeredStructure3DView::fittedScale() const
+{
+    const QSize available = maximumViewportSize() - QSize(4, 4);
+    const QRectF target = structureScene->sceneRect();
+    if (available.isEmpty() || !target.isValid()) return 0.0;
+    return qMin(available.width() / target.width(), available.height() / target.height());
 }
 
 void LayeredStructure3DView::fitToStructure()
 {
-    if (structureScene == nullptr || structureScene->items().isEmpty()) {
-        return;
-    }
-    resetTransform();
-    currentZoom = 1.0;
-    const QRectF rect = structureScene->itemsBoundingRect().adjusted(-45.0, -45.0, 45.0, 45.0);
-    fitInView(rect, Qt::KeepAspectRatio);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    userAdjustedZoom = false;
+    const qreal fit = fittedScale();
+    if (fit <= 0.0) return;
+    setTransform(QTransform::fromScale(fit, fit));
+    centerOn(structureScene->sceneRect().center());
 }
 
 void LayeredStructure3DView::zoomBy(qreal factor)
 {
-    if (factor <= 0.0) {
-        return;
-    }
+    const qreal fit = fittedScale();
+    if (factor <= 0.0 || fit <= 0.0) return;
 
-    const qreal nextZoom = qBound(0.18, currentZoom * factor, 5.0);
-    const qreal applied = nextZoom / currentZoom;
-    if (qFuzzyCompare(applied, 1.0)) {
+    const qreal currentZoom = transform().m11();
+    const qreal minZoom = std::min({0.15, fit / 2, currentZoom});
+    const qreal maxZoom = std::max({5.0, fit * 2, currentZoom});
+    const qreal nextZoom = qBound(minZoom, currentZoom * factor, maxZoom);
+    if (qFuzzyCompare(nextZoom, currentZoom)) return;
+
+    if (userAdjustedZoom && (qFuzzyCompare(nextZoom, fit) ||
+                             (currentZoom > fit && nextZoom < fit) ||
+                             (currentZoom < fit && nextZoom > fit))) {
+        fitToStructure();
         return;
     }
 
     userAdjustedZoom = true;
-    currentZoom = nextZoom;
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    const qreal applied = nextZoom / currentZoom;
     scale(applied, applied);
 }
 
@@ -610,6 +643,26 @@ void LayeredStructure3DView::zoomOut()
     zoomBy(1.0 / 1.18);
 }
 
+void LayeredStructure3DView::drawForeground(QPainter *painter, const QRectF &rect)
+{
+    QGraphicsView::drawForeground(painter, rect);
+    if (transform().m11() >= kDetailScale) return;
+
+    // Show one readable caption below the plate when there is room for it.
+    const auto bounds = painter->worldTransform().mapRect(structureScene->sceneRect());
+    const QString key = tr("%1-phase clock · %2 cell layers").arg(activePhaseCount).arg(kVisibleCellLayers);
+    const QFontMetrics metrics(font());
+    const qreal y = bounds.bottom() - kBottomPadding * transform().m11() + 2;
+    const QRectF caption(bounds.left(), y, bounds.width(), metrics.height());
+    if (caption.width() < metrics.horizontalAdvance(key) || !QRectF(viewport()->rect()).contains(caption)) return;
+    painter->save();
+    painter->resetTransform();
+    painter->setFont(font());
+    painter->setPen(QColor(52, 66, 88));
+    painter->drawText(caption, Qt::AlignCenter, key);
+    painter->restore();
+}
+
 void LayeredStructure3DView::resizeEvent(QResizeEvent *event)
 {
     QGraphicsView::resizeEvent(event);
@@ -620,12 +673,12 @@ void LayeredStructure3DView::resizeEvent(QResizeEvent *event)
 
 void LayeredStructure3DView::wheelEvent(QWheelEvent *event)
 {
-    const QPoint numDegrees = event->angleDelta() / 8;
-    if (numDegrees.y() == 0) {
+    const int delta = event->angleDelta().isNull() ? event->pixelDelta().y() : event->angleDelta().y();
+    if (delta == 0) {
         QGraphicsView::wheelEvent(event);
         return;
     }
 
-    zoomBy(numDegrees.y() > 0 ? 1.12 : 1.0 / 1.12);
+    zoomBy(std::pow(1.08, std::clamp(delta / 120.0, -3.0, 3.0)));
     event->accept();
 }

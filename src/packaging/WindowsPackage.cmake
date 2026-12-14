@@ -1,5 +1,10 @@
 # Windows releases are built with the native MSYS2 UCRT64 toolchain. The
 # development environment is only needed on the build machine.
+enable_language(RC)
+set(IFCN_ICON_DIR "${PROJECT_SOURCE_DIR}/src/ui/resources/icons")
+target_sources(fcnx_gui PRIVATE "${IFCN_ICON_DIR}/ifcn.rc")
+target_include_directories(fcnx_gui PRIVATE "${IFCN_ICON_DIR}")
+
 option(IFCN_BUNDLE_WINDOWS_RUNTIME "Bundle the complete Windows release runtime" OFF)
 set(CPACK_GENERATOR "ZIP")
 set(CPACK_PACKAGE_FILE_NAME "iFCN-${PROJECT_VERSION}-windows-x86_64")
@@ -19,7 +24,9 @@ find_program(IFCN_WINDOWS_PYTHON NAMES python.exe python3.exe
     PATHS "${IFCN_MINGW_BIN}" NO_DEFAULT_PATH REQUIRED)
 
 add_executable(ifcn_windows_launcher WIN32
+    "${IFCN_ICON_DIR}/ifcn.rc"
     "${PROJECT_SOURCE_DIR}/src/packaging/windows/launcher.cpp")
+target_include_directories(ifcn_windows_launcher PRIVATE "${IFCN_ICON_DIR}")
 set_target_properties(ifcn_windows_launcher PROPERTIES OUTPUT_NAME iFCN)
 target_link_libraries(ifcn_windows_launcher PRIVATE user32)
 target_link_options(ifcn_windows_launcher PRIVATE -static)

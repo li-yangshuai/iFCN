@@ -41,13 +41,19 @@ find_package(Qt5 REQUIRED COMPONENTS Widgets PrintSupport Svg Network)
 find_package(Threads REQUIRED)
 
 qt5_add_resources(RES_RCC "ui/resources/ui_images/images.qrc"
+                          ui/resources/interface.qrc
                           layout/SequentialLayout.qrc)
 
 add_library(ifcn_ui OBJECT
+    ui/UiScale.cpp
+    ui/mainwindow/MainWindow.Appearance.cpp
+    ui/widgets/PreferencesDialog.cpp
+    ui/widgets/VerilogSourceEditor.cpp
     ui/mainwindow/MainWindow.h
     ui/mainwindow/TabbedMainWindow.cpp
     ui/mainwindow/MainWindow.Core.cpp
     ui/mainwindow/MainWindow.MenuToolbar.cpp
+    ui/mainwindow/MainWindow.Edit.cpp
     ui/mainwindow/MainWindow.ViewScene.cpp
     ui/mainwindow/MainWindow.Circuit.cpp
     ui/mainwindow/MainWindow.Status.cpp

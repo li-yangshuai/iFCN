@@ -1,5 +1,6 @@
 #include "typewindow.h"
 #include "simulation/IO.hpp"
+#include "ui/UiScale.h"
 #include <QSaveFile>
 #include <QVBoxLayout>
 #include <QToolBar>
@@ -19,17 +20,26 @@ public:
     {
         return nullptr;  // 禁止双击编辑
     }
+
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (index.sibling(index.row(), 1).data(Qt::CheckStateRole).toInt() == Qt::Unchecked)
+            option->backgroundBrush = UiScale::isDark() ? QColor("#3d434b") : QColor(Qt::lightGray);
+    }
 };
 
 Typewindow::Typewindow(QWidget *parent, const QVector<QString>& lablename)
     : QMainWindow(parent)
 {
-    this->resize(560, 160);
+    setWindowTitle(tr("Input Vectors"));
+    UiScale::installZoomShortcuts(this);
+    resize(UiScale::windowSize(this, {560, 160}));
     // 初始化中央窗口部件
     createCentralWidget();
     this->inputname = lablename;
     // 设置表头
-    model->setHorizontalHeaderLabels({"Input", "Active"});
+    model->setHorizontalHeaderLabels({tr("Input"), tr("Active")});
     model->setRowCount(lablename.size());
 
     for (int i = 0; i < lablename.size(); ++i) {
@@ -46,9 +56,14 @@ Typewindow::Typewindow(QWidget *parent, const QVector<QString>& lablename)
     tableView->setItemDelegate(new NoEditDelegate(this));
 
     // 设置列宽和居中对齐
-    tableView->setColumnWidth(0, 90);  // 设置Input列宽度
-    tableView->setColumnWidth(1, 50);   // 设置Active列宽度
     tableView->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+    UiScale::onChanged(this, [this] {
+        auto *header = tableView->horizontalHeader();
+        header->setDefaultSectionSize(UiScale::px(30));
+        tableView->setColumnWidth(0, UiScale::px(90));
+        tableView->setColumnWidth(1, qMax(UiScale::px(50), header->sectionSizeHint(1)));
+        tableView->verticalHeader()->setDefaultSectionSize(UiScale::px(30));
+    });
 
     // 初始化工具栏
     createToolBar();
@@ -68,7 +83,6 @@ void Typewindow::createCentralWidget()
     tableView->horizontalHeader()->setStretchLastSection(true);
 
     // 设置列宽和对齐方式
-    tableView->horizontalHeader()->setDefaultSectionSize(30);
     tableView->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
 
     setCentralWidget(tableView);
@@ -76,13 +90,14 @@ void Typewindow::createCentralWidget()
 
 void Typewindow::createToolBar()
 {
-    QToolBar *toolBar = addToolBar("Tool Bar");
+    QToolBar *toolBar = addToolBar(tr("Tool Bar"));
+    toolBar->setStyleSheet("QToolButton { padding-left: 0; padding-right: 0; }");
     
     openAction = new QAction(tr("Open"), this);
     saveAction = new QAction(tr("Save"), this);
-    insertbeforAction = new QAction("Insert Before", this);
-    insertafterAction = new QAction("Insert After", this);
-    deleteAction = new QAction("Delete", this);
+    insertbeforAction = new QAction(tr("Insert Before"), this);
+    insertafterAction = new QAction(tr("Insert After"), this);
+    deleteAction = new QAction(tr("Delete"), this);
 
     connect(openAction, SIGNAL(triggered()), this, SLOT(slotOpenFile()));
     connect(saveAction, SIGNAL(triggered()), this, SLOT(slotSaveFile()));
@@ -90,11 +105,11 @@ void Typewindow::createToolBar()
     connect(insertafterAction, &QAction::triggered, this, &Typewindow::slotInsertAfter);
     connect(deleteAction, &QAction::triggered, this, &Typewindow::slotDeleteColumn);
 
-    exhaustiveAction = new QAction("Exhaustive", this);
+    exhaustiveAction = new QAction(tr("Exhaustive"), this);
     exhaustiveAction->setCheckable(true);
     exhaustiveAction->setChecked(true);  // 默认按下
 
-    vectortableAction = new QAction("Vector Table", this);
+    vectortableAction = new QAction(tr("Vector Table"), this);
     vectortableAction->setCheckable(true);
 
     connect(exhaustiveAction, &QAction::triggered, this, &Typewindow::slotExhaustive);
@@ -180,7 +195,6 @@ void Typewindow::slotInsertBefore()
 
             // 检查Active列的状态，并设置新列的样式
             if (model->item(i, 1)->checkState() == Qt::Unchecked) {
-                item->setBackground(Qt::lightGray);
                 item->setEnabled(false);
             }
         }
@@ -201,7 +215,6 @@ void Typewindow::slotInsertAfter()
 
             // 检查Active列的状态，并设置新列的样式
             if (model->item(i, 1)->checkState() == Qt::Unchecked) {
-                item->setBackground(Qt::lightGray);
                 item->setEnabled(false);
             }
         }
@@ -272,18 +285,11 @@ void Typewindow::onItemChanged(QStandardItem *item)
         int row = item->row();
         bool isActive = (item->checkState() == Qt::Checked);
 
-        QColor bgColor = isActive ? QColor(Qt::white) : QColor(Qt::lightGray);
-
-        // 更新这一行的背景颜色
-        for (int col = 0; col < model->columnCount(); ++col) {
+        for (int col = 2; col < model->columnCount(); ++col) {
             if (!model->item(row, col)) continue;
-            model->item(row, col)->setBackground(bgColor);
-
-            // 使CheckBox可用或不可用
-            if (col > 1) {  // 跳过Input和Active列
-                model->item(row, col)->setEnabled(isActive);
-            }
+            model->item(row, col)->setEnabled(isActive);
         }
+        tableView->viewport()->update();
     }
 }
 

@@ -9,6 +9,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDir>
+#include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -31,7 +32,7 @@
 void MainWindow::initialDesign()
 {
     /******** 初始化layer comboBox, 添加主层"Main Cell Layer" *********/
-    layerComboBox->AddItem(tr("Main Cell Layer"), true); 
+    layerComboBox->AddItem(QStringLiteral("Main Cell Layer"), true);
 
     // int idx = layerComboBox->GetNumRows() - 1;
 
@@ -536,19 +537,7 @@ bool MainWindow::maybeSave()
             tr("Save changes to the Verilog source?"),
             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
         if (choice == QMessageBox::Cancel) return false;
-        if (choice == QMessageBox::Save) {
-            const auto path = QFileDialog::getSaveFileName(this, tr("Save Verilog Source"),
-                verilogSourceFilePath, tr("Verilog files (*.v *.sv);;All files (*)"));
-            if (path.isEmpty()) return false;
-            const auto content = verilogSourceContent().toUtf8();
-            QSaveFile file(path);
-            if (!file.open(QIODevice::WriteOnly) || file.write(content) != content.size() || !file.commit()) {
-                QMessageBox::warning(this, tr("Save Failed"), file.errorString());
-                return false;
-            }
-            verilogSourceFilePath = path;
-            verilogSourceEditor->document()->setModified(false);
-        }
+        if (choice == QMessageBox::Save && !saveVerilogSource(true)) return false;
     }
     if (!isWindowModified()) return true;
     const QMessageBox::StandardButton ret 
@@ -556,7 +545,7 @@ bool MainWindow::maybeSave()
                 QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     switch (ret) {
         case QMessageBox::Save :
-            return slotSave();
+            return saveLayout();
         case QMessageBox::Cancel :
             return false;
         default :
@@ -653,7 +642,7 @@ void MainWindow::slotOpen()
 {
     const QString fileName = QFileDialog::getOpenFileName(
         this, tr("Open Design"), QDir::currentPath(),
-        tr("Design files (*.ifcn *.qca *.v);;Verilog source (*.v);;Layouts (*.ifcn *.qca);;All files (*)"));
+        tr("Design files (*.ifcn *.qca *.v *.sv);;Verilog source (*.v *.sv);;Layouts (*.ifcn *.qca);;All files (*)"));
     if (fileName.isEmpty()) {
         return;
     }
@@ -661,7 +650,51 @@ void MainWindow::slotOpen()
     openLayoutFilePath(fileName);
 }
 
+bool MainWindow::saveVerilogSource(bool saveAs)
+{
+    QString path = verilogSourceFilePath;
+    // A layout run keeps a private source snapshot. Never silently replace it.
+    const QFileInfo source(path);
+    const bool snapshot = source.fileName().endsWith("_source.v", Qt::CaseInsensitive)
+        && (source.dir().dirName().startsWith("run-") || source.dir().dirName().endsWith("_source_generate"));
+    if (saveAs || snapshot || !DesignFile::isVerilog(path)) {
+        QFileDialog dialog(this, tr("Save Verilog Source"), snapshot ? QString() : path,
+                           tr("Verilog files (*.v *.sv);;All files (*)"));
+        dialog.setAcceptMode(QFileDialog::AcceptSave);
+        dialog.setDefaultSuffix(QStringLiteral("v"));
+        if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return false;
+        path = dialog.selectedFiles().first();
+        if (!DesignFile::isVerilog(path)) {
+            QMessageBox::warning(this, tr("Save Failed"), tr("Cannot write %1").arg(path));
+            return false;
+        }
+    }
+    const auto content = verilogSourceContent().toUtf8();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(content) != content.size() || !file.commit()) {
+        QMessageBox::warning(this, tr("Save Failed"), tr("Could not write to %1.\n%2")
+            .arg(QDir::toNativeSeparators(path), file.errorString()));
+        return false;
+    }
+    verilogSourceFilePath = path;
+    verilogSourceEditor->document()->setModified(false);
+    const auto title = tr("Verilog Source - %1").arg(QFileInfo(path).fileName());
+    verilogSourceDock->setWindowTitle(title);
+    if (verilogSourceFloatWindow) verilogSourceFloatWindow->setWindowTitle(title);
+    if (tabHost && curFile.isEmpty() && !isWindowModified()) tabHost->updateTabTitle(this, path);
+    customStatusBar->addMessage(tr("Saved successfully"));
+    return true;
+}
+
 bool MainWindow::slotSave()
+{
+    if (verilogSourceEditor->document()->isModified() &&
+        (verilogSourceEditor->hasFocus() || !isWindowModified()))
+        return saveVerilogSource(false);
+    return saveLayout();
+}
+
+bool MainWindow::saveLayout()
 {
     const QString suffix = QFileInfo(curFile).suffix().toLower();
     if(ioContractionRequiresSaveAs || curFile.isEmpty() ||
@@ -673,6 +706,9 @@ bool MainWindow::slotSave()
 
 bool MainWindow::slotSaveAs()
 {
+    if (curFile.isEmpty() && !isWindowModified() && !currentCanvasHasItemsOrData() &&
+        (!verilogSourceFilePath.isEmpty() || !verilogSourceEditor->document()->isEmpty()))
+        return saveVerilogSource(true);
     QString fileName;
     while (true) {
         fileName = QFileDialog::getSaveFileName(
@@ -702,23 +738,27 @@ bool MainWindow::slotSaveAs()
         
 void MainWindow::slotAddLayer()
 {
-    layerComboBox->AddItem(tr("New Layer"), true); 
-    // int idx = layerComboBox->GetNumRows() - 1;
+    if (isBatchUpdating || restoringSnapshot || ioContractionPreviewActive) return;
+    const int index = layers.size();
+    int number = index;
+    QString name;
+    do {
+        name = tr("New Layer %1").arg(number++);
+    } while (layerComboBox->findText(name) >= 0);
 
-    QVector<QGraphicsItem*> cells_layer;
-
-    layers.push_back(cells_layer); 
-
-    // for (QGraphicsItem* cellItem : layers[idx]){
-    //     if(cellItem){
-
-    //     }
-    //     cellItem->setZValue(idx);
-    //     cellItem->setVisible(true);
-    //     scene->addItem(cellItem);
-    // }
-    //qDebug() << tr("layer:") << idx << tr(" zValue:") << layers[idx]->zValue();
+    layers.push_back(QVector<QGraphicsItem *>());
+    layerComboBox->AddItem(name, true);
+    layerComboBox->setCurrentIndex(index);
+    if (scene->usesFastCells()) {
+        auto records = scene->fastCellsByLayer();
+        if (records.size() < index) records.resize(index);
+        records.insert(index, QVector<QCADScene::FastCellRecord>());
+        scene->replaceFastCells(records);
+        scene->setFastLayerVisible(index, true);
+    }
+    view->setFocus();
     setDirty(true);
+    pushUndoSnapshot();
 }
 
 void MainWindow::slotAddLayer(std::string layerName)
@@ -729,34 +769,30 @@ void MainWindow::slotAddLayer(std::string layerName)
     setDirty(true);
 }
 
-
-
 void MainWindow::slotDeleteLayer()
 {
-    int idx = layerComboBox->currentIndex();
-    if(idx == -1)
-    {
-        QMessageBox::information(this, tr("Delete Layer"), tr("There are no cell layers to delete."));
-        return;
-    }
-    layerComboBox->RemoveItem(idx); 
-    
-    // QGraphicsItemGroup *itemGroup = layers[idx];
-    // auto cells_layer = layers[idx];
-    // QList<QGraphicsItem *> items = itemGroup->childItems();
-    for(QGraphicsItem *item: layers[idx])
-    {
-        // itemGroup->removeFromGroup(item);
+    const int index = layerComboBox->currentIndex();
+    if (isBatchUpdating || restoringSnapshot || ioContractionPreviewActive ||
+        layers.size() <= 1 || index < 0 || index >= layers.size()) return;
+
+    for (auto *item : layers.takeAt(index)) {
         scene->removeItem(item);
         delete item;
     }
-    
-    // scene->destroyItemGroup(itemGroup);
-    layers.remove(idx);    
-
+    layerComboBox->RemoveItem(index);
     updateLayerAndCellZValue();
+    if (scene->usesFastCells()) {
+        auto records = scene->fastCellsByLayer();
+        if (index < records.size()) records.removeAt(index);
+        scene->replaceFastCells(records);
+        // Visibility follows each surviving layer, not its old numeric index.
+        for (int i = index; i < layers.size(); ++i)
+            scene->setFastLayerVisible(i, layerComboBox->GetItemInfo(i).visibleChecked);
+    }
+    refreshInputNames();
+    view->setFocus();
     setDirty(true);
-    
+    pushUndoSnapshot();
 }
 
 void MainWindow::slotCaptureFullWindow()

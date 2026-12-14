@@ -33,12 +33,13 @@ private:
     void showOperationWidget();
     void refreshOperationElapsed();
     void setSummaryState(const QString &label, const QString &state);
-    void scheduleOperationHide(int milliseconds);
+    void endOperation(const QString &message, bool success);
 
     QVBoxLayout *mainLayout = nullptr;
     QWidget *summaryWidget = nullptr;
     QLabel *summaryBadgeLabel = nullptr;
-    QLabel *latestMessageLabel = nullptr;
+    class SummaryLabel;
+    SummaryLabel *latestMessageLabel = nullptr;
     QToolButton *detailsButton = nullptr;
     QWidget *statusContent = nullptr;
     QScrollArea *scrollArea = nullptr;
@@ -49,11 +50,9 @@ private:
     QLabel *operationDetailLabel = nullptr;
     QProgressBar *operationProgressBar = nullptr;
     QTimer *operationTimer = nullptr;
-    QTimer *operationHideTimer = nullptr;
     QElapsedTimer operationElapsed;
-    QString operationDetail;
     bool statusMessagesMuted = false;
-    bool operationHasReportedProgress = false;
+    QLabel *operationCountLabel = nullptr;
 };
 
 #endif // CUSTOMSTATUSBAR_H

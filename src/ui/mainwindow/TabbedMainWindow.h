@@ -19,11 +19,14 @@ public:
     ~TabbedMainWindow() override;
 
     void openNewTab();
+    void updateTabTitle(MainWindow *editor, const QString &fileName);
     MainWindow *openFileInNewTab(const QString &fileName, bool forceGateLevelMapping = false);
     MainWindow *openVerilogSourceInNewTab(const QString &sourceText,
                                           const QString &sourcePath);
 
 private:
+    void updateWindowFont();
+    void resizeEvent(QResizeEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -33,7 +36,6 @@ private:
     void scheduleCenterPopupWidget(QWidget *popup) const;
     void centerPopupWidget(QWidget *popup) const;
     MainWindow *addEditorTab(const QString &title);
-    void updateTabTitle(MainWindow *editor, const QString &fileName);
 
     QTabWidget *tabWidget;
 };

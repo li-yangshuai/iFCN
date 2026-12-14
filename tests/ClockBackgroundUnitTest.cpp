@@ -5,12 +5,140 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QGraphicsSceneMouseEvent>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cassert>
 
 namespace {
+void clickCanvas(QCADScene *scene, int x, int y)
+{
+    QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+    press.setButton(Qt::LeftButton);
+    press.setButtons(Qt::LeftButton);
+    press.setScenePos(QPointF(x, y));
+    QApplication::sendEvent(scene, &press);
+    QApplication::processEvents();
+}
+
+void checkGridControls(bool mapped, bool useOverlay)
+{
+    // Force the same viewport rendering path used by large mapped circuits.
+    qputenv("IFCN_FAST_CLOCK_OVERLAY_ITEM_LIMIT", useOverlay ? "10" : "1");
+    MainWindow window;
+    window.disableStartupRestore();
+    window.resize(1440, 840);
+    window.show();
+    QApplication::processEvents();
+    auto *scene = window.scene;
+    auto *view = window.view;
+    auto *bar = window.findChild<QToolBar *>("workspaceToolBar");
+    const auto button = [&](const char *name) {
+        auto *action = window.findChild<QAction *>(name);
+        auto *tool = qobject_cast<QToolButton *>(bar->widgetForAction(action));
+        assert(tool && tool->isVisible() && tool->isCheckable());
+        return tool;
+    };
+    auto *grid = button("cellGrid");
+    auto *zones = button("clockZones");
+    assert(!grid->isChecked() && zones->isChecked() && zones->menu());
+    const bool modified = window.isWindowModified();
+    grid->click();
+    QApplication::processEvents();
+    assert(view->isCellGridVisible() && !view->findChild<QWidget *>("startPanel")->isVisible());
+
+    if (mapped) {
+        scene->beginFastRenderBuild(1);
+        scene->addFastClock(740, 740, 2);
+        scene->addFastClock(840, 740, 3);
+        scene->finalizeFastRenderBuild();
+        assert(scene->items().isEmpty() == !useOverlay);
+    } else {
+        scene->restoreClockRegions({{740, 740, 2}, {840, 740, 3}});
+    }
+    view->resetTransform();
+    view->centerOn(740, 740);
+    const auto image = [&] {
+        QApplication::processEvents();
+        return view->viewport()->grab().toImage();
+    };
+    const auto pixel = [&](const QImage &frame, int x) {
+        return frame.pixelColor(view->mapFromScene(x, 740) * frame.devicePixelRatio());
+    };
+    const auto both = image();
+    assert(pixel(both, 740) == QColor(CLOCK_ZONE_2));
+    assert(pixel(both, 750) != pixel(both, 740)); // Halfway between cell centers.
+    zones->click();
+    const auto lines = image();
+    assert(pixel(lines, 740) == Qt::white && pixel(lines, 750) != Qt::white);
+    QImage exported(100, 100, QImage::Format_RGB32);
+    QPainter painter(&exported);
+    scene->renderForExport(&painter, exported.rect(), QRectF(690, 690, 100, 100));
+    painter.end();
+    assert(exported.pixelColor(60, 50) == Qt::white);
+    grid->click();
+    assert(pixel(image(), 750) == Qt::white);
+    zones->click();
+    const auto shaded = image();
+    assert(pixel(shaded, 750) == QColor(CLOCK_ZONE_2));
+    assert(scene->clockRegions().size() == 2 && window.isWindowModified() == modified);
+    assert(!window.findChild<QAction *>("editUndo")->isEnabled());
+
+    // Display settings must not override the phase of inserted cells.
+    zones->click();
+    window.insertModeButton->click();
+    clickCanvas(scene, 740, 740);
+    const auto phase = [&] {
+        return mapped ? scene->fastCellsByLayer().at(0).at(0).phase
+                      : simon::timezone(*static_cast<QCADCellItem *>(window.layers.at(0).at(0)));
+    };
+    assert(phase() == 2);
+    window.selectModeButton->click();
+    auto *cell = scene->itemAt(QPointF(740, 740), QTransform());
+    assert(cell && cell->type() == QCADCellItem::Type);
+    cell->setSelected(true);
+    cell->setPos(840, 740);
+    QGraphicsSceneMouseEvent release(QEvent::GraphicsSceneMouseRelease);
+    release.setButton(Qt::LeftButton);
+    release.setScenePos(cell->pos());
+    QApplication::sendEvent(scene, &release);
+    assert(phase() == 3);
+    auto *undo = window.findChild<QAction *>("editUndo");
+    undo->trigger();
+    assert(phase() == 2 && !zones->isChecked());
+
+    auto *place = zones->menu()->findChild<QAction *>("placeClockZone");
+    assert(place);
+    place->trigger();
+    assert(zones->isChecked());
+    window.clockComboBox->setCurrentIndex(1);
+    clickCanvas(scene, 740, 740);
+    assert(scene->clockRegions().size() == 2 && scene->clockRegions().first().phase == 1);
+    assert(phase() == 1);
+    undo->trigger();
+    assert(phase() == 2 && scene->clockRegions().first().phase == 2);
+
+    QTimer::singleShot(0, [] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        assert(menu);
+        menu->setActiveAction(menu->actions().last());
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(menu, &enter);
+    });
+    QGraphicsSceneMouseEvent rightClick(QEvent::GraphicsSceneMousePress);
+    rightClick.setButton(Qt::RightButton);
+    rightClick.setScenePos(QPointF(840, 740));
+    QApplication::sendEvent(scene, &rightClick);
+    assert(scene->clockRegions().size() == 1 && scene->clockRegions().first().x == 740);
+    undo->trigger();
+    assert(scene->clockRegions().size() == 2);
+    qunsetenv("IFCN_FAST_CLOCK_OVERLAY_ITEM_LIMIT");
+}
+
 void runLayout(MainWindow &window, const QString &source, const LayoutOptions &options)
 {
     auto *handler = window.layoutHandler();
@@ -108,6 +236,9 @@ int main(int argc, char **argv)
     qputenv("IFCN_NONINTERACTIVE", "1");
     QApplication app(argc, argv);
     app.setApplicationName("iFCN-clock-background-test");
+    checkGridControls(false, false);
+    checkGridControls(true, true);
+    checkGridControls(true, false);
     const auto source = dir.filePath("xor2.v");
     assert(argc == 5 && QFile::copy(QString::fromLocal8Bit(argv[1]), source));
     const QFileInfo bundled(QString::fromLocal8Bit(argv[1]));
@@ -119,9 +250,7 @@ int main(int argc, char **argv)
     MainWindow window;
     window.disableStartupRestore();
     window.show();
-    QAction *clockGrid = nullptr;
-    for (auto *action : window.findChildren<QAction *>())
-        if (action->text() == "Clock Grid") clockGrid = action;
+    auto *clockGrid = window.findChild<QAction *>("clockZones");
     assert(clockGrid && clockGrid->isCheckable());
     LayoutOptions options;
     options.method = LayoutMethod::Heuristic;

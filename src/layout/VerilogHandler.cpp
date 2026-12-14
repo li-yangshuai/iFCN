@@ -835,7 +835,7 @@ VerilogHandler::VerilogHandler(MainWindow *parent)
 
 void VerilogHandler::runLayout(const QString &filePath, const LayoutOptions &options)
 {
-    if (filePath.isEmpty() || heuristicLayoutRunning || sequentialLayoutRunning) return;
+    if (filePath.isEmpty() || graphSearch || heuristicLayoutRunning || sequentialLayoutRunning) return;
     switch (options.method) {
     case LayoutMethod::RegisterCut:
     case LayoutMethod::CyclicFeedback: {
@@ -1169,36 +1169,137 @@ void VerilogHandler::runGraphRenderForFile(const QString &filePath)
     runLayout(filePath, settings);
 }
 
+namespace {
+// Draw only newly improved, validated candidates. Bound memory independently
+// of circuit size and pass the image by value instead of sharing search state.
+QImage candidatePreview(const fcngraph::GraphDrawCandidate &candidate)
+{
+    const auto &bounds = candidate.bounds;
+    if (bounds.width <= 0 || bounds.height <= 0) return {};
+    const QSize size = QSize(bounds.width, bounds.height).scaled(1024, 1024, Qt::KeepAspectRatio);
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    painter.scale(double(size.width()) / bounds.width, double(size.height()) / bounds.height);
+    painter.translate(0.5 - bounds.minX, 0.5 - bounds.minY);
+    const QColor phases[] = {QColor("#eff8f0"), QColor("#e0f3fa"),
+                             QColor("#fff6db"), QColor("#f6e6f9")};
+    for (const auto &cell : candidate.gridCells) {
+        const int phase = cell.second.getPhase();
+        if (phase > 0 && phase <= 4)
+            painter.fillRect(QRectF(cell.first.first - 0.5, cell.first.second - 0.5, 1, 1),
+                             phases[phase - 1]);
+    }
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor("#506882"), 0.072, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    for (const auto &wire : candidate.routes) {
+        QPolygonF path;
+        for (const auto &point : wire.second) path << QPointF(point.first, point.second);
+        painter.drawPolyline(path);
+    }
+    painter.setPen(QPen(QColor("#164776"), 0.045));
+    painter.setBrush(QColor("#65b7ee"));
+    for (const auto &node : candidate.nodePositions)
+        painter.drawEllipse(QPointF(node.second.first, node.second.second), 0.2, 0.2);
+    painter.end();
+    return image;
+}
+
+// The worker owns all search state. Only plain progress values cross the
+// thread boundary. A closed editor cancels its search before destruction.
+class GraphSearchJob final : public QThread
+{
+    Q_OBJECT
+public:
+    GraphSearchJob(const QString &path, LayoutOptions options, QObject *parent)
+        : QThread(parent), file(path.toStdString()), settings(std::move(options)) {}
+    ~GraphSearchJob() override
+    {
+        requestInterruption();
+        wait();
+    }
+
+    fcngraph::IrregularLayoutResult result;
+
+signals:
+    void progress(const QString &message, int completed, int total);
+    void preview(const QImage &image, const QString &caption);
+
+private:
+    const std::string file;
+    const LayoutOptions settings;
+
+    void run() override
+    {
+        const bool multiAgent = settings.method == LayoutMethod::MultiAgent;
+        fcngraph::IrregularLayoutOptions options;
+        options.phaseCount = settings.phaseCount;
+        options.maxAttempts = settings.maxAttempts;
+        options.timeBudgetSeconds = settings.timeBudgetSeconds;
+        options.cancelled = [this] { return isInterruptionRequested(); };
+        std::optional<std::tuple<int, std::size_t, int>> bestScore;
+        QString evaluation = tr("Evaluating placements");
+        const auto report = [&](const fcngraph::GraphDrawSearchProgress &event) {
+            if (event.improved && event.best) {
+                const auto &candidate = *event.best;
+                const auto &box = candidate.bounds;
+                const auto score = std::make_tuple(box.area, candidate.physicalCellCount, candidate.routeLength);
+                if (!bestScore || score < *bestScore) {
+                    bestScore = score;
+                    evaluation = tr("Evaluating placements · Best %1 × %2").arg(box.width).arg(box.height);
+                    emit preview(candidatePreview(candidate), tr("Best candidate · %1 × %2 · %3 cells")
+                                 .arg(box.width).arg(box.height).arg(candidate.physicalCellCount));
+                }
+            }
+            if (multiAgent) {
+                emit progress(QString::fromStdString(event.message), event.attempt, event.attemptLimit);
+            } else if (event.refining) {
+                emit progress(tr("Compacting routed layouts"), 0, 0);
+            } else if (event.attemptLimit > 0) {
+                emit progress(evaluation, event.attempt, event.attemptLimit);
+            }
+        };
+        try {
+            if (multiAgent) result = fcngraph::searchMultiAgentLayout(file, options, report);
+            else result = fcngraph::searchIrregularLayout(file, options, report);
+        } catch (const std::exception &error) {
+            result.error = error.what();
+        }
+    }
+};
+} // namespace
+
 void VerilogHandler::runGraphRender(const QString &filePath, const LayoutOptions &settings)
 {
-    const bool multiAgent = settings.method == LayoutMethod::MultiAgent;
-    std::string file = filePath.toStdString();
+    auto *job = new GraphSearchJob(filePath, settings, this);
+    graphSearch = job;
+    connect(job, &GraphSearchJob::preview, mainWindow->view, &QCADView::setSearchPreview, Qt::QueuedConnection);
+    connect(job, &GraphSearchJob::progress, this, &VerilogHandler::operationProgress, Qt::QueuedConnection);
+    connect(job, &QThread::finished, this, [this, job, filePath, settings] {
+        graphSearch = nullptr;
+        mainWindow->view->setSearchPreview({}, {});
+        auto result = std::move(job->result);
+        job->deleteLater();
+        finishGraphRender(filePath, settings, result);
+    }, Qt::QueuedConnection);
+    emit operationStarted(settings.method == LayoutMethod::MultiAgent ? tr("Multi-Agent P&R")
+                                                                     : tr("Random Clocking"),
+                          tr("Preparing initial layouts"));
+    job->start();
+}
 
+void VerilogHandler::finishGraphRender(const QString &filePath, const LayoutOptions &settings,
+                                       const fcngraph::IrregularLayoutResult &searchResult)
+{
+    const bool multiAgent = settings.method == LayoutMethod::MultiAgent;
     try {
         const QString storedAlgorithm = multiAgent ? tr("Multi-Agent P&R") : QStringLiteral("Irregular-Clock Graph P&R");
         const QString algorithmName = multiAgent ? storedAlgorithm : LayoutMethods::title(LayoutMethod::Irregular);
-        emit operationStarted(algorithmName,
-                              tr("Searching for the smallest legal %1-phase layout within %2 seconds")
-                                  .arg(settings.phaseCount).arg(settings.timeBudgetSeconds));
-        QCoreApplication::processEvents();
-
-        fcngraph::IrregularLayoutOptions searchOptions;
-        searchOptions.phaseCount = settings.phaseCount;
-        searchOptions.maxAttempts = settings.maxAttempts;
-        searchOptions.timeBudgetSeconds = settings.timeBudgetSeconds;
-        const auto reportProgress = [&](const fcngraph::GraphDrawSearchProgress& progress) {
-                emit operationProgress(QString::fromStdString(progress.message),
-                                       progress.attempt, progress.attemptLimit);
-                QCoreApplication::processEvents();
-            };
-        const fcngraph::IrregularLayoutResult searchResult = multiAgent
-            ? static_cast<fcngraph::IrregularLayoutResult>(fcngraph::searchMultiAgentLayout(file, searchOptions, reportProgress))
-            : fcngraph::searchIrregularLayout(file, searchOptions, reportProgress);
         if (!searchResult.success || !searchResult.parse) {
             emit operationFailed(QString::fromStdString(searchResult.error));
-            QCoreApplication::processEvents();
             return;
         }
+        emit operationProgress(tr("Mapping the selected layout"), 0, 0);
         // Different internal candidates may use different buffering. Export
         // the exact topology owned by the validated winning snapshot.
         auto& parse = *searchResult.parse;
@@ -1362,11 +1463,9 @@ void VerilogHandler::runGraphRender(const QString &filePath, const LayoutOptions
             return;
         }
         emit operationFinished(message + tr(" ; loaded .ifcn: %1").arg(QDir::toNativeSeparators(ifcnPath)));
-        QCoreApplication::processEvents();
     } catch (const std::exception &ex) {
         mainWindow->endSceneBatchUpdate(false);
         emit operationFailed(tr("Placement and routing failed. %1").arg(ex.what()));
-        QCoreApplication::processEvents();
         return;
     }
 
@@ -2694,3 +2793,5 @@ void VerilogHandler::generateSVG()
     mainWindow->printToStatusBar(message);
 
 }
+
+#include "VerilogHandler.moc"

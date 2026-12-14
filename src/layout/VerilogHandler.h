@@ -19,6 +19,8 @@
 using namespace fcngraph;
 class MainWindow;
 class QProcess;
+class QThread;
+namespace fcngraph { struct IrregularLayoutResult; }
 
 class VerilogHandler : public QObject
 {
@@ -43,6 +45,9 @@ private:
     void runNormalGraphDrawLayoutForFile(const QString &filePath, const LayoutOptions &options);
     void runGraphRender(const QString &filePath, const LayoutOptions &options);
 
+    void finishGraphRender(const QString &filePath, const LayoutOptions &settings,
+                           const fcngraph::IrregularLayoutResult &searchResult);
+    QThread *graphSearch = nullptr;
     MainWindow *mainWindow;
 
     bool isOptimizeNOTNode = false;

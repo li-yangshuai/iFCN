@@ -20,7 +20,11 @@
 #include <QHeaderView>
 #include <QDialog>
 #include <QFile>
-#include <QFontDatabase>
+#include "ui/UiScale.h"
+#include "ui/widgets/VerilogSourceEditor.h"
+#include <QSettings>
+#include <QStyle>
+#include <QStatusBar>
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <QMessageBox>
@@ -30,8 +34,10 @@
 #include <QPdfWriter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSizePolicy>
+#include <QStyledItemDelegate>
 #include <QTableWidgetItem>
 #include <QTextCursor>
 #include <QTextStream>
@@ -47,105 +53,155 @@
 #include <map>
 
 namespace {
-QString dockChromeStyle(const QString &objectName)
+void resizePhaseTable(QTableWidget *table, int blockSize)
 {
-    return QStringLiteral(
-        "QDockWidget#%1 {"
-        "  background: #e1e5ea;"
-        "  color: #1f252d;"
-        "  font-weight: 600;"
-        "}"
-        "QDockWidget#%1::title {"
-        "  background: #e6eaef;"
-        "  border-bottom: 1px solid #b9c1cc;"
-        "  padding: 5px 8px;"
-        "  text-align: left;"
-        "}"
-    ).arg(objectName);
+    // A tile contains one packed byte per row, followed by the decoded rows.
+    // Stretch into spare space, but scroll before any matrix has to wrap.
+    const auto metrics = table->fontMetrics();
+    const QString code = QStringLiteral("0x") + QString(blockSize * 2, QLatin1Char('8'));
+    const int height = metrics.height() + metrics.lineSpacing() * blockSize;
+    table->horizontalHeader()->setMinimumSectionSize(metrics.horizontalAdvance(code) + UiScale::px(12));
+    table->verticalHeader()->setMinimumSectionSize(height + UiScale::px(10));
 }
+
+class LayoutInfoTable final : public QTableWidget
+{
+public:
+    using QTableWidget::QTableWidget;
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QTableWidget::resizeEvent(event);
+        // Leave the larger share for values, even in a narrow floating panel.
+        const int labelWidth = qMin(viewport()->width() * 42 / 100, fontMetrics().averageCharWidth() * 22);
+        if (columnWidth(0) != labelWidth) setColumnWidth(0, labelWidth);
+    }
+};
+
+class LayoutValueDelegate final : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QString displayText(const QVariant &value, const QLocale &locale) const override
+    {
+        // Allow long circuit identifiers to wrap without changing their data.
+        static const QRegularExpression breaks(QStringLiteral("(?<=_)|(?<=[a-z0-9])(?=[A-Z])"));
+        return QStyledItemDelegate::displayText(value, locale).replace(breaks, QChar(0x200b));
+    }
+};
 
 QToolButton *createDockToolButton(QWidget *parent,
                                   const QString &text,
-                                  const QString &toolTip,
-                                  int minWidth = 48)
+                                  const QString &toolTip)
 {
     auto *button = new QToolButton(parent);
     button->setText(text);
     button->setToolTip(toolTip);
     button->setAutoRaise(true);
-    button->setMinimumSize(minWidth, 28);
     return button;
 }
 
-void polishToolBoxTitleButtons(QToolBox *toolBox,
-                               const QString &standardLibraryTitle,
-                               const QString &clockSchemeTitle)
-{
-    if (toolBox == nullptr) {
-        return;
-    }
-
-    QFont titleFont = toolBox->font();
-    titleFont.setPointSize(10);
-    titleFont.setWeight(QFont::DemiBold);
-
-    const QString titleStyle = QStringLiteral(
-        "QAbstractButton {"
-        "  background: #eef1f4;"
-        "  border: 1px solid #b8c0ca;"
-        "  color: #1f252d;"
-        "  padding: 8px 10px;"
-        "  text-align: left;"
-        "}"
-        "QAbstractButton:hover {"
-        "  background: #e5ebf1;"
-        "}"
-        "QAbstractButton:checked {"
-        "  background: #dce6f2;"
-        "  border-color: #7f9fbd;"
-        "}");
-
-    const QList<QAbstractButton *> buttons = toolBox->findChildren<QAbstractButton *>();
-    for (QAbstractButton *button : buttons) {
-        if (button == nullptr) {
-            continue;
-        }
-        const QString title = button->text();
-        if (title != standardLibraryTitle && title != clockSchemeTitle) {
-            continue;
-        }
-
-        button->setFont(titleFont);
-        button->setMinimumHeight(42);
-        button->setMaximumHeight(42);
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        button->setStyleSheet(titleStyle);
-    }
-}
-
-class VerilogSourceEditor : public QPlainTextEdit
+class PanelTitle final : public QLabel
 {
 public:
-    explicit VerilogSourceEditor(QWidget *parent = nullptr)
-        : QPlainTextEdit(parent)
+    explicit PanelTitle(QDockWidget *dock)
     {
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        setTextFormat(Qt::PlainText);
+        const auto refresh = [this](const QString &title) {
+            setToolTip(title);
+            updateTitle();
+        };
+        refresh(dock->windowTitle());
+        connect(dock, &QWidget::windowTitleChanged, this, refresh);
     }
-
 protected:
-    void wheelEvent(QWheelEvent *event) override
+    void resizeEvent(QResizeEvent *event) override
     {
-        if ((event->modifiers() & Qt::ControlModifier) != 0) {
-            if (event->angleDelta().y() > 0) {
-                zoomIn(1);
-            } else if (event->angleDelta().y() < 0) {
-                zoomOut(1);
-            }
-            event->accept();
-            return;
+        QLabel::resizeEvent(event);
+        updateTitle();
+    }
+    void changeEvent(QEvent *event) override
+    {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::FontChange) updateTitle();
+    }
+private:
+    void updateTitle()
+    {
+        QString title = toolTip();
+        const auto fits = [this](const QString &text) {
+            return fontMetrics().horizontalAdvance(text) <= contentsRect().width();
+        };
+        if (!fits(title)) title = title.section(" - ", 0, 0);
+        if (!fits(title)) {
+            if (title == tr("Circuit Structure")) title = tr("Circuit");
+            if (title == tr("Verilog Source")) title = QStringLiteral("Verilog");
         }
-        QPlainTextEdit::wheelEvent(event);
+        setText(fontMetrics().elidedText(title, Qt::ElideRight, contentsRect().width()));
     }
 };
+
+class PanelHeader final : public QWidget
+{
+public:
+    PanelHeader(QDockWidget *dock, QWidget *extra, QToolButton *restore, QToolButton *detach, QToolButton *close)
+        : extra(extra), restore(restore), detach(detach), closeButton(close)
+    {
+        setObjectName("panelTitle");
+        bar = new QGridLayout(this);
+        bar->setContentsMargins(7, 2, 2, 2);
+        bar->setSpacing(1);
+        bar->addWidget(new PanelTitle(dock), 0, 0);
+        bar->setColumnStretch(0, 1);
+        if (extra) bar->addWidget(extra, 0, 1);
+        bar->addWidget(restore, 0, 2);
+        bar->addWidget(detach, 0, 3);
+        bar->addWidget(close, 0, 4);
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QWidget::resizeEvent(event);
+        if (!extra) return;
+        // Keep a readable title on short rows, including detached windows.
+        const int controls = extra->sizeHint().width() + closeButton->sizeHint().width()
+                             + (restore->isHidden() ? detach : restore)->sizeHint().width();
+        const bool wrap = width() - controls < fontMetrics().averageCharWidth() * 12 + 16;
+        if (wrap == stacked) return;
+        stacked = wrap;
+        bar->removeWidget(extra);
+        if (stacked) bar->addWidget(extra, 1, 0, 1, 5);
+        else bar->addWidget(extra, 0, 1);
+    }
+private:
+    QGridLayout *bar;
+    QWidget *extra;
+    QToolButton *restore, *detach, *closeButton;
+    bool stacked = false;
+};
+
+// Keep title and actions together when a panel moves to a floating window.
+void panelHeader(QDockWidget *dock, QHBoxLayout *row, QToolButton *close,
+                 QToolButton *restore, QToolButton *detach, QWidget *extra = nullptr)
+{
+    auto *empty = new QWidget(dock);
+    empty->setFixedHeight(0);
+    dock->setTitleBarWidget(empty);
+    restore->setObjectName("restorePanel");
+    restore->setText(QObject::tr("Dock"));
+    detach->setObjectName("floatPanel");
+    row->addWidget(new PanelHeader(dock, extra, restore, detach, close));
+    restore->hide();
+}
+
+void setDetached(QWidget *content, bool detached)
+{
+    content->findChild<QToolButton *>("restorePanel")->setVisible(detached);
+    content->findChild<QToolButton *>("floatPanel")->setVisible(!detached);
+}
 } // namespace
 
 void MainWindow::createViewAndScene()
@@ -156,29 +212,31 @@ void MainWindow::createViewAndScene()
     splitter = new QSplitter(centralWidget);
     splitter->setOrientation(Qt::Horizontal);
     toolBox = new QToolBox(splitter);
-    toolBox->setMinimumWidth(176);
-    splitter->setHandleWidth(5);
+    toolBox->installEventFilter(this);
+
+    splitter->setOpaqueResize(true);
+    splitter->setChildrenCollapsible(false);
 
     scene = new QCADScene(this); 
     scene->setSceneRect(QRectF(0,0,SCENE_WIDTH, SCENE_HEIGHT));
-    // scene->setBackgroundBrush(Qt::black);
     view = new QCADView(this);
     view->setScene(scene);
     connect(view, &QCADView::layoutRequested, this, &MainWindow::configureLayout);
     connect(view, &QCADView::openRequested, this, &MainWindow::slotOpen);
-    view->resize(800,600);
+    view->setMinimumSize(80, 80);
+    view->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
 
     splitter->addWidget(toolBox);
     splitter->addWidget(view);
-    verticalLayout->setContentsMargins(6, 6, 6, 6);
-    verticalLayout->setSpacing(6);
+    verticalLayout->setContentsMargins(0, 0, 0, 0);
+    verticalLayout->setSpacing(0);
     verticalLayout->addWidget(splitter, 1);
     this->setCentralWidget(centralWidget);
     createVerilogSourceDock();
     splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 0);
+    splitter->setStretchFactor(1, 1);
     splitter->setStretchFactor(2, 1);
-    splitter->setSizes(QList<int>() << 184 << 320 << 1120);
+    splitter->setSizes({UiScale::px(146, qMin(110, UiScale::percent())), 335, 565});
     createCircuitSchematicDock();
     createPhaseCodecDock();
     createLayoutInfoDock();
@@ -186,83 +244,71 @@ void MainWindow::createViewAndScene()
     view->centerOn(scene->sceneRect().center());
 
     customStatusBar = new CustomStatusBar(this);
-    verticalLayout->addWidget(customStatusBar, 0);
+    statusBar()->setSizeGripEnabled(false);
+    statusBar()->addPermanentWidget(customStatusBar, 1);
 
 }
 
 QWidget* MainWindow::createPhaseCodecPanel()
 {
     QWidget *panel = new QWidget;
-    panel->setMinimumWidth(300);
+
     panel->setObjectName(QStringLiteral("phaseCodecPanel"));
 
     QVBoxLayout *layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(12, 10, 12, 10);
-    layout->setSpacing(10);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
 
     auto *toolbarLayout = new QVBoxLayout;
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
-    toolbarLayout->setSpacing(5);
+    toolbarLayout->setSpacing(2);
 
     auto *closeButton = createDockToolButton(panel,
                                              QStringLiteral("×"),
-                                             tr("Close Phase Codec"),
-                                             32);
+                                             tr("Close Phase Codec"));
 
     auto *dockButton = createDockToolButton(panel,
                                             QStringLiteral("↙"),
-                                            tr("Dock Phase Codec back into the main window"),
-                                            32);
+                                            tr("Dock Phase Codec back into the main window"));
 
     auto *floatButton = createDockToolButton(panel,
                                              QStringLiteral("↗"),
-                                             tr("Float Phase Codec as a standalone window"),
-                                             32);
+                                             tr("Float Phase Codec as a standalone window"));
 
     phaseCodecEncodeButton = createDockToolButton(panel,
                                                   tr("Encode"),
-                                                  tr("Encode clock regions"),
-                                                  58);
+                                                  tr("Encode clock regions"));
     phaseCodecEncodeButton->setObjectName(QStringLiteral("phaseCodecEncodeButton"));
 
     phaseCodecCancelButton = createDockToolButton(panel,
                                                   tr("Clear"),
-                                                  tr("Clear phase encoding preview"),
-                                                  50);
+                                                  tr("Clear phase encoding preview"));
     phaseCodecCancelButton->setObjectName(QStringLiteral("phaseCodecCancelButton"));
 
     phaseCodecShowAllButton = createDockToolButton(panel,
                                                    tr("All"),
-                                                   tr("Show all encoded tiles on the cell-level layout"),
-                                                   42);
+                                                   tr("Show all encoded tiles on the cell-level layout"));
     phaseCodecShowAllButton->setObjectName(QStringLiteral("phaseCodecShowAllButton"));
     phaseCodecShowAllButton->setCheckable(true);
 
     phaseCodec3DButton = createDockToolButton(panel,
                                               tr("3D"),
-                                              tr("Show layered 3D clock and cell structure"),
-                                              42);
+                                              tr("Show layered 3D clock and cell structure"));
     phaseCodec3DButton->setObjectName(QStringLiteral("phaseCodec3DButton"));
 
     phaseCodecModeComboBox = new QComboBox(panel);
-    phaseCodecModeComboBox->setMinimumHeight(30);
-    phaseCodecModeComboBox->setMinimumWidth(120);
     phaseCodecModeComboBox->addItem(tr("Auto phase"), 0);
     phaseCodecModeComboBox->addItem(tr("4-phase / 4x4"), 4);
     phaseCodecModeComboBox->addItem(tr("3-phase / 3x3"), 3);
 
     auto *phaseNavigationLayout = new QHBoxLayout;
     phaseNavigationLayout->setContentsMargins(0, 0, 0, 0);
-    phaseNavigationLayout->setSpacing(6);
-    phaseNavigationLayout->addWidget(closeButton);
-    phaseNavigationLayout->addWidget(dockButton);
-    phaseNavigationLayout->addWidget(floatButton);
-    phaseNavigationLayout->addStretch(1);
-    phaseNavigationLayout->addWidget(phaseCodecModeComboBox);
+    phaseNavigationLayout->setSpacing(2);
+    panelHeader(phaseCodecDock, phaseNavigationLayout, closeButton, dockButton, floatButton, phaseCodecModeComboBox);
 
     auto *phaseActionsLayout = new QHBoxLayout;
     phaseActionsLayout->setContentsMargins(0, 0, 0, 0);
-    phaseActionsLayout->setSpacing(6);
+    phaseActionsLayout->setSpacing(2);
     phaseActionsLayout->addWidget(phaseCodecEncodeButton);
     phaseActionsLayout->addWidget(phaseCodecCancelButton);
     phaseActionsLayout->addWidget(phaseCodecShowAllButton);
@@ -280,12 +326,14 @@ QWidget* MainWindow::createPhaseCodecPanel()
     phaseCodecTable->setWordWrap(true);
     phaseCodecTable->setAlternatingRowColors(true);
     phaseCodecTable->setCornerButtonEnabled(false);
-    phaseCodecTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    phaseCodecTable->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    phaseCodecTable->horizontalHeader()->setDefaultSectionSize(112);
-    phaseCodecTable->verticalHeader()->setDefaultSectionSize(96);
-    phaseCodecTable->horizontalHeader()->setMinimumSectionSize(88);
-    phaseCodecTable->verticalHeader()->setMinimumSectionSize(72);
+    phaseCodecTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    phaseCodecTable->verticalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    phaseCodecTable->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    phaseCodecTable->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    UiScale::onChanged(phaseCodecTable, [this] {
+        phaseCodecTable->setFont(UiScale::font(9));
+        resizePhaseTable(phaseCodecTable, phaseCodecBlockSize);
+    });
 
     phaseCodecStatusLabel = new QLabel(tr("Not encoded"), panel);
     phaseCodecStatusLabel->setObjectName(QStringLiteral("phaseCodecStatusLabel"));
@@ -330,81 +378,6 @@ QWidget* MainWindow::createPhaseCodecPanel()
     connect(phaseCodecTable, &QTableWidget::cellClicked,
             this, &MainWindow::slotPhaseCodecTileActivated);
 
-    panel->setStyleSheet(QStringLiteral(
-        "QWidget#phaseCodecPanel {"
-        "  background: #f3f5f7;"
-        "  border: 0;"
-        "}"
-        "QLabel#phaseCodecStatusLabel {"
-        "  color: #606b78;"
-        "}"
-        "QComboBox {"
-        "  background: #ffffff;"
-        "  border: 1px solid #b9c1cc;"
-        "  border-radius: 3px;"
-        "  padding: 4px 8px;"
-        "  color: #1f252d;"
-        "}"
-        "QToolButton {"
-        "  background: #ffffff;"
-        "  border: 1px solid #b9c1cc;"
-        "  border-radius: 3px;"
-        "  color: #1f252d;"
-        "  font-weight: 600;"
-        "}"
-        "QToolButton:hover {"
-        "  background: #e8edf3;"
-        "}"
-        "QToolButton:checked {"
-        "  background: #dbe8f6;"
-        "  border-color: #4f7da5;"
-        "}"
-        "QToolButton#phaseCodecEncodeButton {"
-        "  background: #2f5f8f;"
-        "  border: 0;"
-        "  border-radius: 3px;"
-        "  color: #ffffff;"
-        "  font-weight: 600;"
-        "}"
-        "QToolButton#phaseCodecEncodeButton:hover {"
-        "  background: #2a547f;"
-        "}"
-        "QToolButton#phaseCodecEncodeButton:pressed {"
-        "  background: #234866;"
-        "}"
-        "QToolButton#phaseCodec3DButton {"
-        "  background: #2f3742;"
-        "  border: 0;"
-        "  border-radius: 3px;"
-        "  color: #ffffff;"
-        "  font-weight: 700;"
-        "}"
-        "QToolButton#phaseCodec3DButton:hover {"
-        "  background: #3d4653;"
-        "}"
-        "QTableWidget {"
-        "  background: #ffffff;"
-        "  alternate-background-color: #f8fafc;"
-        "  border: 1px solid #c6ccd4;"
-        "  border-radius: 3px;"
-        "  color: #1f252d;"
-        "}"
-        "QTableWidget::item {"
-        "  border-bottom: 1px solid #eef2f6;"
-        "  border-right: 1px solid #eef2f6;"
-        "  padding: 6px;"
-        "}"
-        "QTableWidget::item:selected {"
-        "  background: #dbe8f6;"
-        "  color: #0b3558;"
-        "}"
-        "QHeaderView::section {"
-        "  background: #edf2f7;"
-        "  border: 0;"
-        "  color: #4d5865;"
-        "  padding: 5px;"
-        "}"
-    ));
 
     return panel;
 }
@@ -453,7 +426,8 @@ void MainWindow::floatDockContent(QDockWidget *dock,
         closeDockContent(dock, floatWindowPtr);
     });
 
-    dialog->resize(size);
+    setDetached(content, true);
+    dialog->resize(UiScale::windowSize(this, size));
     dialog->show();
     dialog->raise();
     dialog->activateWindow();
@@ -476,6 +450,7 @@ void MainWindow::restoreDockContent(QDockWidget *dock, QDialog **floatWindowPtr)
             dialog->layout()->removeWidget(content);
             content->setParent(nullptr);
             dock->setWidget(content);
+            setDetached(content, false);
         }
 
         *floatWindowPtr = nullptr;
@@ -504,6 +479,7 @@ void MainWindow::closeDockContent(QDockWidget *dock, QDialog **floatWindowPtr)
             dialog->layout()->removeWidget(content);
             content->setParent(nullptr);
             dock->setWidget(content);
+            setDetached(content, false);
         }
 
         *floatWindowPtr = nullptr;
@@ -512,42 +488,49 @@ void MainWindow::closeDockContent(QDockWidget *dock, QDialog **floatWindowPtr)
     }
 
     dock->hide();
+    dock->setProperty("autoFolded", false);
+    // The panel's title-bar close button has the same effect as Appearance.
+    if (auto *action = dock->property("panelAction").value<QAction *>()) {
+        const auto key = "panels/" + action->data().toString();
+        if (UiScale::settings().value(key, action->property("defaultVisible")).toBool()) {
+            {
+                QSignalBlocker blocker(action);
+                action->setChecked(true);
+            }
+            action->trigger();
+        }
+    }
 }
 
 QWidget* MainWindow::createLayoutInfoPanel()
 {
     QWidget *panel = new QWidget;
-    panel->setMinimumWidth(300);
+
     panel->setObjectName(QStringLiteral("layoutInfoPanel"));
 
     auto *layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(12, 10, 12, 10);
-    layout->setSpacing(10);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
 
     auto *toolbarLayout = new QHBoxLayout;
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
-    toolbarLayout->setSpacing(6);
+    toolbarLayout->setSpacing(2);
 
     auto *closeButton = createDockToolButton(panel,
                                              QStringLiteral("×"),
-                                             tr("Close Layout Info"),
-                                             32);
+                                             tr("Close Layout Info"));
     auto *dockButton = createDockToolButton(panel,
                                             QStringLiteral("↙"),
-                                            tr("Dock Layout Info back into the main window"),
-                                            32);
+                                            tr("Dock Layout Info back into the main window"));
     auto *floatButton = createDockToolButton(panel,
                                              QStringLiteral("↗"),
-                                             tr("Float Layout Info as a standalone window"),
-                                             32);
+                                             tr("Float Layout Info as a standalone window"));
 
-    toolbarLayout->addWidget(closeButton);
-    toolbarLayout->addWidget(dockButton);
-    toolbarLayout->addWidget(floatButton);
-    toolbarLayout->addStretch(1);
+    panelHeader(layoutInfoDock, toolbarLayout, closeButton, dockButton, floatButton);
 
-    layoutInfoTable = new QTableWidget(panel);
+    layoutInfoTable = new LayoutInfoTable(panel);
     layoutInfoTable->setColumnCount(2);
+    layoutInfoTable->setItemDelegateForColumn(1, new LayoutValueDelegate(layoutInfoTable));
     layoutInfoTable->setHorizontalHeaderLabels(QStringList() << tr("Metric") << tr("Value"));
     layoutInfoTable->verticalHeader()->hide();
     layoutInfoTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -557,10 +540,11 @@ QWidget* MainWindow::createLayoutInfoPanel()
     layoutInfoTable->setWordWrap(true);
     layoutInfoTable->setAlternatingRowColors(true);
     layoutInfoTable->setCornerButtonEnabled(false);
-    layoutInfoTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    layoutInfoTable->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    layoutInfoTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
     layoutInfoTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     layoutInfoTable->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    layoutInfoTable->setMinimumHeight(110);
+    layoutInfoTable->setMinimumHeight(45);
 
     layout->addLayout(toolbarLayout);
     layout->addWidget(layoutInfoTable, 1);
@@ -578,40 +562,6 @@ QWidget* MainWindow::createLayoutInfoPanel()
                          QSize(560, 460));
     });
 
-    panel->setStyleSheet(QStringLiteral(
-        "QWidget#layoutInfoPanel {"
-        "  background: #f3f5f7;"
-        "  border: 0;"
-        "}"
-        "QToolButton {"
-        "  background: #ffffff;"
-        "  border: 1px solid #b9c1cc;"
-        "  border-radius: 3px;"
-        "  color: #1f252d;"
-        "  font-weight: 600;"
-        "}"
-        "QToolButton:hover {"
-        "  background: #e8edf3;"
-        "}"
-        "QTableWidget {"
-        "  background: #ffffff;"
-        "  alternate-background-color: #f8fafc;"
-        "  border: 1px solid #c6ccd4;"
-        "  border-radius: 3px;"
-        "  color: #1f252d;"
-        "}"
-        "QTableWidget::item {"
-        "  border-bottom: 1px solid #eef2f6;"
-        "  border-right: 1px solid #eef2f6;"
-        "  padding: 6px;"
-        "}"
-        "QHeaderView::section {"
-        "  background: #edf2f7;"
-        "  border: 0;"
-        "  color: #4d5865;"
-        "  padding: 5px;"
-        "}"
-    ));
 
     return panel;
 }
@@ -624,57 +574,44 @@ void MainWindow::createVerilogSourceDock()
                                        Qt::RightDockWidgetArea |
                                        Qt::BottomDockWidgetArea);
     verilogSourceDock->setFeatures(QDockWidget::DockWidgetClosable);
-    verilogSourceDock->setMinimumWidth(280);
 
     auto *content = new QWidget(verilogSourceDock);
     content->setObjectName(QStringLiteral("verilogSourceDockContent"));
-    content->setMinimumSize(280, 280);
 
     auto *layout = new QVBoxLayout(content);
-    layout->setContentsMargins(10, 8, 10, 10);
-    layout->setSpacing(8);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
 
     auto *toolbarLayout = new QHBoxLayout;
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
-    toolbarLayout->setSpacing(6);
+    toolbarLayout->setSpacing(2);
 
     auto *closeButton = createDockToolButton(content,
                                              QStringLiteral("×"),
-                                             tr("Close the Verilog source dock"),
-                                             32);
+                                             tr("Close the Verilog source dock"));
     auto *dockButton = createDockToolButton(content,
                                             QStringLiteral("↙"),
-                                            tr("Dock the Verilog source view back into the main window"),
-                                            32);
+                                            tr("Dock the Verilog source view back into the main window"));
     auto *floatButton = createDockToolButton(content,
                                              QStringLiteral("↗"),
-                                             tr("Float the Verilog source view as a standalone window"),
-                                             32);
+                                             tr("Float the Verilog source view as a standalone window"));
     auto *generateButton = createDockToolButton(content,
                                                 tr("Generate"),
-                                                tr("Generate a layout from the current Verilog source"),
-                                                90);
+                                                tr("Generate a layout from the current Verilog source"));
     generateButton->setObjectName(QStringLiteral("verilogGenerateButton"));
 
-    toolbarLayout->addWidget(closeButton);
-    toolbarLayout->addWidget(dockButton);
-    toolbarLayout->addWidget(floatButton);
-    toolbarLayout->addSpacing(8);
-    toolbarLayout->addWidget(generateButton);
-    toolbarLayout->addStretch(1);
+    panelHeader(verilogSourceDock, toolbarLayout, closeButton, dockButton, floatButton, generateButton);
 
     verilogSourceEditor = new VerilogSourceEditor(content);
     verilogSourceEditor->setObjectName(QStringLiteral("verilogSourceEditor"));
     verilogSourceEditor->setReadOnly(false);
-    verilogSourceEditor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    verilogSourceEditor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    verilogSourceEditor->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     verilogSourceEditor->setUndoRedoEnabled(true);
     verilogSourceEditor->setAcceptDrops(true);
     verilogSourceEditor->setToolTip(tr("Edit Verilog source here. Use Ctrl + mouse wheel to zoom text."));
     verilogSourceEditor->setPlaceholderText(
         tr("Open a .v file or paste Verilog here. Choose Generate to set up a layout."));
-    QFont codeFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    codeFont.setPointSize(9);
-    verilogSourceEditor->setFont(codeFont);
 
     layout->addLayout(toolbarLayout);
     layout->addWidget(verilogSourceEditor, 1);
@@ -710,38 +647,6 @@ void MainWindow::createVerilogSourceDock()
         generateButton->setEnabled(true);
     });
 
-    verilogSourceDock->setStyleSheet(dockChromeStyle(QStringLiteral("verilogSourceDock")) +
-        QStringLiteral(
-        "QWidget#verilogSourceDockContent {"
-        "  background: #f3f5f7;"
-        "}"
-        "QPlainTextEdit#verilogSourceEditor {"
-        "  background: #ffffff;"
-        "  border: 1px solid #c6ccd4;"
-        "  border-radius: 3px;"
-        "  color: #1f252d;"
-        "  padding: 8px;"
-        "  selection-background-color: #cddff2;"
-        "}"
-        "QToolButton {"
-        "  background: #ffffff;"
-        "  border: 1px solid #b9c1cc;"
-        "  border-radius: 3px;"
-        "  color: #1f252d;"
-        "  font-weight: 600;"
-        "}"
-        "QToolButton:hover {"
-        "  background: #e8edf3;"
-        "}"
-        "QToolButton#verilogGenerateButton {"
-        "  background: #2f5f8f;"
-        "  border: 0;"
-        "  color: #ffffff;"
-        "}"
-        "QToolButton#verilogGenerateButton:hover {"
-        "  background: #386c9f;"
-        "}"
-    ));
 
     if (splitter != nullptr) {
         splitter->insertWidget(1, verilogSourceDock);
@@ -767,7 +672,8 @@ void MainWindow::updateVerilogSourceFile(const QString &fileName)
     if (verilogSourceFloatWindow != nullptr) {
         verilogSourceFloatWindow->setWindowTitle(title);
         verilogSourceFloatWindow->raise();
-    } else if (verilogSourceDock != nullptr) {
+    } else if (verilogSourceDock != nullptr && !verilogSourceDock->property("autoFolded").toBool()
+               && UiScale::settings().value("panels/source", true).toBool()) {
         verilogSourceDock->show();
         verilogSourceDock->raise();
     }
@@ -799,8 +705,11 @@ void MainWindow::setVerilogSourceContent(const QString &sourceText, const QStrin
 
     if (verilogSourceDock != nullptr) {
         verilogSourceDock->setWindowTitle(title);
-        verilogSourceDock->show();
-        verilogSourceDock->raise();
+        if (!verilogSourceFloatWindow && !verilogSourceDock->property("autoFolded").toBool()
+            && UiScale::settings().value("panels/source", true).toBool()) {
+            verilogSourceDock->show();
+            verilogSourceDock->raise();
+        }
     }
     if (verilogSourceFloatWindow != nullptr) {
         verilogSourceFloatWindow->setWindowTitle(title);
@@ -810,6 +719,10 @@ void MainWindow::setVerilogSourceContent(const QString &sourceText, const QStrin
     verilogSourceEditor->setPlainText(sourceText);
     verilogSourceEditor->document()->setModified(false);
     verilogSourceEditor->moveCursor(QTextCursor::Start);
+    if (!filePath.isEmpty() && view->isEmptyStateVisible()) {
+        if (isVisible()) adaptWorkspace();
+        if (!verilogSourceDock->isHidden()) verilogSourceEditor->setFocus();
+    }
 }
 
 QString MainWindow::verilogSourceContent() const
@@ -974,70 +887,58 @@ void MainWindow::createCircuitSchematicDock()
                                           Qt::RightDockWidgetArea |
                                           Qt::BottomDockWidgetArea);
     circuitSchematicDock->setFeatures(QDockWidget::DockWidgetClosable);
-    circuitSchematicDock->setMinimumWidth(320);
 
     auto *content = new QWidget(circuitSchematicDock);
     content->setObjectName(QStringLiteral("circuitSchematicDockContent"));
-    content->setMinimumSize(320, 210);
 
     auto *layout = new QVBoxLayout(content);
-    layout->setContentsMargins(10, 8, 10, 10);
-    layout->setSpacing(8);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
 
     auto *toolbarLayout = new QVBoxLayout;
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
-    toolbarLayout->setSpacing(5);
+    toolbarLayout->setSpacing(2);
 
     auto *closeButton = createDockToolButton(content,
                                              QStringLiteral("×"),
-                                             tr("Close the circuit structure dock"),
-                                             32);
+                                             tr("Close the circuit structure dock"));
 
     auto *dockButton = createDockToolButton(content,
                                             QStringLiteral("↙"),
-                                            tr("Dock the circuit view back into the main window"),
-                                            32);
+                                            tr("Dock the circuit view back into the main window"));
 
     auto *floatButton = createDockToolButton(content,
                                              QStringLiteral("↗"),
-                                             tr("Float the circuit view as a standalone window"),
-                                             32);
+                                             tr("Float the circuit view as a standalone window"));
 
     auto *exportButton = createDockToolButton(content,
                                               tr("Save"),
-                                              tr("Save circuit structure as SVG or cropped PDF"),
-                                              54);
+                                              tr("Save circuit structure as SVG or cropped PDF"));
 
     auto *labelButton = createDockToolButton(content,
                                              tr("Labels"),
-                                             tr("Show or hide node labels"),
-                                             58);
+                                             tr("Show or hide node labels"));
     labelButton->setCheckable(true);
     labelButton->setChecked(true);
 
     auto *cancelButton = createDockToolButton(content,
                                               tr("Clear"),
-                                              tr("Clear selected circuit item"),
-                                              52);
+                                              tr("Clear selected circuit item"));
 
-    auto *zoomOutButton = createDockToolButton(content, QStringLiteral("-"), tr("Zoom out"), 28);
+    auto *zoomOutButton = createDockToolButton(content, QStringLiteral("-"), tr("Zoom out"));
 
-    auto *zoomInButton = createDockToolButton(content, QStringLiteral("+"), tr("Zoom in"), 28);
+    auto *zoomInButton = createDockToolButton(content, QStringLiteral("+"), tr("Zoom in"));
 
-    auto *fitButton = createDockToolButton(content, tr("Fit"), tr("Fit circuit"), 42);
+    auto *fitButton = createDockToolButton(content, tr("Fit"), tr("Fit circuit"));
 
     auto *circuitNavigationLayout = new QHBoxLayout;
     circuitNavigationLayout->setContentsMargins(0, 0, 0, 0);
-    circuitNavigationLayout->setSpacing(6);
-    circuitNavigationLayout->addWidget(closeButton);
-    circuitNavigationLayout->addWidget(dockButton);
-    circuitNavigationLayout->addWidget(floatButton);
-    circuitNavigationLayout->addWidget(exportButton);
-    circuitNavigationLayout->addStretch(1);
+    circuitNavigationLayout->setSpacing(2);
+    panelHeader(circuitSchematicDock, circuitNavigationLayout, closeButton, dockButton, floatButton, exportButton);
 
     auto *circuitActionsLayout = new QHBoxLayout;
     circuitActionsLayout->setContentsMargins(0, 0, 0, 0);
-    circuitActionsLayout->setSpacing(6);
+    circuitActionsLayout->setSpacing(2);
     circuitActionsLayout->addWidget(labelButton);
     circuitActionsLayout->addWidget(cancelButton);
     circuitActionsLayout->addStretch(1);
@@ -1048,7 +949,7 @@ void MainWindow::createCircuitSchematicDock()
     toolbarLayout->addLayout(circuitActionsLayout);
 
     circuitSchematicView = new CircuitSchematicView(content);
-    circuitSchematicView->setMinimumSize(0, 100);
+    circuitSchematicView->setMinimumSize(0, 55);
 
     layout->addLayout(toolbarLayout);
     layout->addWidget(circuitSchematicView, 1);
@@ -1086,43 +987,10 @@ void MainWindow::createCircuitSchematicDock()
     connect(circuitSchematicView, &CircuitSchematicView::edgeActivated,
             this, &MainWindow::slotCircuitEdgeActivated);
 
-    circuitSchematicDock->setStyleSheet(dockChromeStyle(QStringLiteral("circuitSchematicDock")) +
-        QStringLiteral(
-        "QWidget#circuitSchematicDockContent {"
-        "  background: #f3f5f7;"
-        "}"
-        "QGraphicsView#circuitSchematicView {"
-        "  background: #fbfcfd;"
-        "  border: 1px solid #c6ccd4;"
-        "  border-radius: 3px;"
-        "}"
-        "QToolButton {"
-        "  background: #ffffff;"
-        "  border: 1px solid #b9c1cc;"
-        "  border-radius: 3px;"
-        "  color: #1f252d;"
-        "  font-weight: 600;"
-        "}"
-        "QToolButton:hover {"
-        "  background: #e8edf3;"
-        "}"
-        "QToolButton:checked {"
-        "  background: #dbe8f6;"
-        "  border-color: #4f7da5;"
-        "}"
-        "QToolButton#verilogGenerateButton {"
-        "  background: #2f5f8f;"
-        "  border: 0;"
-        "  color: #ffffff;"
-        "}"
-        "QToolButton#verilogGenerateButton:hover {"
-        "  background: #386c9f;"
-        "}"
-    ));
 
     addDockWidget(Qt::RightDockWidgetArea, circuitSchematicDock);
     resizeDocks(QList<QDockWidget*>() << circuitSchematicDock,
-                QList<int>() << 380,
+                QList<int>() << UiScale::px(285),
                 Qt::Horizontal);
 }
 
@@ -1134,10 +1002,8 @@ void MainWindow::createPhaseCodecDock()
                                     Qt::RightDockWidgetArea |
                                     Qt::BottomDockWidgetArea);
     phaseCodecDock->setFeatures(QDockWidget::DockWidgetClosable);
-    phaseCodecDock->setMinimumWidth(300);
     phaseCodecPanel = createPhaseCodecPanel();
     phaseCodecDock->setWidget(phaseCodecPanel);
-    phaseCodecDock->setStyleSheet(dockChromeStyle(QStringLiteral("phaseCodecDock")));
 
     addDockWidget(Qt::RightDockWidgetArea, phaseCodecDock);
     if (circuitSchematicDock != nullptr) {
@@ -1153,10 +1019,8 @@ void MainWindow::createLayoutInfoDock()
                                     Qt::RightDockWidgetArea |
                                     Qt::BottomDockWidgetArea);
     layoutInfoDock->setFeatures(QDockWidget::DockWidgetClosable);
-    layoutInfoDock->setMinimumWidth(300);
     layoutInfoPanel = createLayoutInfoPanel();
     layoutInfoDock->setWidget(layoutInfoPanel);
-    layoutInfoDock->setStyleSheet(dockChromeStyle(QStringLiteral("layoutInfoDock")));
 
     addDockWidget(Qt::RightDockWidgetArea, layoutInfoDock);
     tabifyDockWidget(phaseCodecDock, layoutInfoDock);
@@ -1172,47 +1036,40 @@ void MainWindow::createStructure3DDock()
                                      Qt::RightDockWidgetArea |
                                      Qt::BottomDockWidgetArea);
     structure3DDock->setFeatures(QDockWidget::DockWidgetClosable);
-    structure3DDock->setMinimumSize(720, 420);
 
     auto *content = new QWidget(structure3DDock);
     content->setObjectName(QStringLiteral("structure3DDockContent"));
-    content->setMinimumSize(720, 420);
 
     auto *layout = new QVBoxLayout(content);
-    layout->setContentsMargins(10, 8, 10, 10);
-    layout->setSpacing(8);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
 
     auto *toolbarLayout = new QHBoxLayout;
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
-    toolbarLayout->setSpacing(6);
+    toolbarLayout->setSpacing(2);
 
     auto *closeButton = createDockToolButton(content,
                                              QStringLiteral("×"),
-                                             tr("Close the 3D structure dock"),
-                                             32);
+                                             tr("Close the 3D structure dock"));
     auto *dockButton = createDockToolButton(content,
                                             QStringLiteral("↙"),
-                                            tr("Dock the 3D structure view back into the main window"),
-                                            32);
+                                            tr("Dock the 3D structure view back into the main window"));
     auto *floatButton = createDockToolButton(content,
                                              QStringLiteral("↗"),
-                                             tr("Float the 3D structure view as a standalone window"),
-                                             32);
+                                             tr("Float the 3D structure view as a standalone window"));
     auto *refreshButton = createDockToolButton(content,
                                                tr("Update"),
-                                               tr("Refresh the 3D structure from the current layout"),
-                                               62);
+                                               tr("Refresh the 3D structure from the current layout"));
     auto *saveButton = createDockToolButton(content,
                                             tr("Save"),
-                                            tr("Save the current 3D structure as SVG or cropped PDF"),
-                                            54);
-    auto *zoomOutButton = createDockToolButton(content, QStringLiteral("-"), tr("Zoom out"), 28);
-    auto *zoomInButton = createDockToolButton(content, QStringLiteral("+"), tr("Zoom in"), 28);
-    auto *fitButton = createDockToolButton(content, tr("Fit"), tr("Fit 3D structure"), 42);
+                                            tr("Save the current 3D structure as SVG or cropped PDF"));
+    auto *zoomOutButton = createDockToolButton(content, QStringLiteral("-"), tr("Zoom out"));
+    auto *zoomInButton = createDockToolButton(content, QStringLiteral("+"), tr("Zoom in"));
+    auto *fitButton = createDockToolButton(content, tr("Fit"), tr("Fit 3D structure"));
 
-    toolbarLayout->addWidget(closeButton);
-    toolbarLayout->addWidget(dockButton);
-    toolbarLayout->addWidget(floatButton);
+    auto *navigation = new QHBoxLayout;
+    panelHeader(structure3DDock, navigation, closeButton, dockButton, floatButton);
+    layout->addLayout(navigation);
     toolbarLayout->addWidget(refreshButton);
     toolbarLayout->addWidget(saveButton);
     toolbarLayout->addStretch(1);
@@ -1221,7 +1078,6 @@ void MainWindow::createStructure3DDock()
     toolbarLayout->addWidget(fitButton);
 
     structure3DView = new LayeredStructure3DView(content);
-    structure3DView->setMinimumSize(700, 360);
 
     layout->addLayout(toolbarLayout);
     layout->addWidget(structure3DView, 1);
@@ -1250,27 +1106,6 @@ void MainWindow::createStructure3DDock()
     connect(fitButton, &QToolButton::clicked,
             structure3DView, &LayeredStructure3DView::fitToStructure);
 
-    structure3DDock->setStyleSheet(dockChromeStyle(QStringLiteral("structure3DDock")) +
-        QStringLiteral(
-        "QWidget#structure3DDockContent {"
-        "  background: #f3f5f7;"
-        "}"
-        "QGraphicsView#layeredStructure3DView {"
-        "  background: #f7fafd;"
-        "  border: 1px solid #c6ccd4;"
-        "  border-radius: 3px;"
-        "}"
-        "QToolButton {"
-        "  background: #ffffff;"
-        "  border: 1px solid #b9c1cc;"
-        "  border-radius: 3px;"
-        "  color: #1f252d;"
-        "  font-weight: 600;"
-        "}"
-        "QToolButton:hover {"
-        "  background: #e8edf3;"
-        "}"
-    ));
 
     addDockWidget(Qt::BottomDockWidgetArea, structure3DDock);
     structure3DDock->hide();
@@ -1442,14 +1277,15 @@ void MainWindow::centerViewOnItems(bool fitToView)
         return;
     }
 
-    constexpr qreal kMargin = 120.0;
-    contentRect = contentRect.adjusted(-kMargin, -kMargin, kMargin, kMargin);
+    // Keep a small design readable on a narrow canvas and leave space for labels.
+    const qreal margin = qBound<qreal>(24, 0.08 * qMin(contentRect.width(), contentRect.height()), 120);
+    contentRect = contentRect.adjusted(-margin, -margin, margin, margin);
 
     // Expand scene boundaries to always include the full mapped layout.
     scene->setSceneRect(scene->sceneRect().united(contentRect));
 
     if (fitToView) {
-        view->fitInView(contentRect, Qt::KeepAspectRatio);
+        view->fitLayout(contentRect);
     } else {
         view->centerOn(contentRect.center());
     }
@@ -1519,53 +1355,145 @@ void MainWindow::endSceneBatchUpdate(bool recenter)
     }
 }
 
+namespace {
+// QToolBox puts each page inside a resizable scroll area. Report the height
+// for the available width so a narrow page scrolls only in the vertical axis.
+class LibraryLayout final : public QLayout
+{
+public:
+    explicit LibraryLayout(QWidget *page) : QLayout(page)
+    {
+        setContentsMargins(3, 5, 3, 5);
+        setSpacing(4);
+    }
+
+    ~LibraryLayout() override
+    {
+        while (auto *item = takeAt(0)) delete item;
+    }
+
+    void addItem(QLayoutItem *item) override { items.append(item); }
+    int count() const override { return items.size(); }
+    QLayoutItem *itemAt(int index) const override { return items.value(index); }
+    QLayoutItem *takeAt(int index) override
+    {
+        return itemAt(index) ? items.takeAt(index) : nullptr;
+    }
+
+    QSize minimumSize() const override { return tileSize().grownBy(contentsMargins()); }
+    QSize sizeHint() const override
+    {
+        const int width = minimumSize().width() + tileSize().width() + spacing();
+        return {width, heightForWidth(width)};
+    }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override
+    {
+        const auto tile = tileSize();
+        const auto margins = contentsMargins();
+        const int cols = columns(width - margins.left() - margins.right(), tile.width());
+        const int rows = (count() + cols - 1) / cols;
+        return margins.top() + margins.bottom() + rows * tile.height() + qMax(0, rows - 1) * spacing();
+    }
+    void setGeometry(const QRect &rect) override
+    {
+        QLayout::setGeometry(rect);
+        const auto area = contentsRect();
+        const auto tile = tileSize();
+        const int cols = columns(area.width(), tile.width());
+        const int stride = (area.width() + spacing()) / cols;
+        for (int i = 0; i < count(); ++i) {
+            const int x = area.left() + (i % cols) * stride;
+            const int y = area.top() + (i / cols) * (tile.height() + spacing());
+            items.at(i)->setGeometry(QRect(x, y, stride - spacing(), tile.height()));
+        }
+    }
+
+private:
+    QSize tileSize() const
+    {
+        QSize tile(1, 1);
+        for (auto *item : items) tile = tile.expandedTo(item->sizeHint());
+        return tile;
+    }
+    int columns(int width, int tileWidth) const
+    {
+        return qMax(1, qMin(count(), (width + spacing()) / (tileWidth + spacing())));
+    }
+    QList<QLayoutItem *> items;
+};
+
+QWidget *libraryTile(QToolButton *button, const QString &text)
+{
+    auto *widget = new QWidget;
+    auto *layout = new QVBoxLayout(widget);
+    layout->setContentsMargins(2, 2, 2, 2);
+    layout->setSpacing(2);
+    button->setToolTip(text);
+    layout->addWidget(button, 0, Qt::AlignHCenter);
+    auto *label = new QLabel(text);
+    label->setAlignment(Qt::AlignCenter);
+    layout->addWidget(label);
+    return widget;
+}
+} // namespace
+
 void MainWindow::createToolBox(){
     buttonGroup = new QButtonGroup(this);
     buttonGroup->setExclusive(false);
     connect(buttonGroup, SIGNAL(buttonClicked(int)), this, SLOT(buttonGroupClicked(int)));
 
-    QGridLayout *layout = new QGridLayout;
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setHorizontalSpacing(6);
-    layout->setVerticalSpacing(8);
-    layout->addWidget(createCellWidget(tr("Normal"), CellType::NormalCell), 0, 0);
-    layout->addWidget(createCellWidget(tr("Fixed_0"), CellType::FixedCell_0), 0, 1);
-    layout->addWidget(createCellWidget(tr("Fixed_1"), CellType::FixedCell_1), 1, 0);
-    layout->addWidget(createCellWidget(tr("Input"), CellType::InputCell), 1, 1);
-    layout->addWidget(createCellWidget(tr("Output"), CellType::OutputCell), 2, 0);
-    layout->addWidget(createCellWidget(tr("Vertical"), CellType::VerticalCell), 2, 1);
-    layout->addWidget(createCellWidget(tr("Crossover"), CellType::CrossoverCell), 3, 0);
-    layout->setRowStretch(4, 10);
-    layout->setColumnStretch(0, 1);
-    layout->setColumnStretch(1, 1);
-
-    QWidget *itemWidget = new QWidget;
-    itemWidget->setLayout(layout);
+    auto *itemWidget = new QWidget;
+    auto *layout = new LibraryLayout(itemWidget);
+    layout->addWidget(createCellWidget(tr("Normal"), CellType::NormalCell));
+    layout->addWidget(createCellWidget(tr("Fixed_0"), CellType::FixedCell_0));
+    layout->addWidget(createCellWidget(tr("Fixed_1"), CellType::FixedCell_1));
+    layout->addWidget(createCellWidget(tr("Input"), CellType::InputCell));
+    layout->addWidget(createCellWidget(tr("Output"), CellType::OutputCell));
+    layout->addWidget(createCellWidget(tr("Vertical"), CellType::VerticalCell));
+    layout->addWidget(createCellWidget(tr("Crossover"), CellType::CrossoverCell));
     const int standardLibraryIndex = toolBox->addItem(itemWidget, tr("Cell Library"));
     toolBox->setItemToolTip(standardLibraryIndex, tr("Standard Library"));
 
     clockSchemeGroup = new QButtonGroup(this);
     connect(clockSchemeGroup, SIGNAL(buttonClicked(QAbstractButton*)),  this, SLOT(slotClockSchemeGroupClicked(QAbstractButton*)));
-    QGridLayout *clockSchemeLayout = new QGridLayout;
-    clockSchemeLayout->setContentsMargins(8, 8, 8, 8);
-    clockSchemeLayout->setHorizontalSpacing(6);
-    clockSchemeLayout->setVerticalSpacing(8);
-    // clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Select"),":/csSelect.svg")     ,0,0);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Clean"),":/cleanCS.svg")       ,0,0);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Custom"),":/custom.svg")       ,0,1);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("ONE-D"),":/2dd.svg")           ,1,0);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(QStringLiteral("2DDWave"),":/2dd.svg")         ,1,1);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("USE"),":/use.svg")             ,2,0);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("RES"),":/res.svg")             ,2,1);
-    clockSchemeLayout->setRowStretch(3, 8);
-    clockSchemeLayout->setColumnStretch(0, 1);
-    clockSchemeLayout->setColumnStretch(1, 1);
-    QWidget *clockSchemeWidget = new QWidget;
-    clockSchemeWidget->setLayout(clockSchemeLayout);
+    auto *clockSchemeWidget = new QWidget;
+    auto *clockSchemeLayout = new LibraryLayout(clockSchemeWidget);
+    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Clean"), ":/cleanCS.svg"));
+    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Custom"), ":/custom.svg"));
+    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("ONE-D"), ":/2dd.svg"));
+    clockSchemeLayout->addWidget(createClockSchemeWidget(QStringLiteral("2DDWave"), ":/2dd.svg"));
+    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("USE"), ":/use.svg"));
+    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("RES"), ":/res.svg"));
     const int clockSchemeIndex = toolBox->addItem(clockSchemeWidget, tr("Clocking"));
     toolBox->setItemToolTip(clockSchemeIndex, tr("Clock Schemes"));
-    toolBox->setMinimumWidth(176);
-    polishToolBoxTitleButtons(toolBox, tr("Cell Library"), tr("Clocking"));
+
+    // Use the same commands as the library, even when it is folded.
+    auto *zones = qobject_cast<QToolButton *>(clockTool->widgetForAction(toggleClockGridAction));
+    zones->setObjectName("clockZoneButton");
+    zones->setToolTip(tr("Show or hide clock zones. Use the arrow to place zones or choose a scheme."));
+    // Keep the popup outside the toolbar's transparent child-widget style.
+    auto *menu = new QMenu(this);
+    QAbstractButton *clear = nullptr;
+    for (auto *button : clockSchemeGroup->buttons()) {
+        if (button->text() == tr("Clean")) {
+            clear = button;
+            continue;
+        }
+        const bool custom = button->text() == tr("Custom");
+        auto *action = menu->addAction(button->icon(), custom ? tr("Place Clock Zone") : button->text());
+        connect(action, &QAction::triggered, button, &QAbstractButton::click);
+        if (custom) {
+            action->setObjectName("placeClockZone");
+            menu->addSeparator();
+        }
+    }
+    if (clear) {
+        menu->addSeparator();
+        menu->addAction(tr("Clear Clock Zones"), clear, &QAbstractButton::click);
+    }
+    zones->setMenu(menu);
+    zones->setPopupMode(QToolButton::MenuButtonPopup);
 
 }
 
@@ -1594,6 +1522,7 @@ void MainWindow::slotClockSchemeGroupClicked(QAbstractButton* button){
         scene->clearPhaseRecord();
         changedClockRegions = true;
     }else if(text == tr("Custom")){
+        toggleClockGridAction->setChecked(true);
         viewModeButtonGroup->setExclusive(false);
         selectModeButton->setChecked(false);
         insertModeButton->setChecked(false);
@@ -1994,8 +1923,7 @@ void MainWindow::updatePhaseCodecPreview()
     }
     const int blockSize = phaseCount;
     phaseCodecBlockSize = blockSize;
-    phaseCodecTable->verticalHeader()->setDefaultSectionSize(blockSize == 4 ? 104 : 88);
-    phaseCodecTable->horizontalHeader()->setDefaultSectionSize(blockSize == 4 ? 118 : 104);
+    resizePhaseTable(phaseCodecTable, blockSize);
 
     int minGridX = std::numeric_limits<int>::max();
     int minGridY = std::numeric_limits<int>::max();
@@ -2106,12 +2034,6 @@ void MainWindow::updatePhaseCodecPreview()
             );
             item->setTextAlignment(Qt::AlignCenter);
             item->setData(Qt::UserRole, previewIndex);
-            QFont tileFont(QStringLiteral("monospace"));
-            tileFont.setStyleHint(QFont::Monospace);
-            tileFont.setPointSize(9);
-            item->setFont(tileFont);
-            item->setBackground(QColor("#fbfdff"));
-            item->setForeground(QColor("#1f252d"));
             item->setToolTip(tr("Tile (%1, %2), %3x%3")
                              .arg(preview.tileX)
                              .arg(preview.tileY)
@@ -2211,50 +2133,22 @@ QWidget* MainWindow::createCellWidget(const QString &text, CellType type){
     QIcon icon(item.image(clockIdx));
     QToolButton *button = new QToolButton;
     button->setIcon(icon);
-    button->setIconSize(QSize(20, 20));
-    button->setFixedSize(42, 30);
+    button->setAccessibleName(text);
     button->setCheckable(true);
     buttonGroup->addButton(button, int(type));
 
-    QGridLayout *layout = new QGridLayout;
-    layout->setContentsMargins(2, 2, 2, 2);
-    layout->setSpacing(2);
-    layout->addWidget(button, 0, 0, Qt::AlignHCenter);
-    auto *label = new QLabel(text);
-    label->setAlignment(Qt::AlignCenter);
-    label->setMinimumHeight(20);
-    label->setStyleSheet(QStringLiteral("background: transparent;"));
-    layout->addWidget(label, 1, 0, Qt::AlignCenter);
-
-    QWidget *widget = new QWidget;
-    widget->setLayout(layout);
-
-    return widget;
+    return libraryTile(button, text);
 }
 
 QWidget* MainWindow::createClockSchemeWidget(const QString &text, const QString &image){
     QToolButton *button = new QToolButton;
     button->setText(text);
     button->setIcon(QIcon(image));
-    button->setIconSize(QSize(56, 56));
-    button->setFixedSize(82, 66);
     button->setToolButtonStyle(Qt::ToolButtonIconOnly);
     button->setCheckable(true);
     clockSchemeGroup->addButton(button);
 
-    QGridLayout *layout = new QGridLayout;
-    layout->setContentsMargins(2, 2, 2, 2);
-    layout->setSpacing(2);
-    layout->addWidget(button, 0, 0, Qt::AlignHCenter);
-    auto *label = new QLabel(text);
-    label->setAlignment(Qt::AlignCenter);
-    label->setMinimumHeight(22);
-    label->setStyleSheet(QStringLiteral("background: transparent;"));
-    layout->addWidget(label, 1, 0, Qt::AlignCenter);
-    QWidget *widget = new QWidget;
-    widget->setLayout(layout);
-
-    return widget;
+    return libraryTile(button, text);
 }
 
 
@@ -2278,19 +2172,12 @@ void MainWindow::slotClockIndexChanged(int idx)
     if (phase < 0) {
         return;
     }
-    QList<QGraphicsItem *> items = scene->selectedItems();
-
-    if(items.isEmpty()) 
-        return;
-
-    for(QGraphicsItem *item: items)
-    {
-        if (item->type() != QCADCellItem::Type) {
-            continue;
-        }
-        simon::timezone(*static_cast<QCADCellItem *>(item)) = phase; //时钟域，由控制面板传递
-        //添加更新操作
+    bool changed = false;
+    for (auto *item : scene->selectedItems()) {
+        if (auto *cell = qgraphicsitem_cast<QCADCellItem *>(item))
+            changed |= scene->setCellPhase(cell, phase);
     }
+    if (!changed) return;
     setDirty(true);
     pushUndoSnapshot();
 }
@@ -2305,8 +2192,7 @@ void MainWindow::slotToggleClockGrid(bool on)
         scene->setClockGridVisible(on);
     }
     if (customStatusBar != nullptr) {
-        QString message = on ? QStringLiteral("Clock grid enabled")
-                             : QStringLiteral("Clock grid disabled");
+        const auto message = on ? tr("Clock zones shown") : tr("Clock zones hidden");
         customStatusBar->addMessage(message);
     }
 }
@@ -2324,8 +2210,9 @@ void MainWindow::setHighQualityMode(bool on)
 void MainWindow::slotToggleHighQualityView(bool on)
 {
     setHighQualityMode(on);
-    QString message = on ? QStringLiteral("HD view enabled") : QStringLiteral("HD view disabled");
-    customStatusBar->addMessage(message);
+    if (customStatusBar)
+        customStatusBar->addMessage(on ? tr("High-quality rendering enabled")
+                                       : tr("High-quality rendering disabled"));
 }
 
 void MainWindow::viewModeChange() {
@@ -2368,13 +2255,25 @@ void MainWindow::setEditMode(EditMode mode) {
     }
 }
 void MainWindow::slotCellItemInserted(QCADCellItem *cellItem){
-    int idx = layerComboBox->currentIndex();
-    addCellToScene(cellItem, idx);
-    setDirty(true); 
+    const int idx = layerComboBox->currentIndex();
+    if (!cellItem || idx < 0 || idx >= layers.size()) {
+        delete cellItem;
+        return;
+    }
+    const QPointF pos = cellItem->pos();
+    if (scene->usesFastCells()) {
+        scene->addFastCell(qRound(pos.x()), qRound(pos.y()), idx, simon::timezone(*cellItem),
+                           cellItem->getCellType(), QString::fromStdString(simon::name(*cellItem)));
+        delete cellItem;
+        scene->finalizeFastRenderBuild();
+        refreshInputNames();
+    } else {
+        addCellToScene(cellItem, idx);
+    }
+    setDirty(true);
     pushUndoSnapshot();
 
     // 获取 cellItem 的坐标
-    QPointF pos = cellItem->pos();
     QString message = QString("Inserted item at Layer %1, Position (%2, %3)")
                       .arg(idx)
                       .arg(pos.x())
@@ -2392,137 +2291,6 @@ void MainWindow::slotCellItemInserted(QCADCellItem* cellItem, int layerIndex){
         pushUndoSnapshot();
     }
 
-}
-
-void MainWindow::slotDeleteItem()
-{
-    QList<QGraphicsItem *> selectedItems = scene->selectedItems();
-    if (selectedItems.isEmpty()) {
-        return;
-    }
-    QHash<int, QVector<int>> fastSelectionsByLayer;
-    QList<QGraphicsItem *> regularSelections;
-
-    for (QGraphicsItem *item : selectedItems)
-    {
-        const QVariant fastLayer = item->data(QCADScene::FastLayerRole);
-        const QVariant fastIndex = item->data(QCADScene::FastIndexRole);
-        if (fastLayer.isValid() && fastIndex.isValid()) {
-            fastSelectionsByLayer[fastLayer.toInt()].push_back(fastIndex.toInt());
-            continue;
-        }
-        regularSelections.push_back(item);
-    }
-
-    for (QGraphicsItem *item : regularSelections)
-    {
-        // 从 scene 中移除
-        scene->removeItem(item);
-
-        // 从 layers 中查找并移除
-        for (int i = 0; i < layers.size(); ++i)
-        {
-            int index = layers[i].indexOf(item);
-            if (index != -1)
-            {
-                layers[i].remove(index);  // 从该层移除
-                break; // 找到后即可退出循环
-            }
-        }
-
-        // 删除对象
-        delete item;
-    }
-
-    for (auto it = fastSelectionsByLayer.begin(); it != fastSelectionsByLayer.end(); ++it)
-    {
-        auto &indices = it.value();
-        std::sort(indices.begin(), indices.end(), std::greater<int>());
-        indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
-        for (int index : indices) {
-            scene->removeFastCell(it.key(), index);
-        }
-    }
-    setDirty(true);
-    pushUndoSnapshot();
-}
-
-QVector<MainWindow::ClipboardCell> MainWindow::selectedCellsForClipboard() const
-{
-    QVector<ClipboardCell> selectedCells;
-    if (scene == nullptr) {
-        return selectedCells;
-    }
-
-    const QList<QGraphicsItem *> selectedItems = scene->selectedItems();
-    selectedCells.reserve(selectedItems.size());
-    for (QGraphicsItem *item : selectedItems) {
-        if (item == nullptr || item->type() != QCADCellItem::Type) {
-            continue;
-        }
-        const auto *cellItem = static_cast<const QCADCellItem *>(item);
-        ClipboardCell copied;
-        copied.cell.x = static_cast<int>(std::round(simon::x(*cellItem)));
-        copied.cell.y = static_cast<int>(std::round(simon::y(*cellItem)));
-        copied.cell.layer = qBound(0, static_cast<int>(std::round(item->zValue())), qMax(0, layers.size() - 1));
-        copied.cell.phase = qBound(0, simon::timezone(*cellItem), 3);
-        copied.cell.type = cellItem->getCellType();
-        copied.cell.name = QString::fromStdString(simon::name(*cellItem));
-        selectedCells.push_back(copied);
-    }
-
-    std::sort(selectedCells.begin(), selectedCells.end(), [](const ClipboardCell &lhs,
-                                                             const ClipboardCell &rhs) {
-        if (lhs.cell.layer != rhs.cell.layer) {
-            return lhs.cell.layer < rhs.cell.layer;
-        }
-        if (lhs.cell.y != rhs.cell.y) {
-            return lhs.cell.y < rhs.cell.y;
-        }
-        return lhs.cell.x < rhs.cell.x;
-    });
-    return selectedCells;
-}
-
-void MainWindow::slotCopyItems()
-{
-    clipboardCells = selectedCellsForClipboard();
-    clipboardPasteCount = 0;
-    if (clipboardCells.isEmpty()) {
-        return;
-    }
-
-    clipboardAnchor = QPoint(clipboardCells.first().cell.x, clipboardCells.first().cell.y);
-    for (const ClipboardCell &copied : clipboardCells) {
-        clipboardAnchor.setX(qMin(clipboardAnchor.x(), copied.cell.x));
-        clipboardAnchor.setY(qMin(clipboardAnchor.y(), copied.cell.y));
-    }
-    customStatusBar->addMessage(tr("Copied %1 cell(s)").arg(clipboardCells.size()));
-}
-
-void MainWindow::slotCutItems()
-{
-    slotCopyItems();
-    if (!clipboardCells.isEmpty()) {
-        slotDeleteItem();
-    }
-}
-
-bool MainWindow::positionOccupied(int layer, int x, int y) const
-{
-    if (layer < 0 || layer >= layers.size()) {
-        return false;
-    }
-    for (QGraphicsItem *item : layers[layer]) {
-        if (item == nullptr) {
-            continue;
-        }
-        if (static_cast<int>(std::round(item->x())) == x &&
-            static_cast<int>(std::round(item->y())) == y) {
-            return true;
-        }
-    }
-    return false;
 }
 
 void MainWindow::ensureLayerExists(int layer)
@@ -2552,46 +2320,6 @@ void MainWindow::addCellToScene(QCADCellItem *cellItem, int layerIndex)
     }
 }
 
-void MainWindow::slotPasteItems()
-{
-    if (clipboardCells.isEmpty()) {
-        return;
-    }
-
-    ++clipboardPasteCount;
-    const int baseOffset = GRID_SIZE * clipboardPasteCount;
-    QVector<QGraphicsItem *> pastedItems;
-    int extraOffset = 0;
-
-    for (const ClipboardCell &copied : clipboardCells) {
-        int targetLayer = copied.cell.layer;
-        if (targetLayer < 0) {
-            targetLayer = qMax(0, layerComboBox->currentIndex());
-        }
-        ensureLayerExists(targetLayer);
-
-        int x = copied.cell.x + baseOffset + extraOffset;
-        int y = copied.cell.y + baseOffset + extraOffset;
-        while (positionOccupied(targetLayer, x, y)) {
-            extraOffset += GRID_SIZE;
-            x = copied.cell.x + baseOffset + extraOffset;
-            y = copied.cell.y + baseOffset + extraOffset;
-        }
-
-        auto *cellItem = new QCADCellItem(x, y, targetLayer, copied.cell.phase,
-                                          copied.cell.type, copied.cell.name);
-        addCellToScene(cellItem, targetLayer);
-        pastedItems.push_back(cellItem);
-    }
-
-    scene->clearSelection();
-    for (QGraphicsItem *item : pastedItems) {
-        item->setSelected(true);
-    }
-    setDirty(true);
-    pushUndoSnapshot();
-}
-
 bool MainWindow::snapshotCellsEqual(const SnapshotCell &lhs, const SnapshotCell &rhs) const
 {
     return lhs.x == rhs.x && lhs.y == rhs.y && lhs.layer == rhs.layer &&
@@ -2606,10 +2334,25 @@ bool MainWindow::clockRegionsEqual(const QCADScene::ClockRegionRecord &lhs,
 
 bool MainWindow::snapshotsEqual(const DesignSnapshot &lhs, const DesignSnapshot &rhs) const
 {
+    // Active layer and visibility are view state, not edits.
     if (lhs.layerNames != rhs.layerNames ||
+        lhs.fastRender != rhs.fastRender ||
+        lhs.fastCellsByLayer.size() != rhs.fastCellsByLayer.size() ||
         lhs.cellsByLayer.size() != rhs.cellsByLayer.size() ||
         lhs.clockRegions.size() != rhs.clockRegions.size()) {
         return false;
+    }
+    for (int layer = 0; layer < lhs.fastCellsByLayer.size(); ++layer) {
+        const auto &a = lhs.fastCellsByLayer[layer];
+        const auto &b = rhs.fastCellsByLayer[layer];
+        if (a.size() != b.size()) return false;
+        if (a.constData() == b.constData()) continue;
+        for (int index = 0; index < a.size(); ++index) {
+            const auto &u = a[index];
+            const auto &v = b[index];
+            if (u.x != v.x || u.y != v.y || u.layer != v.layer || u.phase != v.phase ||
+                u.type != v.type || u.name != v.name) return false;
+        }
     }
     for (int layer = 0; layer < lhs.cellsByLayer.size(); ++layer) {
         if (lhs.cellsByLayer[layer].size() != rhs.cellsByLayer[layer].size()) {
@@ -2633,14 +2376,24 @@ MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot() const
 {
     DesignSnapshot snapshot;
     snapshot.layerNames.reserve(layers.size());
+    snapshot.layerVisible.reserve(layers.size());
+    snapshot.activeLayer = layerComboBox->currentIndex();
     snapshot.cellsByLayer.resize(layers.size());
+    if (scene) {
+        // QVector shares unchanged mapped layers. Interactive proxies cover
+        // only the visible, active layer and cannot represent a whole design.
+        snapshot.fastCellsByLayer = scene->fastCellsByLayer();
+        snapshot.fastRender = scene->usesFastCells();
+    }
 
     for (int layer = 0; layer < layers.size(); ++layer) {
         const QStandardItem *layerItem = layerComboBox->GetItem(layer);
         snapshot.layerNames.push_back(layerItem != nullptr ? layerItem->text()
                                                            : tr("Layer %1").arg(layer));
+        snapshot.layerVisible.push_back(!layerItem || layerItem->checkState() == Qt::Checked);
         auto &snapshotLayer = snapshot.cellsByLayer[layer];
         snapshotLayer.reserve(layers[layer].size());
+        // Keep export order so undo does not reorder simulation input vectors.
         for (QGraphicsItem *item : layers[layer]) {
             if (item == nullptr || item->type() != QCADCellItem::Type) {
                 continue;
@@ -2655,13 +2408,6 @@ MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot() const
             cell.name = QString::fromStdString(simon::name(*cellItem));
             snapshotLayer.push_back(cell);
         }
-        std::sort(snapshotLayer.begin(), snapshotLayer.end(), [](const SnapshotCell &lhs,
-                                                                 const SnapshotCell &rhs) {
-            if (lhs.y != rhs.y) {
-                return lhs.y < rhs.y;
-            }
-            return lhs.x < rhs.x;
-        });
     }
 
     snapshot.clockRegions = scene != nullptr ? scene->clockRegions()
@@ -2673,7 +2419,17 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
 {
     restoringSnapshot = true;
     scene->clearSelection();
+    QSignalBlocker sceneSignals(scene);
     scene->clearFastRender();
+
+    // Keep the user's current view unless undo is changing the layer list.
+    const bool sameLayers = layerComboBox->GetNumRows() == snapshot.layerNames.size();
+    const int activeLayer = sameLayers ? layerComboBox->currentIndex() : snapshot.activeLayer;
+    auto visible = snapshot.layerVisible;
+    if (sameLayers) {
+        for (int layer = 0; layer < visible.size(); ++layer)
+            visible[layer] = layerComboBox->GetItem(layer)->checkState() == Qt::Checked;
+    }
 
     for (auto &layer : layers) {
         for (QGraphicsItem *item : layer) {
@@ -2692,28 +2448,49 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
             layerComboBox->RemoveItem(layerComboBox->GetNumRows() - 1);
         }
         for (int layer = 0; layer < snapshot.layerNames.size(); ++layer) {
-            layerComboBox->AddItem(snapshot.layerNames[layer], true);
+            layerComboBox->AddItem(snapshot.layerNames[layer], visible.value(layer, true));
             layers.push_back(QVector<QGraphicsItem*>());
         }
     }
 
     if (layers.isEmpty()) {
-        layerComboBox->AddItem(tr("Main Cell Layer"), true);
+        layerComboBox->AddItem(QStringLiteral("Main Cell Layer"), true);
         layers.push_back(QVector<QGraphicsItem*>());
     }
 
-    for (int layer = 0; layer < snapshot.cellsByLayer.size(); ++layer) {
-        ensureLayerExists(layer);
-        for (const SnapshotCell &cell : snapshot.cellsByLayer[layer]) {
-            auto *cellItem = new QCADCellItem(cell.x, cell.y, layer, cell.phase, cell.type, cell.name);
-            addCellToScene(cellItem, layer);
+    const int current = qBound(0, activeLayer, layerComboBox->GetNumRows() - 1);
+    layerComboBox->setCurrentIndex(current);
+    scene->setCurrentLayerIndex(current);
+    {
+        // Publish the input list only once the entire design is back.
+        const QSignalBlocker inputSignals(this);
+        for (int layer = 0; layer < snapshot.cellsByLayer.size(); ++layer) {
+            ensureLayerExists(layer);
+            for (const SnapshotCell &cell : snapshot.cellsByLayer[layer]) {
+                auto *cellItem = new QCADCellItem(cell.x, cell.y, layer, cell.phase, cell.type, cell.name);
+                addCellToScene(cellItem, layer);
+                cellItem->setVisible(visible.value(layer, true));
+            }
+            if (layer < snapshot.fastCellsByLayer.size()) {
+                for (const auto &cell : snapshot.fastCellsByLayer[layer])
+                    if (cell.type == CellType::InputCell) inputname.append(cell.name);
+            }
         }
     }
 
+    if (snapshot.fastRender) {
+        scene->clearPhaseRecord();
+        scene->beginFastRenderBuild(snapshot.fastCellsByLayer.size());
+        for (int layer = 0; layer < visible.size(); ++layer)
+            scene->setFastLayerVisible(layer, visible[layer]);
+        scene->replaceFastCells(snapshot.fastCellsByLayer);
+        scene->replaceFastClockRegions(snapshot.clockRegions);
+    } else {
+        scene->restoreClockRegions(snapshot.clockRegions);
+    }
     scene->placeCellLabels();
-    scene->restoreClockRegions(snapshot.clockRegions);
-    layerComboBox->setCurrentIndex(qBound(0, layerComboBox->currentIndex(), qMax(0, layerComboBox->GetNumRows() - 1)));
-    scene->setCurrentLayerIndex(qMax(0, layerComboBox->currentIndex()));
+    sceneSignals.unblock();
+    scene->notifyClockRegionsChanged();
     emit savedinputname(inputname);
 
     restoringSnapshot = false;
@@ -2722,20 +2499,10 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
     }
 }
 
-void MainWindow::updateUndoRedoActions()
-{
-    if (undoAction != nullptr) {
-        undoAction->setEnabled(undoSnapshotIndex > 0);
-    }
-    if (redoAction != nullptr) {
-        redoAction->setEnabled(undoSnapshotIndex >= 0 &&
-                               undoSnapshotIndex < undoSnapshots.size() - 1);
-    }
-}
-
 void MainWindow::resetUndoHistory()
 {
     undoSnapshots.clear();
+    savedSnapshotIndex = isWindowModified() ? -1 : 0;
     undoSnapshotIndex = -1;
     pushUndoSnapshot();
 }
@@ -2749,39 +2516,45 @@ void MainWindow::pushUndoSnapshot()
     const DesignSnapshot snapshot = captureDesignSnapshot();
     if (undoSnapshotIndex >= 0 && undoSnapshotIndex < undoSnapshots.size() &&
         snapshotsEqual(undoSnapshots[undoSnapshotIndex], snapshot)) {
-        updateUndoRedoActions();
+        updateEditActions();
         return;
     }
 
+    if (savedSnapshotIndex > undoSnapshotIndex && undoSnapshotIndex >= 0) savedSnapshotIndex = -1;
     while (undoSnapshots.size() > undoSnapshotIndex + 1) {
         undoSnapshots.removeLast();
     }
     undoSnapshots.push_back(snapshot);
     if (undoSnapshots.size() > 100) {
         undoSnapshots.removeFirst();
+        if (savedSnapshotIndex >= 0) --savedSnapshotIndex;
     }
     undoSnapshotIndex = undoSnapshots.size() - 1;
-    updateUndoRedoActions();
+    updateEditActions();
 }
 
 void MainWindow::slotUndo()
 {
+    if (editingSource()) return verilogSourceEditor->undo();
     if (undoSnapshotIndex <= 0 || undoSnapshotIndex >= undoSnapshots.size()) {
         return;
     }
     --undoSnapshotIndex;
     restoreDesignSnapshot(undoSnapshots[undoSnapshotIndex], true);
-    updateUndoRedoActions();
+    if (undoSnapshotIndex == savedSnapshotIndex) setDirty(false);
+    updateEditActions();
 }
 
 void MainWindow::slotRedo()
 {
+    if (editingSource()) return verilogSourceEditor->redo();
     if (undoSnapshotIndex < 0 || undoSnapshotIndex >= undoSnapshots.size() - 1) {
         return;
     }
     ++undoSnapshotIndex;
     restoreDesignSnapshot(undoSnapshots[undoSnapshotIndex], true);
-    updateUndoRedoActions();
+    if (undoSnapshotIndex == savedSnapshotIndex) setDirty(false);
+    updateEditActions();
 }
 
 void MainWindow::checkCellInserted(QVector<QVector<QGraphicsItem*>> &_layers, QCADCellItem* cellItem, int cell_layer, int x_coord, int y_coord)

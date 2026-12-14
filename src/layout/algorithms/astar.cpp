@@ -1,4 +1,5 @@
-#include"astar.h"
+#include "astar.h"
+#include <limits>
 
 namespace fcngraph{
 
@@ -27,6 +28,34 @@ bool Astar::isNodeCell(const position& pos) const
 std::vector<position> Astar::findPath(const position& startPosInput, const position& goalPosInput, bool isOneFanout) {
 
     if (cancellationCallback && cancellationCallback()) return {};
+
+    // On an irregular grid all tiles outside the occupied rectangle are
+    // equivalent, empty and undirected. A detour can turn in the first
+    // empty ring. Do not flood distant empty space for an unreachable pin.
+    // Recompute per net, since each newly routed wire may enlarge the box.
+    const bool localBounds = !isRegularClockScheme && !searchBoundsEnabled();
+    struct ScopedBounds {
+        Astar& router;
+        bool local;
+        ~ScopedBounds() { if (local) router.clearSearchBounds(); }
+    } bounds{*this, localBounds};
+    if (localBounds) {
+        position low = startPosInput, high = startPosInput;
+        const auto include = [&](const position& point) {
+            low.first = std::min(low.first, point.first);
+            low.second = std::min(low.second, point.second);
+            high.first = std::max(high.first, point.first);
+            high.second = std::max(high.second, point.second);
+        };
+        include(goalPosInput);
+        for (const auto& entry : chessboard.gridMap)
+            if (entry.second.get_current_weight() != 0) include(entry.first);
+        const auto next = [](unsigned int n) {
+            return n == std::numeric_limits<unsigned int>::max() ? n : n + 1;
+        };
+        setSearchBounds({low.first ? low.first - 1 : 0, low.second ? low.second - 1 : 0},
+                        {next(high.first), next(high.second)});
+    }
 
     reusedPath.clear();
     reusedSuccessor.clear();

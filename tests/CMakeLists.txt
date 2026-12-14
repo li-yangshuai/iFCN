@@ -771,6 +771,25 @@ target_include_directories(waveform_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src"
 add_test(NAME waveform_ui_regression COMMAND waveform_ui_tests)
 set_tests_properties(waveform_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
 
+add_executable(preferences_ui_tests PreferencesUiTest.cpp)
+target_link_libraries(preferences_ui_tests PRIVATE ifcn_ui)
+target_include_directories(preferences_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME preferences_ui_regression COMMAND preferences_ui_tests)
+set_tests_properties(preferences_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 35)
+
+add_executable(edit_actions_ui_tests EditActionsUiTest.cpp)
+target_link_libraries(edit_actions_ui_tests PRIVATE ifcn_ui)
+target_include_directories(edit_actions_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME edit_actions_ui_regression COMMAND edit_actions_ui_tests
+         "${PROJECT_SOURCE_DIR}/results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn")
+set_tests_properties(edit_actions_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+
+add_executable(random_clock_progress_ui_tests RandomClockProgressUiTest.cpp)
+target_link_libraries(random_clock_progress_ui_tests PRIVATE ifcn_ui)
+target_include_directories(random_clock_progress_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME random_clock_progress_ui_regression COMMAND random_clock_progress_ui_tests)
+set_tests_properties(random_clock_progress_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 35)
+
 add_executable(update_dialog_tests UpdateDialogUnitTest.cpp)
 target_link_libraries(update_dialog_tests PRIVATE ifcn_ui)
 target_include_directories(update_dialog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")

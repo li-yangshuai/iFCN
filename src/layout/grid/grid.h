@@ -110,9 +110,10 @@ public:
         cell.remove_node();
     }
 
-    inline bool is_addWire(const position& pos){
-        auto& cell = gridMap[pos];
-        return cell.can_put_wire();
+    inline bool is_addWire(const position& pos) const {
+        // Probing an unoccupied tile during A* must not materialize a cell.
+        const auto cell = gridMap.find(pos);
+        return cell == gridMap.end() || cell->second.can_put_wire();
     }
 
     inline void addWire(const position& pos) {

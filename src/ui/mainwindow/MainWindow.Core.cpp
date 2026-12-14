@@ -10,6 +10,7 @@
 #include <QDockWidget>
 #include <QEvent>
 #include <QPlainTextEdit>
+#include <QResizeEvent>
 #include <QSettings>
 #include <QTimer>
 
@@ -36,6 +37,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
     createToolBars();
     initialDesign();
     createToolBox();
+    createAppearanceControls();
+    connectEditActions();
     resetUndoHistory();
 
     enableDropTarget(this, this);
@@ -117,6 +120,20 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     if (event != nullptr) {
         switch (event->type()) {
+            case QEvent::Resize: {
+                const auto *resize = static_cast<QResizeEvent *>(event);
+                if (watched == toolBox && toolBox->count() >= 2) {
+                    const bool narrow = resize->size().width() < toolBox->fontMetrics().averageCharWidth() * 17;
+                    const auto title = narrow ? tr("Cells") : tr("Cell Library");
+                    const auto clocks = narrow ? tr("Clocks") : tr("Clocking");
+                    if (toolBox->itemText(0) != title) toolBox->setItemText(0, title);
+                    if (toolBox->itemText(1) != clocks) toolBox->setItemText(1, clocks);
+                }
+                if ((watched == centralWidget && resize->oldSize().height() != resize->size().height())
+                    || (watched == circuitSchematicDock && resize->oldSize().width() != resize->size().width()))
+                    requestInspectorFit();
+                break;
+            }
             case QEvent::DragEnter: {
                 auto *dragEvent = static_cast<QDragEnterEvent *>(event);
                 if (!DesignFile::firstSupportedDrop(dragEvent->mimeData()).isEmpty()) {

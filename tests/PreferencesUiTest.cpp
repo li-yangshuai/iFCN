@@ -1,0 +1,491 @@
+#include "ui/UiScale.h"
+#include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/view/QCADView.h"
+#include "ui/widgets/CircuitSchematicView.h"
+
+#include <QApplication>
+#include <QDialogButtonBox>
+#include <QDockWidget>
+#include <QFile>
+#include <QFileDialog>
+#include <QFontInfo>
+#include <QGraphicsScene>
+#include <QKeyEvent>
+#include <QMessageBox>
+#include <QMenuBar>
+#include <QLineEdit>
+#include <QProcess>
+#include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QSlider>
+#include <QSplitter>
+#include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextLayout>
+#include <QTimer>
+#include <QWheelEvent>
+#include <cassert>
+
+namespace {
+void checkFonts(const TabbedMainWindow &host, const MainWindow *editor)
+{
+    const auto ui = QApplication::font();
+    assert(ui.styleHint() == QFont::SansSerif && !QFontInfo(ui).fixedPitch());
+    assert(QFontInfo(host.menuBar()->font()).family() == QFontInfo(ui).family());
+    assert(QFontInfo(editor->selectModeButton->font()).family() == QFontInfo(ui).family());
+    const auto code = editor->verilogSourceEditor->font();
+    assert(QFontInfo(code).fixedPitch());
+    const QFontMetrics metrics(code);
+    assert(metrics.horizontalAdvance("iiii") == metrics.horizontalAdvance("WWWW"));
+}
+
+// A language change installs the catalog at the next application startup.
+// Exercise the real preferences dialog and settings file across processes.
+int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected, QString next)
+{
+    const bool chinese = expected == "zh_CN";
+    assert(UiScale::language() == expected);
+    assert(host.menuBar()->actions().first()->text() == (chinese ? QStringLiteral("文件(&F)") : QStringLiteral("&File")));
+    assert(editor->placeRouteButton->text() == (chinese ? QStringLiteral("布局布线") : QStringLiteral("Place && Route")));
+    assert(editor->view->backgroundBrush().color() == Qt::white);
+    assert(editor->clockComboBox->itemText(0) == (chinese ? QStringLiteral("时钟 0") : QStringLiteral("Clock0")));
+    assert(editor->layerComboBox->GetSelItemText() == "Main Cell Layer");
+    assert(editor->layerComboBox->lineEdit()->text() ==
+           (chinese ? QStringLiteral("主单元层") : QStringLiteral("Main Cell Layer")));
+    auto *action = editor->findChild<QAction *>("preferences");
+    assert(action && action->text() == (chinese ? QStringLiteral("偏好设置…") : QStringLiteral("Preferences…")));
+    auto *quality = editor->findChild<QAction *>("highQualityView");
+    assert(quality && quality->text() == (chinese ? QStringLiteral("高质量渲染") : QStringLiteral("High-Quality Rendering")));
+    auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
+    assert(workspace && !workspace->actions().contains(quality));
+    for (bool on : {true, false}) {
+        quality->trigger();
+        assert(editor->scene->isHighQualityMode() == on && editor->view->isHighQualityMode() == on);
+    }
+    QTimer::singleShot(0, [=] {
+        auto *dialog = QApplication::activeModalWidget();
+        assert(dialog && dialog->windowTitle() == (chinese ? QStringLiteral("偏好设置") : QStringLiteral("Preferences")));
+        auto *language = dialog->findChild<QComboBox *>("interfaceLanguage");
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        assert(language && buttons && language->currentData() == expected);
+        language->setCurrentIndex(language->findData(next));
+        buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    action->trigger();
+    assert(UiScale::language() == next);
+    return 0;
+}
+
+void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
+{
+    assert(UiScale::percent() == 100);
+    const auto resize = [&host, editor](int width, int height) {
+        host.resize(width, height);
+        QApplication::processEvents();
+        assert(host.size() == QSize(width, height));
+        auto *bar = editor->findChild<QToolBar *>("workspaceToolBar");
+        assert(bar && editor->clockComboBox->isVisible());
+        const QList<QWidget *> workflow{
+            editor->selectModeButton, editor->insertModeButton, editor->dragModeButton,
+            bar->widgetForAction(editor->findChild<QAction *>("cellGrid")),
+            bar->widgetForAction(editor->findChild<QAction *>("clockZones")),
+            editor->clockComboBox,
+            bar->widgetForAction(editor->findChild<QAction *>("addCellLayer")),
+            bar->widgetForAction(editor->findChild<QAction *>("deleteCellLayer")),
+            editor->layerComboBox, editor->placeRouteButton};
+        int right = 0;
+        for (auto *widget : workflow) {
+            assert(widget && widget->isVisible() && bar->isAncestorOf(widget));
+            const int x = widget->mapTo(&host, QPoint()).x();
+            assert(x >= right);
+            right = x + widget->width();
+        }
+        const int left = workflow.first()->mapTo(&host, QPoint()).x();
+        assert(right <= width && qAbs(left - (width - right)) <= 4);
+    };
+    // Window size changes can compact the controls without changing the user's zoom.
+    auto *tabs = qobject_cast<QTabWidget *>(host.centralWidget());
+    assert(tabs);
+    const QList<QWidget *> controls{host.menuBar(), tabs->tabBar(), editor->placeRouteButton,
+                                    editor->customStatusBar->findChild<QToolButton *>("windowZoom")};
+    const auto checkFonts = [&controls](int zoom, qreal minimum, qreal maximum) {
+        assert(UiScale::percent() == zoom);
+        assert(UiScale::settings().value("appearance/zoom").toInt() == zoom);
+        QList<qreal> sizes;
+        for (auto *control : controls) {
+            assert(control);
+            const auto size = control->font().pointSizeF();
+            if (size < minimum || size > maximum)
+                qFatal("Unexpected font size %.2f for %s at zoom %d", double(size),
+                       qPrintable(control->objectName()), zoom);
+            sizes.append(size);
+        }
+        return sizes;
+    };
+    resize(1280, 750);
+    const auto wideFonts = checkFonts(100, 9.5, 10.5);
+    assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
+    assert(editor->circuitSchematicDock->isVisible() && editor->layoutInfoDock->isVisible());
+
+    // The separator must move the canvas during the drag, before mouse release.
+    auto *splitter = editor->splitter;
+    auto *handle = splitter->handle(splitter->indexOf(editor->view));
+    assert(handle && handle->isVisible() && handle->width() >= 4);
+    const auto drag = [handle](QEvent::Type type, QPoint global) {
+        QMouseEvent event(type, handle->mapFromGlobal(global), global,
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(handle, &event);
+    };
+    const QPoint start = handle->mapToGlobal(handle->rect().center());
+    const QPoint end = start + QPoint(40, 0);
+    const int sourceWidth = editor->verilogSourceDock->width();
+    const int canvasWidth = editor->view->width();
+    drag(QEvent::MouseButtonPress, start);
+    drag(QEvent::MouseMove, end);
+    assert(editor->verilogSourceDock->width() > sourceWidth && editor->view->width() < canvasWidth);
+    drag(QEvent::MouseButtonRelease, end);
+
+    auto *circuit = editor->findChild<QAction *>("panel_circuit");
+    assert(circuit && circuit->isChecked());
+    circuit->trigger();
+    resize(800, 560);
+    checkFonts(100, 8.0, 9.0);
+    assert(editor->circuitSchematicDock->isHidden() && editor->layoutInfoDock->isHidden());
+    assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
+
+    // Applying only zoom in Preferences must not reopen folded panels.
+    QTimer::singleShot(0, [] {
+        auto *dialog = QApplication::activeModalWidget();
+        assert(dialog && dialog->objectName() == "preferencesDialog");
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
+        auto *layout = dialog->findChild<QCheckBox *>("show_layout");
+        auto *circuit = dialog->findChild<QCheckBox *>("show_circuit");
+        assert(buttons && zoom && layout && circuit);
+        assert(layout->isChecked() && !circuit->isChecked());
+        zoom->setValue(15);
+        buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    editor->findChild<QAction *>("preferences")->trigger();
+    QApplication::processEvents();
+    assert(UiScale::percent() == 150);
+    assert(editor->toolBox->isHidden() && editor->verilogSourceDock->isHidden());
+    assert(editor->view->width() > host.width() / 2);
+    resize(640, 480);
+    checkFonts(150, 8.0, 11.0);
+    assert(editor->clockComboBox->isVisible() && editor->layerComboBox->isVisible());
+    auto *activity = editor->findChild<QToolBar *>("activityBar");
+    assert(activity && activity->widgetForAction(editor->findChild<QAction *>("preferences"))->isVisible());
+    assert(editor->clockComboBox->mapTo(&host, editor->clockComboBox->rect().topRight()).x() < host.width());
+    assert(editor->selectModeButton->toolButtonStyle() == Qt::ToolButtonIconOnly);
+
+    resize(2548, 1495);
+    checkFonts(150, 14.5, 15.5);
+    auto *files = editor->findChild<QToolBar *>("fileToolBar");
+    assert(files && files->iconSize().width() >= 30 && activity->iconSize().width() >= 36);
+    assert(editor->selectModeButton->toolButtonStyle() == Qt::ToolButtonTextBesideIcon);
+    assert(editor->toolBox->width() < 185);
+    for (auto *cell : editor->buttonGroup->buttons()) {
+        assert(cell->iconSize().width() >= 22 && cell->iconSize().width() <= 25);
+        assert(cell->iconSize().width() < files->iconSize().width());
+        assert(cell->icon().actualSize(cell->iconSize()) == cell->iconSize());
+    }
+    auto *logo = host.menuBar()->cornerWidget(Qt::TopLeftCorner);
+    assert(logo && logo->isVisible() && logo->height() >= 32);
+
+    UiScale::setPercent(100);
+    resize(1280, 750);
+    assert(checkFonts(100, 9.5, 10.5) == wideFonts);
+    assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
+    assert(editor->layoutInfoDock->isVisible() && editor->circuitSchematicDock->isHidden());
+    circuit->trigger();
+    assert(editor->circuitSchematicDock->isVisible());
+
+    // Height alone can fold the right column. Manually closed panes stay closed.
+    resize(1280, 425);
+    assert(editor->circuitSchematicDock->isHidden() && editor->layoutInfoDock->isHidden());
+    resize(1280, 750);
+    assert(editor->circuitSchematicDock->isVisible() && editor->layoutInfoDock->isVisible());
+    assert(editor->verilogSourceEditor->lineWrapMode() == QPlainTextEdit::WidgetWidth);
+
+    // Both palettes should reflow when dragging just their splitter handle.
+    for (int page = 0; page < editor->toolBox->count(); ++page) {
+        editor->toolBox->setCurrentIndex(page);
+        const auto columns = [&](int width) {
+            splitter->setSizes({width, 285, 410});
+            QApplication::processEvents();
+            const auto *group = page == 0 ? editor->buttonGroup : editor->clockSchemeGroup;
+            QSet<int> positions;
+            for (auto *item : group->buttons())
+                positions.insert(item->mapTo(editor->toolBox, item->rect().center()).x());
+            return positions.size();
+        };
+        assert(columns(100) == 1);
+        assert(columns(260) >= 3);
+    }
+    editor->toolBox->setCurrentIndex(0);
+    splitter->setSizes({146, 335, 565});
+    QApplication::processEvents();
+}
+
+void checkSchematicResize()
+{
+    CircuitSchematicView view;
+    view.setCircuit("demo", {{0, "a", "IN", {0, 0}}, {1, "y", "OUT", {2, 2}}},
+                    {{0, 1, {QPoint(0, 0), QPoint(2, 0), QPoint(2, 2)}}});
+    view.show();
+    for (const auto size : {QSize(307, 233), QSize(306, 232), QSize(420, 225)}) {
+        view.resize(size);
+        QApplication::processEvents();
+        assert(!view.horizontalScrollBar()->isVisible() && !view.verticalScrollBar()->isVisible());
+        assert(QRectF(view.viewport()->rect()).contains(view.viewportTransform().mapRect(view.sceneRect())));
+    }
+    view.zoomIn();
+    const auto zoom = view.transform();
+    view.resize(270, 180);
+    QApplication::processEvents();
+    assert(view.transform() == zoom);
+    view.fitToCircuit();
+    QApplication::processEvents();
+    assert(!view.horizontalScrollBar()->isVisible() && !view.verticalScrollBar()->isVisible());
+
+    view.setCircuit("wide", {{0, "a", "IN", {0, 0}}, {1, "y", "OUT", {40, 0}}},
+                    {{0, 1, {QPoint(0, 0), QPoint(40, 0)}}});
+    QApplication::processEvents();
+    const auto fit = view.transform().m11();
+    assert(fit < 0.15);
+    view.zoomOut();
+    assert(view.transform().m11() < fit);
+    view.zoomIn();
+    assert(qFuzzyCompare(view.transform().m11(), fit));
+    QWheelEvent wheel({}, {}, {}, QPoint(0, 2), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(view.viewport(), &wheel);
+    assert(view.transform().m11() > fit && view.transform().m11() < fit * 1.01);
+    view.zoomOut();
+    assert(qFuzzyCompare(view.transform().m11(), fit));
+}
+
+void checkCanvasResize()
+{
+    const QRectF layout(-420, -225, 960, 500);
+    QGraphicsScene scene(QRectF(layout.topLeft(), QSizeF(5000, 5000)));
+    QCADView view;
+    view.setScene(&scene);
+    view.setEmptyStateVisible(false);
+    view.resize(800, 500);
+    view.show();
+    QApplication::processEvents();
+    view.fitLayout(layout);
+    for (const auto &size : {QSize(320, 420), QSize(480, 140)}) {
+        view.resize(size);
+        QApplication::processEvents();
+        const QRectF visible(view.viewport()->rect());
+        const auto bounds = view.viewportTransform().mapRect(layout);
+        assert(visible.contains(bounds));
+        assert((bounds.center() - visible.center()).manhattanLength() < 3);
+    }
+    view.scale(1.5, 1.5);
+    const auto manualZoom = view.transform();
+    view.resize(700, 480);
+    QApplication::processEvents();
+    assert(view.transform() == manualZoom);
+}
+
+void shortcut(QWidget *target, int key, int expected)
+{
+    target->window()->activateWindow();
+    target->setFocus();
+    QApplication::processEvents();
+    QKeyEvent press(QEvent::KeyPress, key, Qt::ControlModifier);
+    QKeyEvent release(QEvent::KeyRelease, key, Qt::ControlModifier);
+    QApplication::sendEvent(target, &press);
+    QApplication::sendEvent(target, &release);
+    QApplication::processEvents();
+    assert(UiScale::percent() == expected);
+}
+
+void editPreferences(MainWindow *editor)
+{
+    auto *action = editor->findChild<QAction *>("preferences");
+    assert(action && action->isEnabled());
+    QTimer::singleShot(0, [editor] {
+        auto *dialog = QApplication::activeModalWidget();
+        assert(dialog && dialog->objectName() == "preferencesDialog");
+        auto *theme = dialog->findChild<QComboBox *>("colorTheme");
+        auto *language = dialog->findChild<QComboBox *>("interfaceLanguage");
+        auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
+        auto *source = dialog->findChild<QCheckBox *>("show_source");
+        auto *library = dialog->findChild<QCheckBox *>("show_library");
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        assert(theme && language && zoom && source && library && buttons);
+        assert(theme->currentText() == "One Monokai");
+        assert(theme->currentData() == "dark" && language->currentData() == "en");
+        assert(zoom->minimum() == 7 && zoom->maximum() == 15);
+        assert(source->isChecked() && library->isChecked());
+
+        theme->setCurrentIndex(theme->findData("light"));
+        language->setCurrentIndex(language->findData("zh_CN"));
+        zoom->setValue(7);
+        source->setChecked(false);
+        library->setChecked(false);
+        buttons->button(QDialogButtonBox::Apply)->click();
+        assert(dialog->isVisible());
+        assert(!UiScale::isDark() && UiScale::percent() == 70 && UiScale::language() == "zh_CN");
+        assert(editor->view->backgroundBrush().color() == Qt::white);
+        assert(editor->verilogSourceDock->isHidden() && editor->toolBox->isHidden());
+
+        // Cancel discards only edits made since Apply.
+        theme->setCurrentIndex(theme->findData("dark"));
+        language->setCurrentIndex(language->findData("en"));
+        zoom->setValue(15);
+        source->setChecked(true);
+        library->setChecked(true);
+        buttons->button(QDialogButtonBox::Cancel)->click();
+    });
+    action->trigger();
+    QApplication::processEvents();
+    assert(UiScale::theme() == "light" && UiScale::percent() == 70 && UiScale::language() == "zh_CN");
+    assert(editor->verilogSourceDock->isHidden() && editor->toolBox->isHidden());
+}
+
+void saveSource(MainWindow *editor, const QString &path)
+{
+    assert(editor->verilogSourceEditor->document()->isModified());
+    const auto expected = editor->verilogSourceContent().toUtf8();
+    QTimer::singleShot(0, [path] {
+        auto *prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        assert(prompt && prompt->button(QMessageBox::Save));
+        prompt->button(QMessageBox::Save)->click();
+        QTimer::singleShot(0, [path] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            assert(dialog);
+            dialog->selectFile(path);
+            QMetaObject::invokeMethod(dialog, "accept");
+        });
+    });
+    assert(editor->maybeSave());
+    QFile saved(path);
+    assert(saved.open(QIODevice::ReadOnly) && saved.readAll() == expected);
+    assert(!editor->verilogSourceEditor->document()->isModified());
+}
+}
+
+int main(int argc, char **argv)
+{
+    QTemporaryDir dir;
+    assert(dir.isValid());
+    const bool child = argc == 5 && QByteArray(argv[1]) == "--language-session";
+    const auto config = child ? QString::fromLocal8Bit(argv[2]) : dir.path();
+    qputenv("XDG_CONFIG_HOME", config.toUtf8());
+    qputenv("IFCN_NONINTERACTIVE", "1");
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, config);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication app(argc, argv);
+    app.setStyle("Fusion");
+    if (!child) {
+        const auto checkLanguage = [&](QString current, QString next) {
+            const auto code = QProcess::execute(app.applicationFilePath(),
+                {"--language-session", dir.filePath("language"), current, next});
+            if (code != 0) qFatal("Language session failed (%d)", code);
+        };
+        checkLanguage("en", "zh_CN");
+        checkLanguage("zh_CN", "en");
+        checkLanguage("en", "en");
+    }
+    UiScale::initialize();
+    assert(UiScale::defaultPercent({2560, 1600}) == 140);
+    assert(UiScale::defaultPercent({1920, 1080}) == 120);
+    assert(UiScale::defaultPercent({1280, 800}) == 100);
+    assert(UiScale::defaultPercent({1024, 600}) == 90);
+    TabbedMainWindow host;
+    auto *tabs = qobject_cast<QTabWidget *>(host.centralWidget());
+    assert(tabs);
+    auto *first = qobject_cast<MainWindow *>(tabs->currentWidget());
+    assert(first);
+    first->disableStartupRestore();
+    host.show();
+    QApplication::processEvents();
+    checkFonts(host, first);
+    if (child)
+        return languageSession(host, first, QString::fromLocal8Bit(argv[3]), QString::fromLocal8Bit(argv[4]));
+    assert(UiScale::isDark() && first->view->backgroundBrush().color() == Qt::white);
+
+    const QString source = "module counter;\n  /* sample\n     comment */ wire x = 1'b1;\nendmodule\n";
+    first->setVerilogSourceContent(source);
+    auto *code = first->verilogSourceEditor;
+    code->moveCursor(QTextCursor::End);
+    code->insertPlainText("// edited\n");
+    QApplication::processEvents();
+    assert(code->findChild<QWidget *>("verilogLineNumbers"));
+    assert(!code->document()->firstBlock().layout()->formats().isEmpty());
+    assert(!code->extraSelections().isEmpty());
+    first->view->scale(1.5, 1.5);
+    const auto canvas = first->view->transform();
+    shortcut(code, Qt::Key_0, 100);
+    const auto originalSize = code->font().pointSizeF();
+    shortcut(code, Qt::Key_Equal, 110);
+    assert(code->font().pointSizeF() > originalSize);
+    shortcut(code, Qt::Key_Minus, 100);
+    assert(code->font().pointSizeF() == originalSize);
+    QWheelEvent wheel({}, {}, {}, QPoint(0, 120), Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(code->viewport(), &wheel);
+    assert(qAbs(code->font().pointSizeF() - originalSize - 1) < 0.01 && UiScale::percent() == 100);
+    checkWorkspaceResize(host, first);
+    editPreferences(first);
+    host.resize(800, 560);
+    QApplication::processEvents();
+    assert(host.width() <= 800 && host.height() <= 560);
+    assert(first->view->transform() == canvas);
+    // The initial size varies with the logical screen width. The editor's
+    // one-point wheel adjustment survives the change to 70% window zoom.
+    checkFonts(host, first);
+    assert(qAbs(code->font().pointSizeF() - UiScale::codeFont(11, 70).pointSizeF() - 1) < 0.01);
+    assert(first->verilogSourceContent() == source + "// edited\n");
+    assert(code->document()->isModified() && code->document()->isUndoAvailable());
+
+    host.openNewTab();
+    auto *second = qobject_cast<MainWindow *>(tabs->currentWidget());
+    assert(second && second != first);
+    second->disableStartupRestore();
+    QApplication::processEvents();
+    assert(second->verilogSourceDock->isHidden() && second->toolBox->isHidden());
+    checkFonts(host, second);
+    assert(second->verilogSourceEditor->font().pointSizeF() == UiScale::codeFont(11).pointSizeF());
+    second->window()->activateWindow();
+    second->view->setFocus();
+    QApplication::processEvents();
+    QTimer::singleShot(0, [] {
+        auto *dialog = QApplication::activeModalWidget();
+        assert(dialog && dialog->objectName() == "preferencesDialog");
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
+        assert(buttons && zoom && zoom->value() == 7);
+        buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+        buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    auto *preferences = second->findChild<QAction *>("preferences");
+    assert(preferences);
+    // The active tab owns the preference shortcut even with several pages open.
+    QKeyEvent open(QEvent::KeyPress, Qt::Key_Comma, Qt::ControlModifier);
+    QApplication::sendEvent(second->view, &open);
+    QApplication::processEvents();
+    assert(UiScale::isDark() && UiScale::language() == "en" && UiScale::percent() == 100);
+    assert(second->view->backgroundBrush().color() == Qt::white);
+    assert(second->verilogSourceDock->isVisible() && second->toolBox->isVisible());
+    tabs->setCurrentWidget(first);
+    QApplication::processEvents();
+    assert(first->verilogSourceDock->isVisible() && first->toolBox->isVisible());
+    assert(first->view->transform() == canvas);
+    code->undo();
+    assert(first->verilogSourceContent() == source);
+    code->redo();
+    assert(first->verilogSourceContent() == source + "// edited\n");
+    saveSource(first, dir.filePath("edited.v"));
+    checkCanvasResize();
+    checkSchematicResize();
+}

@@ -13,6 +13,7 @@ class PlotWidget final : public QAbstractScrollArea
     Q_PROPERTY(int visibleTraceCount READ visibleTraceCount)
 public:
     explicit PlotWidget(QWidget *parent);
+    void setUiScale(int percent);
     void setData(WaveformData data);
     const WaveformData &data() const { return capture; }
     int firstSample() const { return first; }
@@ -63,6 +64,7 @@ private:
     };
     enum class Drag { None, Range, Pan, A, B, Divider, Reorder };
 
+    int px(int value) const;
     void rebuild();
     void select(int trace);
     void setRange(int start, int span);
@@ -83,7 +85,11 @@ private:
     int current = -1;
     int contentHeight = 0;
     QString filter;
-    int labelWidth = 285;
+    int uiScale = 0;
+    QFont labelFont, valueFont;
+    int ruler = 0, leftInset = 0, rightInset = 0;
+    int valueHeight = 0;
+    int labelWidth = 285; // Stored at 100% to preserve a dragged divider across scale changes.
     Drag drag = Drag::None;
     QPoint press;
     int mouseX = 0, panStart = 0;

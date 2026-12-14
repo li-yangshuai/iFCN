@@ -1,4 +1,5 @@
 #include "EnergySettingsDialog.h"
+#include "ui/UiScale.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -8,6 +9,7 @@
 #include <QLabel>
 #include <QLocale>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -16,11 +18,17 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
     : QDialog(parent)
 {
     using Mode = EnergySettings::Mode;
+    const auto preferred = UiScale::windowSize(this, {556, 520});
+    const bool compact = preferred.height() < UiScale::px(450) || preferred.width() < UiScale::px(556);
+    const int scale = UiScale::workspacePercent(parent ? parent->window()->width() : preferred.width());
+    const auto px = [scale](int value) { return UiScale::px(value, scale); };
     setWindowTitle(tr("Energy Analysis"));
     setObjectName("energySettingsDialog");
-    setStyleSheet(QStringLiteral(
+    setFont(UiScale::uiFont(scale));
+    setStyleSheet(UiScale::style(QStringLiteral(
+        "QWidget { font-size: 15px; }"
         "QDialog#energySettingsDialog { background: #f5f8fc; }"
-        "QWidget#settingsPanel { background: white; border: 1px solid #dbe3ed; border-radius: 9px; }"
+        "QWidget#settingsPanel { background: #ffffff; border: 1px solid #dbe3ed; border-radius: 9px; }"
         "QWidget#previewPanel { background: #eef5ff; border-radius: 7px; }"
         "QLabel { background: transparent; color: #52647a; }"
         "QLabel#heading { color: #142b49; font-size: 20px; font-weight: 600; }"
@@ -28,21 +36,25 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
         "QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 22px; border: 0; border-left: 1px solid #d8dee8; }"
         "QDoubleSpinBox::up-arrow { image: url(:/chevron-up.svg); width: 10px; height: 7px; }"
         "QDoubleSpinBox::down-arrow { image: url(:/chevron-down.svg); width: 10px; height: 7px; }"
-        "QPushButton#runEnergy { background: #2563eb; border-color: #2563eb; color: white; font-weight: 600; }"
-        "QPushButton#runEnergy:hover { background: #1d4ed8; }"));
+        "QPushButton { min-height: 18px; padding: 3px 9px; }"
+        "QPushButton#runEnergy { background: @primary; border-color: @primary; color: white; font-weight: 600; }"
+        "QPushButton#runEnergy:hover { background: @primaryHover; }"), scale));
 
     auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(20, 18, 20, 16);
-    outer->setSpacing(16);
+    const int margin = px(compact ? 10 : 18);
+    outer->setContentsMargins(margin, margin, margin, margin);
+    outer->setSpacing(px(compact ? 8 : 16));
     auto *header = new QGridLayout;
     auto *heading = new QLabel(tr("Energy analysis"), this);
     heading->setObjectName("heading");
     header->addWidget(heading, 0, 0, 1, 2);
     auto *source = new QLabel(this);
     source->setTextFormat(Qt::PlainText);
-    source->setText(source->fontMetrics().elidedText(QFileInfo(sourceFile).fileName(), Qt::ElideMiddle, 350));
+    source->setText(source->fontMetrics().elidedText(QFileInfo(sourceFile).fileName(), Qt::ElideMiddle, px(350)));
+    source->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     source->setToolTip(sourceFile);
     header->addWidget(source, 1, 0);
+    header->setColumnStretch(0, 1);
     const auto cellLabel = cellCount == 1 ? tr("1 cell") : tr("%1 cells").arg(locale().toString(cellCount));
     header->addWidget(new QLabel(cellLabel, this), 1, 1, Qt::AlignRight);
     outer->addLayout(header);
@@ -50,10 +62,10 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
     auto *panel = new QWidget(this);
     panel->setObjectName("settingsPanel");
     auto *body = new QVBoxLayout(panel);
-    body->setContentsMargins(18, 18, 18, 18);
-    body->setSpacing(14);
+    body->setContentsMargins(margin, margin, margin, margin);
+    body->setSpacing(px(compact ? 8 : 14));
     auto *fields = new QGridLayout;
-    fields->setHorizontalSpacing(14);
+    fields->setHorizontalSpacing(px(14));
     const auto field = [&](int column, const QString &title, QWidget *input) {
         auto *label = new QLabel(title, panel);
         label->setBuddy(input);
@@ -89,7 +101,7 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
     auto *preview = new QWidget(panel);
     preview->setObjectName("previewPanel");
     auto *values = new QGridLayout(preview);
-    values->setContentsMargins(14, 12, 14, 12);
+    values->setContentsMargins(px(14), px(12), px(14), px(12));
     const auto metric = [&](int column, const QString &title, const QString &objectName) {
         auto *value = new QLabel(preview);
         value->setObjectName(objectName);
@@ -107,7 +119,6 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
     hint->setWordWrap(true);
     hint->setMinimumHeight(hint->fontMetrics().lineSpacing() * 2);
     body->addWidget(hint);
-    outer->addWidget(panel);
 
     const auto refresh = [this, cellCount, step, window, samples, hint] {
         const auto options = settings();
@@ -130,15 +141,21 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
     connect(cycles, QOverload<int>::of(&QSpinBox::valueChanged), this, refresh);
     refresh();
 
+    auto *scroll = new QScrollArea(this);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(panel);
+    outer->addWidget(scroll, 1);
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     auto *run = buttons->addButton(tr("Run analysis"), QDialogButtonBox::AcceptRole);
     run->setObjectName("runEnergy");
     run->setDefault(true);
-    run->setMinimumWidth(126);
+    run->setMinimumWidth(px(126));
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     outer->addWidget(buttons);
-    resize(556, sizeHint().height());
+    resize(preferred.width(), qMin(sizeHint().height(), preferred.height()));
 }
 
 EnergySettings EnergySettingsDialog::settings() const

@@ -1,90 +1,109 @@
 #include <QLineEdit>
 #include <QMouseEvent>
-#include <QDebug>
+#include <QScreen>
 #include <QPainter>
+#include <QStyle>
 #include <QStyledItemDelegate>
 #include <QApplication>
 
 #include "LayerComboBox.h"
+#include "ui/UiScale.h"
 #include "ui/mainwindow/MainWindow.h"
 
 namespace {
+// Keep original names in the model for QCA export and user-defined layers.
+QString displayName(const QString &name)
+{
+    if (name == "Main Cell Layer") return LayerComboBox::tr("Main Cell Layer");
+    if (name == "second layer") return LayerComboBox::tr("second layer");
+    if (name == "third layer") return LayerComboBox::tr("third layer");
+    return name;
+}
+
+// The same geometry is used for painting, sizing the popup and hit testing.
+struct LayerRow
+{
+    static QString visibilityText(bool visible)
+    {
+        return visible ? LayerComboBox::tr("Visible") : LayerComboBox::tr("Hidden");
+    }
+
+    static QString activeText(bool active)
+    {
+        return active ? LayerComboBox::tr("Active") : LayerComboBox::tr("Set");
+    }
+
+    LayerRow(QRect rect, QFont font)
+    {
+        using UiScale::px;
+        font.setBold(true);
+        const QFontMetrics metrics(font);
+        const auto controlWidth = [&metrics](const QString &on, const QString &off) {
+            return qMax(metrics.horizontalAdvance(on), metrics.horizontalAdvance(off)) + UiScale::px(14);
+        };
+        const int gap = px(6);
+        const int activeWidth = controlWidth(activeText(true), activeText(false));
+        const int visibleWidth = controlWidth(visibilityText(true), visibilityText(false));
+        active = rect.adjusted(0, px(4), -gap, -px(4));
+        active.setLeft(active.right() - activeWidth + 1);
+        visible = active.translated(-activeWidth - gap, 0);
+        visible.setLeft(visible.right() - visibleWidth + 1);
+        const int leftMargin = px(8);
+        controlsWidth = leftMargin + activeWidth + visibleWidth + 3 * gap;
+        label = rect.adjusted(leftMargin, 0, leftMargin - controlsWidth, 0);
+    }
+
+    QRect label, visible, active;
+    int controlsWidth;
+};
+
 class LayerItemDelegate : public QStyledItemDelegate
 {
 public:
-    explicit LayerItemDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
-
-    static QRect activeButtonRect(const QRect &itemRect)
-    {
-        const int height = itemRect.height() - 10;
-        return QRect(itemRect.right() - 72, itemRect.top() + 5, 62, height);
-    }
-
-    static QRect visibleButtonRect(const QRect &itemRect)
-    {
-        const QRect activeRect = activeButtonRect(itemRect);
-        return QRect(activeRect.left() - 72, itemRect.top() + 5, 62, itemRect.height() - 10);
-    }
+    using QStyledItemDelegate::QStyledItemDelegate;
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
         painter->save();
-
-        const QRect outerRect = option.rect.adjusted(4, 2, -4, -2);
+        const LayerRow row(option.rect, option.font);
         const bool selected = option.state & QStyle::State_Selected;
         const bool visible = index.data(Qt::CheckStateRole).toInt() == Qt::Checked;
         const bool active = index.data(LayerComboBox::ActiveLayerRole).toBool();
+        const bool dark = UiScale::isDark();
+        const QColor base(dark ? "#21252b" : "#ffffff");
+        const QColor highlight(dark ? "#3e4451" : "#dbeafe");
+        const QColor text(dark ? "#d7dae0" : "#273342");
+        painter->fillRect(option.rect, selected ? highlight : base);
+        painter->setPen(text);
+        QFont font = option.font;
+        font.setBold(active);
+        painter->setFont(font);
+        painter->drawText(row.label, Qt::AlignVCenter | Qt::AlignLeft,
+                          QFontMetrics(font).elidedText(displayName(index.data().toString()), Qt::ElideRight, row.label.width()));
 
-        painter->setRenderHint(QPainter::Antialiasing, true);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(selected ? QColor("#dbeafe") : QColor("#f8fafc"));
-        painter->drawRoundedRect(outerRect, 8, 8);
-
-        const QRect visibleRect = visibleButtonRect(outerRect);
-        const QRect activeRect = activeButtonRect(outerRect);
-        const QRect textRect = QRect(outerRect.left() + 12, outerRect.top(),
-                                     visibleRect.left() - outerRect.left() - 18, outerRect.height());
-
-        painter->setPen(QColor("#111827"));
-        QFont textFont = option.font;
-        textFont.setBold(active);
-        painter->setFont(textFont);
-        painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
-                          index.data(Qt::DisplayRole).toString());
-
-        auto drawBadge = [painter](const QRect &rect, const QString &text,
-                                   const QColor &fill, const QColor &border, const QColor &textColor) {
-            painter->setPen(QPen(border, 1.2));
-            painter->setBrush(fill);
-            painter->drawRoundedRect(rect, 7, 7);
-            painter->setPen(textColor);
-            QFont badgeFont = painter->font();
-            badgeFont.setBold(true);
-            badgeFont.setPointSize(qMax(8, badgeFont.pointSize() - 1));
-            painter->setFont(badgeFont);
-            painter->drawText(rect, Qt::AlignCenter, text);
+        font.setBold(true);
+        painter->setFont(font);
+        painter->setRenderHint(QPainter::Antialiasing);
+        const auto drawBadge = [&](QRect rect, const QString &label, bool enabled, QColor accent) {
+            painter->setPen(enabled ? accent : UiScale::color(QColor("#aeb7c2")));
+            painter->setBrush(enabled ? accent : base);
+            painter->drawRoundedRect(rect, UiScale::px(3), UiScale::px(3));
+            painter->setPen(enabled ? base : text);
+            painter->drawText(rect, Qt::AlignCenter, label);
         };
-
-        drawBadge(visibleRect,
-                  visible ? QStringLiteral("SHOW") : QStringLiteral("HIDE"),
-                  visible ? QColor("#16a34a") : QColor("#ffffff"),
-                  visible ? QColor("#166534") : QColor("#6b7280"),
-                  visible ? QColor("#ffffff") : QColor("#374151"));
-
-        drawBadge(activeRect,
-                  active ? QStringLiteral("EDIT") : QStringLiteral("SET"),
-                  active ? QColor("#2563eb") : QColor("#ffffff"),
-                  active ? QColor("#1d4ed8") : QColor("#6b7280"),
-                  active ? QColor("#ffffff") : QColor("#374151"));
-
+        drawBadge(row.visible, LayerRow::visibilityText(visible), visible, dark ? "#98c379" : "#166534");
+        drawBadge(row.active, LayerRow::activeText(active), active, dark ? "#61afef" : "#1d4ed8");
         painter->restore();
     }
 
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
-        Q_UNUSED(option);
-        Q_UNUSED(index);
-        return QSize(220, 34);
+        QFont font = option.font;
+        font.setBold(true);
+        const QFontMetrics metrics(font);
+        const LayerRow row(QRect(), font);
+        return QSize(metrics.horizontalAdvance(displayName(index.data().toString())) + row.controlsWidth,
+                     metrics.height() + UiScale::px(16));
     }
 };
 }
@@ -93,30 +112,31 @@ LayerComboBox::LayerComboBox(QWidget *parent) : QComboBox(parent)
 {
     pLineEdit = new QLineEdit(this); 
     pLineEdit->setReadOnly(true);  
-    pLineEdit->setMinimumHeight(28);
     pLineEdit->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     this->setLineEdit(pLineEdit);
-    this->lineEdit()->disconnect(); 
+    this->lineEdit()->disconnect();
+    // Qt may refresh the line edit from the raw model on a reset or a
+    // selection change even while the combo box signals are blocked.
+    connect(pLineEdit, &QLineEdit::textChanged, this, [this](const QString &name) {
+        const auto shown = displayName(name);
+        if (name != shown) pLineEdit->setText(shown);
+    });
 
     m_model = new QStandardItemModel(this);
     this->setModel(m_model); 
 
-    KeyPressEater *keyPressEater = new KeyPressEater(this); 
-    pListView = new QListView(this); 
+    pListView = new QListView(this);
     pListView->setItemDelegate(new LayerItemDelegate(pListView));
-    pListView->setSpacing(4);
+    pListView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setView(pListView);
     pListView->viewport()->installEventFilter(this);
-    pListView->installEventFilter(keyPressEater);
-    this->setView(pListView);
-    setMinimumSize(178, 30);
-    setMinimumContentsLength(15);
+    pListView->installEventFilter(this);
+    setMinimumContentsLength(12);
     setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    pLineEdit->setStyleSheet("QLineEdit { padding: 3px 8px; background: #ffffff; }");
 
     parentWindow = parent;
 
     connect(this, SIGNAL(currentIndexChanged(int)), this, SLOT(slotLayerIndexChanged(int))); 
-    connect(keyPressEater, SIGNAL(signalActivated(int)), this, SLOT(slotActivated(int)));
 }
 
 LayerComboBox::~LayerComboBox()
@@ -127,6 +147,7 @@ LayerComboBox::~LayerComboBox()
 void LayerComboBox::AddItem(const QString &layerName /*= QString("New Layer")*/, bool visibleChecked /*= true*/, const QVariant &userData /*= QVariant()*/)
 {
     QStandardItem* layerItem = new QStandardItem(layerName);
+    layerItem->setToolTip(displayName(layerName));
     layerItem->setCheckState(visibleChecked ? Qt::Checked : Qt::Unchecked);
     layerItem->setData(userData, Qt::UserRole + 1); 
     layerItem->setData(false, ActiveLayerRole);
@@ -206,7 +227,7 @@ QStringList LayerComboBox::GetSelItemsText()
 
 QString LayerComboBox::GetSelItemText()
 {
-    return pLineEdit->text();  
+    return GetItemText(currentIndex());
 }
 
 /*
@@ -300,58 +321,53 @@ int LayerComboBox::GetNumRows()
 
 void LayerComboBox::showPopup()
 {
-    emit showingPopup();  
-    QComboBox::showPopup(); 
+    emit showingPopup();
+    // Size the popup independently of the compact toolbar field.
+    const QScreen *screen = QGuiApplication::screenAt(mapToGlobal(rect().center()));
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    const int width = pListView->sizeHintForColumn(0) + pListView->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    pListView->setMinimumWidth(qMin(width, screen->availableGeometry().width() - UiScale::px(24)));
+    QComboBox::showPopup();
 }
 
 void LayerComboBox::hidePopup()
 {
-    int width = this->view()->width();
-    int height = this->view()->height();   
-
-    int x = QCursor::pos().x() - mapToGlobal(geometry().topLeft()).x() + geometry().x();    
-    int y = QCursor::pos().y() - mapToGlobal(geometry().topLeft()).y() + geometry().y(); 
-
-    QRect rectView(0, this->height(), width, height);  
-
-    if (!rectView.contains(x, y))    
-    {
-        emit hidingPopup();    
-        QComboBox::hidePopup();  
-    }
+    controlPressed = false;
+    emit hidingPopup();
+    QComboBox::hidePopup();
 }
 
 bool LayerComboBox::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == pListView && event->type() == QEvent::KeyPress &&
+        static_cast<QKeyEvent *>(event)->key() == Qt::Key_Space) {
+        slotActivated(pListView->currentIndex().row());
+        return true;
+    }
+    if (obj == pListView->viewport() && event->type() == QEvent::MouseButtonRelease && controlPressed) {
+        controlPressed = false;
+        return true; // A visibility click must not also activate that layer.
+    }
     if (obj == pListView->viewport() && event->type() == QEvent::MouseButtonPress) {
-        QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
-        const QModelIndex index = pListView->indexAt(mouseEvent->pos());
-        if (!index.isValid()) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        const QModelIndex index = pListView->indexAt(mouse->pos());
+        if (mouse->button() != Qt::LeftButton || !index.isValid())
             return QComboBox::eventFilter(obj, event);
-        }
 
-        const QRect itemRect = pListView->visualRect(index);
-        if (LayerItemDelegate::visibleButtonRect(itemRect).contains(mouseEvent->pos())) {
-            QStandardItem *item = m_model->item(index.row());
-            if (item != nullptr) {
-                const Qt::CheckState nextState =
-                    item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked;
-                item->setCheckState(nextState);
-                slotVisible(index.row());
-                pListView->viewport()->update(itemRect);
-            }
+        const LayerRow row(pListView->visualRect(index), pListView->font());
+        if (row.visible.contains(mouse->pos())) {
+            controlPressed = true;
+            auto *item = m_model->item(index.row());
+            item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+            slotVisible(index.row());
             return true;
         }
-
-        if (LayerItemDelegate::activeButtonRect(itemRect).contains(mouseEvent->pos())) {
-            setCurrentIndex(index.row());
-            setActiveLayer(index.row());
-            emit currentActiveIndex(index.row());
-            pListView->viewport()->update();
+        if (row.active.contains(mouse->pos())) {
+            controlPressed = true;
+            slotActivated(index.row());
             return true;
         }
     }
-
     return QComboBox::eventFilter(obj, event);
 }
 
@@ -404,7 +420,7 @@ void LayerComboBox::UpdateText()
     //qDebug() << tr("dd") << item->child(0,0) << item->child(0,0)->row() << item->child(0,0)->column();
     //qDebug() << tr("ddd") << item->child(0,1) << item->child(0,1)->row() << item->child(0,1)->column();
 
-    pLineEdit->setText(item->text()); 
+    pLineEdit->setText(item->text());
 }
 
 void LayerComboBox::setActiveLayer(int idx)
@@ -435,7 +451,7 @@ void LayerComboBox::slotLayerIndexChanged(int idx)
     if (nullptr == item) return; 
 
     setActiveLayer(idx);
-    pLineEdit->setText(item->text()); 
+    pLineEdit->setText(item->text());
 }
 
 void LayerComboBox::slotActivated(int idx)
@@ -445,7 +461,7 @@ void LayerComboBox::slotActivated(int idx)
 
     setCurrentIndex(idx);
     setActiveLayer(idx);
-    pLineEdit->setText(item->text()); 
+    pLineEdit->setText(item->text());
     emit currentActiveIndex(idx);
 }
 
@@ -455,7 +471,8 @@ void LayerComboBox::slotVisible(int idx)
     if (nullptr == item) return; 
 
     bool state = item->checkState() == Qt::Checked;
-    MainWindow *mainWindow = static_cast<MainWindow *>(parentWindow);
+    auto *mainWindow = qobject_cast<MainWindow *>(parentWindow);
+    if (!mainWindow || !mainWindow->scene) return;
     if (idx >= 0 && idx < mainWindow->layers.size()) {
         for (auto layerItem : mainWindow->layers[idx]) {
             layerItem->setVisible(state);

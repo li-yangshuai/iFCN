@@ -7,6 +7,7 @@ class QLabel;
 class QLineEdit;
 class QSpinBox;
 class QMenu;
+class QToolBar;
 class QToolButton;
 class PlotWidget;
 
@@ -23,20 +24,27 @@ public:
 private:
     void createTools();
     void resizeEvent(QResizeEvent *event) override;
+    int px(int value) const;
+    void updateLayout(bool refreshTheme = false);
     void updateReadouts();
     void populateSignalMenu(QMenu *menu);
     void chooseExport(bool snapshot);
 
+    int uiScale = 100;
     PlotWidget *plot;
+    QToolBar *tools;
+    QLabel *mark;
     QLineEdit *search;
     QComboBox *format;
     QSpinBox *cursorA;
     QSpinBox *cursorB;
+    QLabel *cursorLabel;
     QLabel *fileLabel;
     QLabel *delta;
     QLabel *selection;
     QLabel *count;
     QToolButton *picker;
+    QToolButton *fitButton;
     QAction *panSeparator;
     QAction *marker;
     QAction *hideTrace;

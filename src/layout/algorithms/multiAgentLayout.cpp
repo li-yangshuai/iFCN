@@ -245,7 +245,9 @@ MultiAgentLayoutResult searchMultiAgentLayout(const std::string& sourceFile,
         result.error = "External feedback policy is incompatible with the no-feedback ablation";
         return result;
     }
-    const auto expired = [&] { return elapsed() >= options.timeBudgetSeconds; };
+    const auto expired = [&] {
+        return elapsed() >= options.timeBudgetSeconds || (options.cancelled && options.cancelled());
+    };
     std::vector<Contender> beam;
     std::vector<Proposal> repairs;
     std::vector<Proposal> portfolio;

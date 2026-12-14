@@ -1,0 +1,14 @@
+<RCC>
+  <qresource prefix="/">
+    <file>interface.qss</file>
+    <file>close-tab.svg</file>
+    <file>check.svg</file>
+    <file>icons/ifcn.png</file>
+    <file>icons/ifcn-small.png</file>
+    <file>translations/desktop.json</file>
+    <file>translations/editor.json</file>
+    <file>translations/layout.json</file>
+    <file>translations/waveform.json</file>
+    <file>translations/dialogs.json</file>
+  </qresource>
+</RCC>

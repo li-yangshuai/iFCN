@@ -314,7 +314,8 @@ jobs:
           git archive --format=tar.gz --prefix="iFCN-${{ needs.version.outputs.number }}/" -o dist/iFCN-source.tar.gz HEAD
           (cd dist && sha256sum * > SHA256SUMS)
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
-          cat > release-notes.md <<EOF
+          git tag --list --format='%(contents:body)' "$RELEASE_TAG" > release-notes.md
+          cat >> release-notes.md <<EOF
           ## Install iFCN
 
           [Windows x64 installer]($url/iFCN-windows-x86_64-setup.exe) · [Ubuntu 24.04 x64]($url/iFCN-ubuntu-24.04-amd64.deb)

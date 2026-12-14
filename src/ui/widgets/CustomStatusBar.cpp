@@ -2,13 +2,13 @@
 #include <QDesktopServices>
 #include <QFrame>
 #include <QFileInfo>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QRegularExpression>
 #include <QSizePolicy>
 #include <QStyle>
 #include <QTime>
 #include <QToolButton>
+#include "ui/UiScale.h"
 #include <QUrl>
 
 namespace {
@@ -20,13 +20,18 @@ QString escapedStatusText(const QString &text)
     return escaped;
 }
 
-QString linkExistingPaths(const QString &message)
+struct StatusLink {
+    int start;
+    int end;
+    QString href;
+};
+
+QList<StatusLink> existingPaths(const QString &message)
 {
     static const QRegularExpression pathStart(
-        QStringLiteral(R"((?:[A-Za-z]:[\\/]|/))"));
+        QStringLiteral(R"((?:[A-Za-z]:[\\/]|/|(?<!\S)[^\s;:/\\]+[\\/]))"));
 
-    QString html;
-    int copyFrom = 0;
+    QList<StatusLink> links;
     int searchFrom = 0;
     while (searchFrom < message.size()) {
         const QRegularExpressionMatch match = pathStart.match(message, searchFrom);
@@ -64,20 +69,39 @@ QString linkExistingPaths(const QString &message)
 
         const QFileInfo pathInfo(candidate);
         if (!candidate.isEmpty() && pathInfo.exists()) {
-            html += escapedStatusText(message.mid(copyFrom, start - copyFrom));
             const QString href = QUrl::fromLocalFile(pathInfo.absoluteFilePath())
                                      .toString(QUrl::FullyEncoded)
                                      .toHtmlEscaped();
-            html += QStringLiteral("<a href=\"%1\">%2</a>")
-                        .arg(href, escapedStatusText(candidate));
-            copyFrom = start + candidate.size();
-            searchFrom = copyFrom;
+            searchFrom = start + candidate.size();
+            links.append({start, searchFrom, href});
         } else {
             searchFrom = start + 1;
         }
     }
-    html += escapedStatusText(message.mid(copyFrom));
+    return links;
+}
+
+QString statusHtml(const QString &text, const QList<StatusLink> &links, bool summary = false)
+{
+    // The light theme has a blue status strip. The log uses the normal palette.
+    const QString style = summary && !UiScale::isDark()
+        ? QStringLiteral(" style=\"color: #ffffff\"") : QString();
+    QString html;
+    int copyFrom = 0;
+    for (const auto &link : links) {
+        if (link.start >= link.end) continue;
+        html += escapedStatusText(text.mid(copyFrom, link.start - copyFrom));
+        html += QStringLiteral("<a href=\"%1\"%2>%3</a>")
+                    .arg(link.href, style, escapedStatusText(text.mid(link.start, link.end - link.start)));
+        copyFrom = link.end;
+    }
+    html += escapedStatusText(text.mid(copyFrom));
     return html;
+}
+
+QString statusToolTip(const QString &message, const QList<StatusLink> &links)
+{
+    return links.isEmpty() ? message : message + QObject::tr("\nCtrl+click a file path to open its folder.");
 }
 
 void setPathAwareText(QLabel *label, const QString &message)
@@ -86,8 +110,9 @@ void setPathAwareText(QLabel *label, const QString &message)
         return;
     }
     label->setTextFormat(Qt::RichText);
-    label->setText(linkExistingPaths(message));
-    label->setToolTip(message + QObject::tr("\nCtrl+click a file path to open its folder."));
+    const auto links = existingPaths(message);
+    label->setText(statusHtml(message, links));
+    label->setToolTip(statusToolTip(message, links));
 }
 
 void enablePathOpening(QLabel *label)
@@ -115,6 +140,59 @@ void enablePathOpening(QLabel *label)
 
 } // namespace
 
+class CustomStatusBar::SummaryLabel final : public QLabel
+{
+public:
+    using QLabel::QLabel;
+
+    void setMessage(const QString &message)
+    {
+        if (message == singleLine) return;
+        // Resolve paths once. Dragging the window must not query the filesystem.
+        links = existingPaths(message);
+        singleLine = message;
+        singleLine.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
+        setToolTip(statusToolTip(message, links));
+        updateText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QLabel::resizeEvent(event);
+        updateText();
+    }
+
+    void changeEvent(QEvent *event) override
+    {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+            updateText();
+    }
+
+private:
+    void updateText()
+    {
+        const auto shown = fontMetrics().elidedText(singleLine, Qt::ElideMiddle, contentsRect().width());
+        auto visibleLinks = links;
+        if (!links.isEmpty() && shown != singleLine) {
+            // Map the surviving prefix and suffix to the original link targets.
+            int left = 0, right = shown.size();
+            const int removed = singleLine.size() - shown.size();
+            while (left < right && left < singleLine.size() && shown[left] == singleLine[left]) ++left;
+            while (right > left && right + removed > left && shown[right - 1] == singleLine[right - 1 + removed]) --right;
+            for (auto &link : visibleLinks) {
+                if (link.start >= left) link.start = qMax(right, link.start - removed);
+                if (link.end > left) link.end = link.end > right + removed ? link.end - removed : left;
+            }
+        }
+        setText(statusHtml(shown, visibleLinks, true));
+    }
+
+    QString singleLine;
+    QList<StatusLink> links;
+};
+
 CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
 {
     setObjectName("CustomStatusBar");
@@ -132,9 +210,11 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     summaryBadgeLabel->setObjectName(QStringLiteral("statusBadge"));
     summaryBadgeLabel->setProperty("state", QStringLiteral("ready"));
     summaryBadgeLabel->setAlignment(Qt::AlignCenter);
-    summaryBadgeLabel->setMinimumWidth(72);
 
-    latestMessageLabel = new QLabel(tr("Ready"), summaryWidget);
+
+    latestMessageLabel = new SummaryLabel(summaryWidget);
+    latestMessageLabel->setTextFormat(Qt::RichText);
+    latestMessageLabel->setIndent(0);
     latestMessageLabel->setObjectName(QStringLiteral("latestStatusMessage"));
     latestMessageLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     latestMessageLabel->setMinimumWidth(0);
@@ -148,11 +228,31 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     detailsButton->setAutoRaise(true);
 
     auto *summaryLayout = new QHBoxLayout(summaryWidget);
-    summaryLayout->setContentsMargins(7, 4, 7, 4);
+    summaryLayout->setContentsMargins(5, 2, 5, 2);
     summaryLayout->setSpacing(8);
     summaryLayout->addWidget(summaryBadgeLabel);
     summaryLayout->addWidget(latestMessageLabel, 1);
     summaryLayout->addWidget(detailsButton);
+
+    auto zoomButton = [&](QString text, QString tip, int step) {
+        auto *button = new QToolButton(summaryWidget);
+        button->setText(text);
+        button->setToolTip(tip);
+        connect(button, &QToolButton::clicked, this, [step] {
+            UiScale::setPercent(step == 0 ? 100 : UiScale::percent() + step);
+        });
+        summaryLayout->addWidget(button);
+        return button;
+    };
+    auto *minus = zoomButton(QStringLiteral("−"), tr("Zoom Out"), -10);
+    auto *zoom = zoomButton({}, tr("Reset Zoom"), 0);
+    zoom->setObjectName("windowZoom");
+    auto *plus = zoomButton(QStringLiteral("+"), tr("Zoom In"), 10);
+    UiScale::onChanged(this, [minus, zoom, plus] {
+        zoom->setText(QString::number(UiScale::percent()) + "%");
+        minus->setEnabled(UiScale::percent() > 70);
+        plus->setEnabled(UiScale::percent() < 150);
+    });
     mainLayout->addWidget(summaryWidget);
 
     statusContent = new QWidget(this);
@@ -183,7 +283,9 @@ void CustomStatusBar::addMessage(const QString &message)
         return;
     }
 
-    setPathAwareText(latestMessageLabel, message);
+    if (summaryBadgeLabel->property("state") == "error")
+        setSummaryState(tr("Ready"), QStringLiteral("ready"));
+    latestMessageLabel->setMessage(message);
 
     const QString timestamp = QTime::currentTime().toString(QStringLiteral("HH:mm:ss"));
     QLabel *newMessageText = new QLabel(QStringLiteral("%1  %2").arg(timestamp, message), statusContent);
@@ -221,73 +323,53 @@ bool CustomStatusBar::messagesMuted() const
 void CustomStatusBar::startOperation(const QString &title, const QString &detail)
 {
     ensureOperationWidget();
-    operationTitleLabel->setText(title);
-    operationDetail = detail;
-    operationHasReportedProgress = false;
-    operationProgressBar->setRange(0, 100);
-    operationProgressBar->setValue(2);
-    setSummaryState(tr("Running"), QStringLiteral("running"));
-    setPathAwareText(latestMessageLabel, detail);
-    operationHideTimer->stop();
-    showOperationWidget();
+    const auto titleMetrics = operationTitleLabel->fontMetrics();
+    operationTitleLabel->setText(titleMetrics.elidedText(title, Qt::ElideRight, qMin(215, width() / 4)));
+    operationTitleLabel->setToolTip(title);
     operationElapsed.restart();
     operationTimer->start(1000);
-    refreshOperationElapsed();
+    updateOperation(detail);
 }
 
 void CustomStatusBar::updateOperation(const QString &detail, int value, int maximum)
 {
     ensureOperationWidget();
-    operationDetail = detail;
-    if (maximum > 0) {
-        operationHasReportedProgress = true;
-        const int percentage = qRound(
-            100.0 * static_cast<double>(qBound(0, value, maximum))
-            / static_cast<double>(maximum));
-        operationProgressBar->setRange(0, 100);
-        operationProgressBar->setValue(
-            qMax(operationProgressBar->value(), percentage));
-    } else if (!operationHasReportedProgress) {
-        operationProgressBar->setRange(0, 100);
-        const int requestedAdvance = value > 0 ? value : operationProgressBar->value() + 3;
-        operationProgressBar->setValue(
-            qMin(92, qMax(operationProgressBar->value(), requestedAdvance)));
+    // The progress units come directly from the engine. Preparation,
+    // compaction and mapping have no predictable number of iterations.
+    const int total = qMax(0, maximum);
+    operationProgressBar->setRange(0, total);
+    operationCountLabel->setVisible(total > 0);
+    if (total > 0) {
+        const int completed = qBound(0, value, total);
+        operationProgressBar->setValue(completed);
+        operationCountLabel->setText(QStringLiteral("%1 / %2").arg(completed).arg(total));
     }
     setSummaryState(tr("Running"), QStringLiteral("running"));
-    setPathAwareText(latestMessageLabel, detail);
+    latestMessageLabel->setMessage(detail);
     showOperationWidget();
     refreshOperationElapsed();
 }
 
 void CustomStatusBar::finishOperation(const QString &message)
 {
-    ensureOperationWidget();
-    operationTimer->stop();
-    operationProgressBar->setRange(0, 100);
-    operationProgressBar->setValue(100);
-    operationHasReportedProgress = true;
-    operationTitleLabel->setText(tr("Completed"));
-    operationDetail = message;
-    setSummaryState(tr("Done"), QStringLiteral("success"));
-    addMessage(message);
-    showOperationWidget();
-    refreshOperationElapsed();
-    scheduleOperationHide(6000);
+    endOperation(message, true);
 }
 
 void CustomStatusBar::failOperation(const QString &message)
 {
-    ensureOperationWidget();
-    operationTimer->stop();
-    operationProgressBar->setRange(0, 100);
-    operationProgressBar->setValue(qBound(0, operationProgressBar->value(), 100));
-    operationTitleLabel->setText(tr("Failed"));
-    operationDetail = message;
-    setSummaryState(tr("Failed"), QStringLiteral("error"));
+    endOperation(message, false);
+}
+
+void CustomStatusBar::endOperation(const QString &message, bool success)
+{
+    if (operationWidget) {
+        operationTimer->stop();
+        operationWidget->hide();
+        updateGeometry();
+    }
     addMessage(message);
-    showOperationWidget();
-    refreshOperationElapsed();
-    scheduleOperationHide(12000);
+    setSummaryState(success ? tr("Done") : tr("Failed"),
+                    success ? QStringLiteral("success") : QStringLiteral("error"));
 }
 
 void CustomStatusBar::ensureOperationWidget()
@@ -301,41 +383,35 @@ void CustomStatusBar::ensureOperationWidget()
     operationWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     operationTitleLabel = new QLabel(operationWidget);
-    operationTitleLabel->setWordWrap(true);
     operationTitleLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    operationTitleLabel->setMinimumWidth(120);
+    operationTitleLabel->setMinimumWidth(92);
     operationTitleLabel->setMaximumWidth(220);
-    operationTitleLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    operationTitleLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
 
     operationDetailLabel = new QLabel(operationWidget);
-    operationDetailLabel->setWordWrap(true);
-    operationDetailLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    operationDetailLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    enablePathOpening(operationDetailLabel);
-    operationDetailLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    operationDetailLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
+    operationCountLabel = new QLabel(operationWidget);
+    operationCountLabel->setObjectName("operationCount");
     operationProgressBar = new QProgressBar(operationWidget);
+    operationProgressBar->setObjectName("operationProgress");
     operationProgressBar->setTextVisible(false);
     operationProgressBar->setMinimumWidth(120);
-    operationProgressBar->setMaximumWidth(260);
-    operationProgressBar->setFixedHeight(14);
+    const int scale = UiScale::workspacePercent(window()->width());
+    for (auto *label : {operationTitleLabel, operationCountLabel, operationDetailLabel})
+        label->setFont(UiScale::uiFont(scale));
+    operationProgressBar->setFixedHeight(UiScale::px(10, scale));
 
-    QGridLayout *operationLayout = new QGridLayout(operationWidget);
-    operationLayout->setContentsMargins(6, 4, 6, 4);
-    operationLayout->setHorizontalSpacing(8);
-    operationLayout->setVerticalSpacing(4);
-    operationLayout->addWidget(operationTitleLabel, 0, 0, 2, 1);
-    operationLayout->addWidget(operationProgressBar, 0, 1, Qt::AlignVCenter);
-    operationLayout->addWidget(operationDetailLabel, 1, 1);
-    operationLayout->setColumnStretch(0, 0);
-    operationLayout->setColumnStretch(1, 1);
+    auto *operationLayout = new QHBoxLayout(operationWidget);
+    operationLayout->setContentsMargins(10, 0, 10, 5);
+    operationLayout->setSpacing(12);
+    operationLayout->addWidget(operationTitleLabel);
+    operationLayout->addWidget(operationProgressBar, 1);
+    operationLayout->addWidget(operationCountLabel);
+    operationLayout->addWidget(operationDetailLabel);
 
     operationTimer = new QTimer(this);
     connect(operationTimer, &QTimer::timeout, this, &CustomStatusBar::refreshOperationElapsed);
-
-    operationHideTimer = new QTimer(this);
-    operationHideTimer->setSingleShot(true);
-    connect(operationHideTimer, &QTimer::timeout, operationWidget, &QWidget::hide);
 
     mainLayout->insertWidget(1, operationWidget);
     operationWidget->hide();
@@ -357,36 +433,19 @@ void CustomStatusBar::refreshOperationElapsed()
     }
 
     const qint64 elapsedSeconds = operationElapsed.isValid() ? operationElapsed.elapsed() / 1000 : 0;
-    setPathAwareText(
-        operationDetailLabel,
-        tr("%1 | elapsed %2s").arg(operationDetail).arg(elapsedSeconds));
-
-    if (operationTimer != nullptr
-        && operationTimer->isActive()
-        && operationProgressBar != nullptr
-        && operationProgressBar->value() < 92) {
-        operationProgressBar->setRange(0, 100);
-        const int current = operationProgressBar->value();
-        const int step = current < 55 ? 2 : 1;
-        operationProgressBar->setValue(qMin(92, current + step));
-    }
+    operationDetailLabel->setText(tr("Elapsed %1s").arg(elapsedSeconds));
 }
 
 void CustomStatusBar::setSummaryState(const QString &label, const QString &state)
 {
-    if (summaryBadgeLabel == nullptr) {
+    if (!summaryBadgeLabel || summaryBadgeLabel->property("state").toString() == state) {
         return;
     }
     summaryBadgeLabel->setText(label);
     summaryBadgeLabel->setProperty("state", state);
+    const auto badgeFont = summaryBadgeLabel->font();
     summaryBadgeLabel->style()->unpolish(summaryBadgeLabel);
     summaryBadgeLabel->style()->polish(summaryBadgeLabel);
+    summaryBadgeLabel->setFont(badgeFont);
     summaryBadgeLabel->update();
-}
-
-void CustomStatusBar::scheduleOperationHide(int milliseconds)
-{
-    if (operationHideTimer != nullptr) {
-        operationHideTimer->start(qMax(0, milliseconds));
-    }
 }

@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QFileDialog>
 #include <QKeySequence>
+#include <QPlainTextEdit>
 #include <QSizePolicy>
 #include <QToolButton>
 
@@ -29,7 +30,6 @@ QToolButton *createWorkspaceToolButton(QWidget *parent,
     button->setText(text);
     button->setToolTip(toolTip);
     button->setAutoRaise(false);
-    button->setMinimumSize(58, 28);
     return button;
 }
 } // namespace
@@ -74,10 +74,11 @@ void MainWindow::createActions()
 
     /******** "保存"动作 *********/
     saveAction = new QAction(QIcon(QDir::toNativeSeparators(":/save.png")), tr("&Save"), this);
-    saveAction->setShortcut(tr("Ctrl+S"));
     saveAction->setShortcuts(QKeySequence::Save);
     saveAction->setStatusTip(tr("Save a file"));
-    connect(saveAction, SIGNAL(triggered()), this, SLOT( slotSave() ));
+    connect(saveAction, &QAction::triggered, this, &MainWindow::slotSave);
+    connect(verilogSourceEditor, &QPlainTextEdit::modificationChanged, this, &MainWindow::updateUi);
+    verilogSourceEditor->addAction(saveAction);
 
     /******** "另存为"动作 *********/
     saveAsAction = new QAction(QIcon(QDir::toNativeSeparators(":/save.png")), tr("Save&As"), this);
@@ -85,55 +86,29 @@ void MainWindow::createActions()
     saveAsAction->setStatusTip(tr("Save as a file"));
     connect(saveAsAction, &QAction::triggered, this, &MainWindow::slotSaveAs);
 
-    /******** "复制"动作 *********/
-    copyAction = new QAction(QIcon(QDir::toNativeSeparators(":/copy.png")), tr("&Copy"), this);
-    copyAction->setShortcut(tr("Ctrl+C"));
-    copyAction->setShortcuts(QKeySequence::Copy);
-    copyAction->setStatusTip(tr("copy file"));
-    connect(copyAction, &QAction::triggered, this, &MainWindow::slotCopyItems);
+    createEditActions();
 
-    /******** "剪切"动作 *********/
-    cutAction = new QAction(QIcon(QDir::toNativeSeparators(":/cut.png")), tr("&Cut"), this);
-    cutAction->setShortcut(tr("Ctrl+X"));
-    cutAction->setShortcuts(QKeySequence::Cut);
-    cutAction->setStatusTip(tr("cut file"));
-    connect(cutAction, &QAction::triggered, this, &MainWindow::slotCutItems);
+    toggleCellGridAction = new QAction(tr("Grid"), this);
+    toggleCellGridAction->setObjectName("cellGrid");
+    toggleCellGridAction->setCheckable(true);
+    toggleCellGridAction->setToolTip(tr("Show or hide cell grid lines"));
+    toggleCellGridAction->setStatusTip(toggleCellGridAction->toolTip());
+    connect(toggleCellGridAction, &QAction::toggled, view, &QCADView::setCellGridVisible);
 
-    /******** "剪切"动作 *********/
-    pasteAction = new QAction(QIcon(QDir::toNativeSeparators(":/paste.png")), tr("&Paste"), this);
-    pasteAction->setShortcut(tr("Ctrl+V"));
-    pasteAction->setShortcuts(QKeySequence::Paste);
-    pasteAction->setStatusTip(tr("paste file"));
-    connect(pasteAction, &QAction::triggered, this, &MainWindow::slotPasteItems);
-
-    /******** "删除"动作 *********/
-    deleteAction = new QAction(QIcon(QDir::toNativeSeparators(":/delete.png")), tr("&Delete"), this);
-    deleteAction->setShortcut(tr("Delete"));
-    deleteAction->setStatusTip(tr("delete cell item from scene"));
-    connect(deleteAction, SIGNAL(triggered()), this, SLOT(slotDeleteItem()));
-
-    undoAction = new QAction(tr("&Undo"), this);
-    undoAction->setShortcuts(QKeySequence::Undo);
-    undoAction->setStatusTip(tr("undo last edit"));
-    connect(undoAction, &QAction::triggered, this, &MainWindow::slotUndo);
-
-    redoAction = new QAction(tr("&Redo"), this);
-    redoAction->setShortcuts(QKeySequence::Redo);
-    redoAction->setStatusTip(tr("redo last undone edit"));
-    connect(redoAction, &QAction::triggered, this, &MainWindow::slotRedo);
-
-    /******** "时钟网格视图"动作 *********/
-    toggleClockGridAction = new QAction(tr("Clock Grid"), this);
+    toggleClockGridAction = new QAction(tr("Clock Zones"), this);
+    toggleClockGridAction->setObjectName("clockZones");
     toggleClockGridAction->setCheckable(true);
     toggleClockGridAction->setChecked(true);
-    toggleClockGridAction->setStatusTip(tr("Show or hide clock grid"));
+    toggleClockGridAction->setToolTip(tr("Show or hide clock zones"));
+    toggleClockGridAction->setStatusTip(toggleClockGridAction->toolTip());
     connect(toggleClockGridAction, &QAction::toggled, this, &MainWindow::slotToggleClockGrid);
 
     /******** "高清视图"动作 *********/
-    toggleHighQualityViewAction = new QAction(tr("HD"), this);
+    toggleHighQualityViewAction = new QAction(tr("High-Quality Rendering"), this);
+    toggleHighQualityViewAction->setObjectName(QStringLiteral("highQualityView"));
     toggleHighQualityViewAction->setCheckable(true);
     toggleHighQualityViewAction->setChecked(false);
-    toggleHighQualityViewAction->setStatusTip(tr("Toggle high-quality rendering for the view"));
+    toggleHighQualityViewAction->setStatusTip(tr("Smooth edges and show more cell detail when zoomed out"));
     connect(toggleHighQualityViewAction, &QAction::toggled, this, &MainWindow::slotToggleHighQualityView);
 
     /******** "状态栏视图"动作 *********/
@@ -242,22 +217,7 @@ void MainWindow::createActions()
     SimWithSelective->setShortcut(tr("Ctrl+F"));
     SimWithSelective->setStatusTip(tr("Edit input vectors for selective simulations"));
     connect(SimWithSelective, &QAction::triggered, this, [this] {
-        // Rebuild after renames, deletions and undo, in the same order as QCA export.
-        QVector<QString> names;
-        const auto &fast = scene->fastCellsByLayer();
-        for (int i = 0; i < layers.size(); ++i) {
-            if (scene->hasFastRender() && i < fast.size()) {
-                for (const auto &cell : fast[i])
-                    if (cell.type == CellType::InputCell) names.append(cell.name);
-            } else {
-                for (auto *item : layers[i]) {
-                    const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
-                    if (cell && cell->myCellType == CellType::InputCell)
-                        names.append(QString::fromStdString(simon::name(*cell)));
-                }
-            }
-        }
-        setInputNames(names);
+        refreshInputNames();
         simulationManager->slotSimWithSelective();
     });
 
@@ -265,24 +225,26 @@ void MainWindow::createActions()
     
     /******** "添加元胞层"动作 *********/
     addLayerAction = new QAction(QIcon(QDir::toNativeSeparators(":/addLayerAction.png")), tr("&AddLayer"), this);
-    addLayerAction->setStatusTip(tr("add cell layer"));
+    addLayerAction->setObjectName("addCellLayer");
+    addLayerAction->setToolTip(tr("Add cell layer"));
     connect(addLayerAction, SIGNAL(triggered()), this, SLOT( slotAddLayer() ));
     
     /******** "删除元胞层"动作 *********/
     deleteLayerAction = new QAction(QIcon(QDir::toNativeSeparators(":/deleteLayerAction.png")), tr("&DeleteLayer"), this);
-    deleteLayerAction->setStatusTip(tr("delete cell layer"));
+    deleteLayerAction->setObjectName("deleteCellLayer");
+    deleteLayerAction->setToolTip(tr("Delete current cell layer"));
     connect(deleteLayerAction, SIGNAL(triggered()), this, SLOT( slotDeleteLayer() ));
     
     /******** "layer comboBox" *********/
     layerComboBox = new LayerComboBox(this); 
     layerComboBox->setObjectName(QStringLiteral("layerComboBox"));
-    layerComboBox->setMinimumSize(148, 30);
-    layerComboBox->setMaximumWidth(210);
     connect(layerComboBox, SIGNAL(currentActiveIndex(int)), this, SLOT(slotLayerActiveChanged(int)));
     connect(layerComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(slotLayerActiveChanged(int)));
     
     /******** "clock comboBox" *********/
-    clockComboBox = new QComboBox(this); 
+    clockComboBox = new QComboBox(this);
+    clockComboBox->setObjectName("clockPhase");
+    clockComboBox->setToolTip(tr("Clock phase for placement and selected cells"));
     clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock0.png")), tr("Clock0"), 0);
     clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock1.png")), tr("Clock1"), 1);
     clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock2.png")), tr("Clock2"), 2);
@@ -291,11 +253,6 @@ void MainWindow::createActions()
     connect(clockComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT( slotClockIndexChanged(int) ));
 
     //view mode
-    viewLabel = new QLabel(tr("Mode"));
-    viewLabel->setObjectName(QStringLiteral("viewModeLabel"));
-    viewLabel->setMinimumHeight(28);
-    viewLabel->setStyleSheet(QStringLiteral("background: transparent;"));
-
     selectModeButton = new QToolButton;
     selectModeButton->setText(tr("Select"));
     selectModeButton->setCheckable(true);
@@ -312,7 +269,6 @@ void MainWindow::createActions()
     dragModeButton->setChecked(false);
 
     auto configureViewModeButton = [](QToolButton *button) {
-        button->setMinimumSize(50, 28);
         button->setAutoRaise(false);
     };
     configureViewModeButton(selectModeButton);
@@ -353,6 +309,7 @@ void MainWindow::createActions()
     connect(verilogHandler, &VerilogHandler::operationStarted, this, [enableLayout] { enableLayout(false); });
     connect(verilogHandler, &VerilogHandler::operationFinished, this, [this, enableLayout] {
         enableLayout(true);
+        adaptWorkspace();
         if (!layoutInfoDock->isHidden()) layoutInfoDock->raise();
     });
     connect(verilogHandler, &VerilogHandler::operationFailed, this, [enableLayout] { enableLayout(true); });
@@ -375,7 +332,7 @@ void MainWindow::createActions()
 void MainWindow::createMenus()
 {
     /******** "文件"菜单 *********/
-    fileMenu = menuBar()->addMenu("&File");
+    fileMenu = menuBar()->addMenu(tr("&File"));
     fileMenu->addAction(newAction);
     fileMenu->addAction(openAction);
     fileMenu->addAction(saveAction);
@@ -384,7 +341,7 @@ void MainWindow::createMenus()
     fileMenu->addSeparator();
 
     /******** "编辑"菜单 *********/
-    editMenu = menuBar()->addMenu("&Edit");
+    editMenu = menuBar()->addMenu(tr("&Edit"));
     editMenu->addAction(copyAction);
     editMenu->addAction(cutAction);
     editMenu->addAction(pasteAction);
@@ -394,7 +351,8 @@ void MainWindow::createMenus()
     editMenu->addAction(redoAction);
 
     /******** "视图"菜单 *********/
-    viewMenu = menuBar()->addMenu("&View");
+    viewMenu = menuBar()->addMenu(tr("&View"));
+    viewMenu->addAction(toggleCellGridAction);
     viewMenu->addAction(toggleClockGridAction);
     viewMenu->addAction(toggleHighQualityViewAction);
     viewMenu->addAction(toggleStatusBarAction);
@@ -402,7 +360,7 @@ void MainWindow::createMenus()
     viewMenu->addAction(generateCellLevelLayoutGraph);
 
     /******** "工具"菜单 *********/
-    toolsMenu = menuBar()->addMenu("&Tools");
+    toolsMenu = menuBar()->addMenu(tr("&Tools"));
     if (placeRouteMenu != nullptr) {
         toolsMenu->addMenu(placeRouteMenu);
         toolsMenu->addSeparator();
@@ -432,7 +390,7 @@ void MainWindow::createMenus()
     }
 
     /******** "仿真"菜单 *********/
-    simulationMenu = menuBar()->addMenu("&Simulation");
+    simulationMenu = menuBar()->addMenu(tr("&Simulation"));
     simulationMenu->addAction(startBistableSimAction);
     simulationMenu->addAction(startAcceleratedBistableSimAction);
     simulationMenu->addAction(starBistableSimWithSelectiveAction);
@@ -473,7 +431,7 @@ void MainWindow::createMenus()
 void MainWindow::createToolBars()
 {
     /******** "文件"工具栏 *********/
-    fileTool = addToolBar("File");
+    fileTool = addToolBar(tr("File"));
     fileTool->setObjectName(QStringLiteral("fileToolBar"));
     fileTool->setFloatable(false);
     fileTool->setMovable(false);
@@ -481,9 +439,10 @@ void MainWindow::createToolBars()
     fileTool->addAction(newAction);
     fileTool->addAction(openAction);
     fileTool->addAction(saveAction);
+    fileTool->addSeparator();
 
     /******** "编辑"工具栏 *********/
-    editTool = addToolBar("Edit");
+    editTool = addToolBar(tr("Edit"));
     editTool->setObjectName(QStringLiteral("editToolBar"));
     editTool->setFloatable(false);
     editTool->setMovable(false);
@@ -492,6 +451,7 @@ void MainWindow::createToolBars()
     editTool->addAction(cutAction);
     editTool->addAction(pasteAction);
     editTool->addAction(deleteAction);
+    editTool->addSeparator();
     editTool->addAction(undoAction);
     editTool->addAction(redoAction);
 
@@ -513,38 +473,40 @@ void MainWindow::createToolBars()
     ioContractionCheckBox->setObjectName(QStringLiteral("workspaceIoContractCheckBox"));
     ioContractionCheckBox->setToolTip(
         tr("Checked: contract IO stems and remove obsolete crossovers; unchecked: restore the original layout"));
-    ioContractionCheckBox->setMinimumWidth(ioContractionCheckBox->sizeHint().width() + 8);
     connect(ioContractionCheckBox, &QCheckBox::toggled,
             this, [this](bool checked) {
                 setCellLevelIoContractionEnabled(checked);
             });
 
-    /******** central workspace toolbar *********/
-    addToolBarBreak(Qt::TopToolBarArea);
-    workspaceTool = addToolBar("Workspace");
-    workspaceTool->setObjectName(QStringLiteral("workspaceToolBar"));
-    workspaceTool->setAllowedAreas(Qt::TopToolBarArea | Qt::BottomToolBarArea);
-    workspaceTool->setFloatable(false);
-    workspaceTool->setMovable(false);
-    workspaceTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     editTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     editTool->addWidget(createToolbarSpacer(editTool));
     editTool->addWidget(ioContractionCheckBox);
     editTool->addWidget(encodeButton);
     editTool->addWidget(structureButton);
-    editTool->addSeparator();
-    editTool->addWidget(placeRouteButton);
-    workspaceTool->addWidget(viewLabel);
+
+    // Equal spacers center the workflow independently of the side panels.
+    addToolBarBreak(Qt::TopToolBarArea);
+    workspaceTool = addToolBar(tr("Workspace"));
+    workspaceTool->setObjectName(QStringLiteral("workspaceToolBar"));
+    workspaceTool->setAllowedAreas(Qt::TopToolBarArea | Qt::BottomToolBarArea);
+    workspaceTool->setFloatable(false);
+    workspaceTool->setMovable(false);
+    workspaceTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
     workspaceTool->addWidget(selectModeButton);
     workspaceTool->addWidget(insertModeButton);
     workspaceTool->addWidget(dragModeButton);
+    workspaceTool->addSeparator();
+    workspaceTool->addAction(toggleCellGridAction);
     workspaceTool->addAction(toggleClockGridAction);
-    workspaceTool->addAction(toggleHighQualityViewAction);
-    workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
+    workspaceTool->addWidget(clockComboBox);
+    workspaceTool->addSeparator();
     workspaceTool->addAction(addLayerAction);
     workspaceTool->addAction(deleteLayerAction);
     workspaceTool->addWidget(layerComboBox);
-    workspaceTool->addWidget(clockComboBox);
+    workspaceTool->addSeparator();
+    workspaceTool->addWidget(placeRouteButton);
+    workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
 
     layersTool = workspaceTool;
     clockTool = workspaceTool;

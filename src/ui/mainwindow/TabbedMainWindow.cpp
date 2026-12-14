@@ -10,8 +10,12 @@
 #include <QDropEvent>
 #include <QEvent>
 #include <QFileInfo>
+#include <QLabel>
 #include <QPointer>
 #include <QScreen>
+#include <QMenuBar>
+#include <QTabBar>
+#include "ui/UiScale.h"
 #include <QSize>
 #include <QTimer>
 #include <QWindow>
@@ -31,21 +35,9 @@ const QScreen *screenForWidget(const QWidget *widget)
 
 QSize initialMainWindowSize(const QScreen *screen)
 {
-    constexpr double kPreferredWidthRatio = 0.92;
-    constexpr double kPreferredHeightRatio = 0.90;
-    const QSize minimumComfortSize(1100, 720);
-    if (screen == nullptr) {
-        return QSize(1680, 980);
-    }
-
-    const QRect available = screen->availableGeometry();
-    const int availableWidth = qMax(1, available.width());
-    const int availableHeight = qMax(1, available.height());
-    const int width = qMax(qMin(minimumComfortSize.width(), availableWidth),
-                           static_cast<int>(availableWidth * kPreferredWidthRatio));
-    const int height = qMax(qMin(minimumComfortSize.height(), availableHeight),
-                            static_cast<int>(availableHeight * kPreferredHeightRatio));
-    return QSize(width, height);
+    const QSize available = screen ? screen->availableGeometry().size() : QSize(1440, 900);
+    return QSize(qMin(UiScale::px(1560), qRound(available.width() * 0.90)),
+                 qMin(UiScale::px(980), qRound(available.height() * 0.88)));
 }
 
 void centerWindowOnScreen(QWidget *window, const QScreen *screen)
@@ -66,8 +58,21 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(tr("iFCN — FCN/QCA Layout Designer"));
+    auto *logo = new QLabel(menuBar());
+    logo->setObjectName("applicationLogo");
+    logo->setAlignment(Qt::AlignCenter);
+    logo->setAccessibleName("iFCN");
+    menuBar()->setCornerWidget(logo, Qt::TopLeftCorner);
     tabWidget = new QTabWidget(this);
     tabWidget->setMovable(true);
+    tabWidget->setElideMode(Qt::ElideMiddle);
+    tabWidget->setUsesScrollButtons(true);
+    tabWidget->setObjectName("editorTabs");
+    connect(tabWidget, &QTabWidget::currentChanged, this, [this](int) {
+        menuBar()->clear();
+        auto *editor = qobject_cast<MainWindow *>(tabWidget->currentWidget());
+        if (editor) menuBar()->addActions(editor->menuBar()->actions());
+    });
     tabWidget->setTabsClosable(true);
     tabWidget->setDocumentMode(true);
     tabWidget->setAcceptDrops(true);
@@ -94,8 +99,40 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
     const QScreen *targetScreen = screenForWidget(this);
     const QSize initialSize = initialMainWindowSize(targetScreen);
     resize(initialSize);
-    setMinimumSize(qMin(1080, initialSize.width()), qMin(680, initialSize.height()));
+    setMinimumSize(qMin(620, initialSize.width()), qMin(400, initialSize.height()));
     centerWindowOnScreen(this, targetScreen);
+    UiScale::onChanged(this, [this] { updateWindowFont(); });
+}
+
+void TabbedMainWindow::updateWindowFont()
+{
+    const int scale = UiScale::workspacePercent(width());
+    const auto text = UiScale::uiFont(scale);
+    const bool compact = scale != UiScale::percent();
+    auto *logo = qobject_cast<QLabel *>(menuBar()->cornerWidget(Qt::TopLeftCorner));
+    const int side = UiScale::px(compact ? 21 : 26, scale);
+    const int height = side + UiScale::px(compact ? 2 : 6, scale);
+    if (logo && logo->height() != height) {
+        logo->setFixedSize(UiScale::px(compact ? 30 : 42, scale), height);
+        logo->setPixmap(QIcon(":/icons/ifcn-small.png").pixmap(QSize(side, side)));
+    }
+    const auto menuStyle = compact ? UiScale::style("QMenuBar::item { padding: 4px 10px; }", scale) : QString();
+    const auto tabStyle = compact ? UiScale::style(
+        "QTabBar::tab { padding: 5px 12px; }"
+        "QTabBar::close-button { width: 14px; height: 14px; }", scale) : QString();
+    if (menuBar()->styleSheet() != menuStyle) menuBar()->setStyleSheet(menuStyle);
+    if (tabWidget->tabBar()->styleSheet() != tabStyle) tabWidget->tabBar()->setStyleSheet(tabStyle);
+    if (font() != text) setFont(text);
+    // Qt's stylesheet style can keep a widget's application font even when
+    // its parent changes font. Size the two controls outside the editor too.
+    if (menuBar()->font() != text) menuBar()->setFont(text);
+    if (tabWidget->tabBar()->font() != text) tabWidget->tabBar()->setFont(text);
+}
+
+void TabbedMainWindow::resizeEvent(QResizeEvent *event)
+{
+    updateWindowFont();
+    QMainWindow::resizeEvent(event);
 }
 
 TabbedMainWindow::~TabbedMainWindow()
@@ -249,6 +286,7 @@ MainWindow *TabbedMainWindow::addEditorTab(const QString &title)
 {
     MainWindow *editor = new MainWindow(tabWidget);
     editor->setTabHost(this);
+    editor->menuBar()->hide();
 
     int idx = tabWidget->addTab(editor, title);
     tabWidget->setCurrentIndex(idx);

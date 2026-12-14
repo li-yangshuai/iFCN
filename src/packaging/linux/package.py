@@ -83,8 +83,12 @@ def package(stage: Path, version: str, output: Path) -> Path:
             (HERE / "update.py", "usr/lib/ifcn/bin/ifcn-update", 0o755),
             (HERE / "ifcn.desktop", "usr/share/applications/ifcn.desktop", 0o644),
             (HERE / "ifcn.xml", "usr/share/mime/packages/ifcn.xml", 0o644),
-            (HERE.parents[1] / "ui/resources/ui_images/cell.png",
-             "usr/share/icons/hicolor/32x32/apps/ifcn.png", 0o644),
+            (HERE.parents[1] / "ui/resources/icons/ifcn-small.png",
+             "usr/share/icons/hicolor/64x64/apps/ifcn.png", 0o644),
+            (HERE.parents[1] / "ui/resources/icons/ifcn.png",
+             "usr/share/icons/hicolor/512x512/apps/ifcn.png", 0o644),
+            (HERE.parents[1] / "ui/resources/icons/ifcn.svg",
+             "usr/share/icons/hicolor/scalable/apps/ifcn.svg", 0o644),
         ):
             path = root / target
             path.parent.mkdir(parents=True, exist_ok=True)

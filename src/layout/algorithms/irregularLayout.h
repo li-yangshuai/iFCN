@@ -21,6 +21,7 @@ struct IrregularLayoutOptions {
     // Zero leaves the topology size unrestricted. Each prepared topology is
     // checked independently before any placement/routing work starts.
     std::size_t maxCandidateNodes = 0;
+    std::function<bool()> cancelled;
 };
 
 struct IrregularLayoutAttempt {

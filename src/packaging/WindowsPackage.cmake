@@ -15,7 +15,7 @@ endif()
 
 get_filename_component(IFCN_MINGW_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
 get_filename_component(IFCN_MINGW_PREFIX "${IFCN_MINGW_BIN}" DIRECTORY)
-find_program(IFCN_WINDOWS_PYTHON NAMES python3.exe python.exe
+find_program(IFCN_WINDOWS_PYTHON NAMES python.exe python3.exe
     PATHS "${IFCN_MINGW_BIN}" NO_DEFAULT_PATH REQUIRED)
 
 add_executable(ifcn_windows_launcher WIN32

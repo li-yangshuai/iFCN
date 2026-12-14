@@ -147,7 +147,9 @@ def main() -> None:
         for source in directory.glob("*.dll"):
             available[source.name.lower()] = source
     system = Path(os.environ["SystemRoot"]) / "System32"
-    system_names = {path.name.lower() for path in system.glob("*.dll")}
+    # Qt's print support imports WINSPOOL.DRV from Windows itself.
+    system_names = {path.name.lower() for path in system.iterdir()
+                    if path.suffix.lower() in {".dll", ".drv"}}
     pending = [path for path in stage.rglob("*")
                if path.suffix.lower() in {".exe", ".dll", ".pyd"}]
     checked: set[Path] = set()
@@ -188,14 +190,18 @@ def main() -> None:
         raise RuntimeError("Graphviz failed to generate its bundled plugin configuration")
 
     # Copy licenses for the actual native/Python runtime package owners.
-    package_names: set[str] = set()
     pacman = shutil.which("pacman")
     if not pacman:
         raise RuntimeError("MSYS2 pacman is required to collect dependency license notices")
-    for source in owners:
-        native = subprocess.check_output(["cygpath", "-u", str(source)], text=True).strip()
+    # Query multiple files per process to avoid repeatedly loading the MSYS2
+    # database. Keep command lines short enough for Windows.
+    package_names: set[str] = set()
+    paths = sorted(map(str, owners))
+    for start in range(0, len(paths), 48):
+        native = subprocess.check_output(
+            ["cygpath", "-u", *paths[start:start + 48]], text=True).splitlines()
         package_names.update(subprocess.check_output(
-            [pacman, "-Qqo", native], text=True).splitlines())
+            [pacman, "-Qqo", *native], text=True).splitlines())
     versions = subprocess.check_output([pacman, "-Q", *sorted(package_names)], text=True)
     license_dir = stage / "LICENSES/runtime"
     license_dir.mkdir(parents=True, exist_ok=True)

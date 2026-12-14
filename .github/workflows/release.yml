@@ -9,10 +9,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   version:
     runs-on: ubuntu-24.04
@@ -250,6 +246,7 @@ jobs:
 
   publish:
     name: Publish verified release
+    concurrency: desktop-release-${{ github.ref }}
     needs: [linux, windows, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04

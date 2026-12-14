@@ -1,6 +1,12 @@
 # Install application/runtime files and the curated examples/documentation.
 # Build trees, regression executables, and generated fixtures stay out of packages.
-install(TARGETS fcnx_gui RUNTIME DESTINATION bin BUNDLE DESTINATION .)
+# CMake determines the target kind when install() is declared.
+if(APPLE)
+    include("${PROJECT_SOURCE_DIR}/src/packaging/MacPackage.cmake")
+    install(TARGETS fcnx_gui BUNDLE DESTINATION .)
+else()
+    install(TARGETS fcnx_gui RUNTIME DESTINATION bin)
+endif()
 
 foreach(IFCN_RUNTIME_TOOL IN ITEMS
         ifcn_mapping_metrics
@@ -67,7 +73,5 @@ set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
 
 if(WIN32)
     include("${PROJECT_SOURCE_DIR}/src/packaging/WindowsPackage.cmake")
-elseif(APPLE)
-    include("${PROJECT_SOURCE_DIR}/src/packaging/MacPackage.cmake")
 endif()
 include(CPack)

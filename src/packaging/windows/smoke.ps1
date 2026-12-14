@@ -32,6 +32,8 @@ if ($ExpectedVersion -and $version -ne "iFCN $ExpectedVersion") {
 Write-Output $version
 & "$package\bin\fcnx_gui.exe" --check-tls
 if ($LASTEXITCODE -ne 0) { throw 'Packaged Qt cannot use TLS' }
+'digraph G { a -> b }' | & "$package\bin\dot.exe" -Tplain
+if ($LASTEXITCODE -ne 0) { throw 'Packaged Graphviz cannot render a graph' }
 & "$package\runtime\python\bin\python.exe" -c 'import numpy, scipy, scipy.optimize, matplotlib.pyplot, networkx; from lib import iFCN_Lab; print("Bundled Python and native extension imported")'
 if ($LASTEXITCODE -ne 0) { throw 'Bundled classical backend import failed' }
 
@@ -72,11 +74,11 @@ while (!(Test-Path "$evidence\windows-launcher.png") -and (Get-Date) -lt $deadli
     Start-Sleep -Milliseconds 200
 }
 if (!(Test-Path "$evidence\windows-launcher.png")) { throw 'Root launcher did not render the circuit' }
+# Release file handles before moving the portable directory or upgrading in place.
+Get-Process -Name fcnx_gui -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq "$package\bin\fcnx_gui.exe" } |
+    Wait-Process -Timeout 30
 if ($InstallerPath) {
-    # The app launched through iFCN.exe above may still be winding down.
-    Get-Process -Name fcnx_gui -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq "$package\bin\fcnx_gui.exe" } |
-        Wait-Process -Timeout 30
     $env:IFCN_UI_SCREENSHOT = "$evidence\windows-upgrade.png"
     $parent = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
         -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 2' -PassThru -WindowStyle Hidden

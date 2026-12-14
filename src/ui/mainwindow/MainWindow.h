@@ -21,16 +21,16 @@
 #include <QButtonGroup>
 #include <QLabel>
 #include "ui/items/QCADClockScheme.h"
-#include <simon/simon.hpp>
+#include <simulation/simon.hpp>
 #include <QTableWidget>
 #include <QSet>
 #include "ui/widgets/waveformwindow.h"
-#include "controllers/SimulationManager.h"
+#include "simulation/SimulationManager.h"
 #include <QPainter>
 #include <QPair>
-#include "controllers/VerilogHandler.h"
-#include "controllers/GateLevelMapping.h"
-#include "controllers/CellLevelIoContraction.h"
+#include "layout/VerilogHandler.h"
+#include "mapping/GateLevelMapping.h"
+#include "mapping/CellLevelIoContraction.h"
 #include "ui/widgets/CustomStatusBar.h"
 
 using namespace fcngraph;
@@ -69,6 +69,7 @@ public:
         void endSceneBatchUpdate(bool recenter = true);
         void setInputNames(const QVector<QString> &names);
         QString currentFilePath() const;
+        bool maybeSave();
         void setHighQualityMode(bool on);
         void setTabHost(TabbedMainWindow *host);
         void pushUndoSnapshot();
@@ -118,7 +119,9 @@ private:
         void restoreDockContent(QDockWidget *dock, QDialog **floatWindowPtr);
         void closeDockContent(QDockWidget *dock, QDialog **floatWindowPtr);
         bool currentCanvasHasItemsOrData() const;
-        void clearCanvasAndMappingData();
+        void configureLayout(LayoutMethod method);
+        LayoutOptions layoutOptions;
+        EnergySettings energySettings;
         QString writeVerilogSourceRunFile(QString *errorMessage) const;
         QWidget* createCellWidget(const QString &text, CellType type);
         QWidget* createClockSchemeWidget(const QString &text, const QString &image);
@@ -261,6 +264,8 @@ private:
         GateLevelMapping *gateLevelMapping;
 
 private:
+        void writeQcaDesign(QTextStream &out) const;
+        QString createAnalysisSnapshot(QString &sourceFileName);
         bool prepareSimulationInput();
         void initialDesign();           //初始化layer[0]
         bool shouldMapIfcnFile(const QString &fileName) const;
@@ -268,7 +273,6 @@ private:
         void setCurrentFile(const QString &fileName);   //保存文件名并setDirty(false)
         QString defaultQcaSavePath() const;
         void openLayoutFilePath(const QString &fileName);
-        bool maybeSave();   //判断文档是否保存
 
         /********初始化数据********/
         QString curFile;    //文件名存储
@@ -395,10 +399,7 @@ private slots:
         void onSimulationFinished(const QString &resultFile);
         void onSimulationFailed(const QString &message);
         void slotEnergyAnalysis();
-        void onEnergyAnalysisFinished(const QString &message,
-                                      const QString &waveformFile,
-                                      const QString &reportFile,
-                                      const QString &distributionImage);
+        void onEnergyAnalysisFinished(const EnergyReport &report);
         void onEnergyAnalysisFailed(const QString &message);
 
         void viewModeChange();

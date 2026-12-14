@@ -1,4 +1,4 @@
-#include <simon/OrderedInteractionGraph.hpp>
+#include <simulation/OrderedInteractionGraph.hpp>
 
 #include <filesystem>
 #include <iostream>

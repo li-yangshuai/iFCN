@@ -1,5 +1,5 @@
-#include <autopr/algorithms/irregularLayout.h>
-#include <autopr/graph/circuitGraph.h>
+#include <layout/algorithms/irregularLayout.h>
+#include <parsing/circuitGraph.h>
 #include <chrono>
 #include <filesystem>
 #include <fstream>

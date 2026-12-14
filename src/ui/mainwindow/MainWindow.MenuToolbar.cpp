@@ -1,12 +1,15 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/widgets/AlgorithmReferencesDialog.h"
+#include "ui/widgets/UpdateDialog.h"
+#include "ui/widgets/LayoutDialog.h"
 #include <QMenuBar>
 #include <QDockWidget>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileDialog>
 #include <QKeySequence>
 #include <QSizePolicy>
-#include <QTemporaryFile>
 #include <QToolButton>
 
 namespace {
@@ -33,32 +36,15 @@ QToolButton *createWorkspaceToolButton(QWidget *parent,
 
 bool MainWindow::prepareSimulationInput()
 {
-    QTemporaryFile snapshot(
-            QDir::temp().filePath(QStringLiteral("ifcn_simulation_XXXXXX.qca")));
-    snapshot.setAutoRemove(false);
-    if (!snapshot.open()) {
-        printToStatusBar(tr("Simulation failed: cannot create a temporary QCA snapshot."));
+    if (!currentSceneCellCount()) {
+        onSimulationFailed(tr("Place QCA cells or map a layout before starting a simulation."));
         return false;
     }
-
-    const QString snapshotFileName = snapshot.fileName();
-    snapshot.close();
-    if (!saveFile(snapshotFileName, false, false)) {
-        QFile::remove(snapshotFileName);
-        return false;
-    }
-
-    QString resultBasePath;
-    if (!curFile.isEmpty() && curFile != tr("Unnamed")) {
-        const QFileInfo sourceInfo(curFile);
-        resultBasePath = sourceInfo.absoluteDir().filePath(
-                sourceInfo.completeBaseName());
-    } else {
-        const QFileInfo snapshotInfo(snapshotFileName);
-        resultBasePath = snapshotInfo.absoluteDir().filePath(
-                QStringLiteral("untitled_") + snapshotInfo.completeBaseName());
-    }
-
+    QString sourceFileName;
+    const QString snapshotFileName = createAnalysisSnapshot(sourceFileName);
+    if (snapshotFileName.isEmpty()) return false;
+    const QFileInfo sourceInfo(sourceFileName);
+    const QString resultBasePath = sourceInfo.dir().filePath(sourceInfo.completeBaseName());
     if (!simulationManager->setSimulationInputFile(
                 snapshotFileName, resultBasePath, snapshotFileName)) {
         QFile::remove(snapshotFileName);
@@ -252,10 +238,28 @@ void MainWindow::createActions()
     energyAnalysisAction->setStatusTip(tr("Start Energy Analysis"));
     connect(energyAnalysisAction, &QAction::triggered, this, &MainWindow::slotEnergyAnalysis);
 
-    SimWithSelective = new QAction(tr("&SimWithSelective"), this);
+    SimWithSelective = new QAction(tr("Edit Input &Vectors…"), this);
     SimWithSelective->setShortcut(tr("Ctrl+F"));
-    SimWithSelective->setStatusTip(tr("SimWithSelective"));
-    connect(SimWithSelective, &QAction::triggered, simulationManager, &SimulationManager::slotSimWithSelective);
+    SimWithSelective->setStatusTip(tr("Edit input vectors for selective simulations"));
+    connect(SimWithSelective, &QAction::triggered, this, [this] {
+        // Rebuild after renames, deletions and undo, in the same order as QCA export.
+        QVector<QString> names;
+        const auto &fast = scene->fastCellsByLayer();
+        for (int i = 0; i < layers.size(); ++i) {
+            if (scene->hasFastRender() && i < fast.size()) {
+                for (const auto &cell : fast[i])
+                    if (cell.type == CellType::InputCell) names.append(cell.name);
+            } else {
+                for (auto *item : layers[i]) {
+                    const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
+                    if (cell && cell->myCellType == CellType::InputCell)
+                        names.append(QString::fromStdString(simon::name(*cell)));
+                }
+            }
+        }
+        setInputNames(names);
+        simulationManager->slotSimWithSelective();
+    });
 
     connect(this, &MainWindow::savedinputname, simulationManager, &SimulationManager::slotSavedinputname);
     
@@ -325,67 +329,33 @@ void MainWindow::createActions()
     connect(insertModeButton, &QToolButton::toggled, this, &MainWindow::viewModeChange);
     connect(dragModeButton, &QToolButton::toggled, this, &MainWindow::viewModeChange);
 
-    // verilog parse
-    // thread = new QThread(this);
-    // verilogHandler->moveToThread(thread);
-
     placeRouteMenu = new QMenu(tr("Place && Route"), this);
-
-    placeRouteMenu->addSection(tr("Layout && Routing"));
-
-    auto *heuristicAction = placeRouteMenu->addAction(tr("Heuristic P&&R"));
-    heuristicAction->setStatusTip(tr("Run heuristic placement and routing"));
-    connect(heuristicAction, &QAction::triggered,
-            verilogHandler, &VerilogHandler::handleParseVerilogFile);
-
-    auto *normalGraphAction = placeRouteMenu->addAction(tr("2DDWave Fixed-Clock P&&R"));
-    normalGraphAction->setStatusTip(
-        tr("Run Normal Graph Draw under the fixed, full-coverage 2DDWave clock template"));
-    connect(normalGraphAction, &QAction::triggered,
-            verilogHandler, &VerilogHandler::handleNormalGraphDrawLayout);
-
-    auto *graphAction = placeRouteMenu->addAction(tr("Irregular-Clock Graph P&&R (recommended)"));
-    graphAction->setStatusTip(
-        tr("Select the smallest legal irregular-clock layout using shared routing, physical mapping checks, and compaction"));
-    connect(graphAction, &QAction::triggered,
-            verilogHandler, &VerilogHandler::handleGraphRender);
+    for (const auto method : LayoutMethods::all) {
+        if (method == LayoutMethods::combinational.front()) placeRouteMenu->addSection(tr("Combinational"));
+        if (method == LayoutMethods::sequential.front()) placeRouteMenu->addSection(tr("Sequential"));
+        auto *action = placeRouteMenu->addAction(LayoutMethods::icon(method), LayoutMethods::title(method));
+        action->setStatusTip(LayoutMethods::description(method));
+        connect(action, &QAction::triggered, this, [this, method] { configureLayout(method); });
+    }
 
     placeRouteButton = new QToolButton(this);
     placeRouteButton->setObjectName(QStringLiteral("primaryAlgorithmButton"));
-    placeRouteButton->setDefaultAction(graphAction);
-    placeRouteButton->setText(tr("Irregular-Clock Graph P&&R"));
+    placeRouteButton->setText(tr("Place && Route"));
     placeRouteButton->setMenu(placeRouteMenu);
     placeRouteButton->setPopupMode(QToolButton::MenuButtonPopup);
-    placeRouteButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    placeRouteButton->setMinimumWidth(156);
-    placeRouteButton->setToolTip(tr("Run Irregular-Clock Graph P&R; use the arrow for Heuristic or fixed-clock 2DDWave P&R"));
-    connect(verilogHandler, &VerilogHandler::operationStarted,
-            placeRouteButton, [this](const QString &, const QString &) {
-        if (placeRouteButton != nullptr) {
-            placeRouteButton->setEnabled(false);
-        }
-        if (placeRouteMenu != nullptr) {
-            placeRouteMenu->menuAction()->setEnabled(false);
-        }
+    placeRouteButton->setToolTip(tr("Choose a layout method and configure a Verilog run"));
+    connect(placeRouteButton, &QToolButton::clicked, this, &MainWindow::slotGenerateFromVerilogSource);
+    const auto enableLayout = [this](bool enabled) {
+        placeRouteButton->setEnabled(enabled);
+        placeRouteMenu->menuAction()->setEnabled(enabled);
+        view->setStartPanelEnabled(enabled && currentMode == EditMode::Select);
+    };
+    connect(verilogHandler, &VerilogHandler::operationStarted, this, [enableLayout] { enableLayout(false); });
+    connect(verilogHandler, &VerilogHandler::operationFinished, this, [this, enableLayout] {
+        enableLayout(true);
+        if (!layoutInfoDock->isHidden()) layoutInfoDock->raise();
     });
-    connect(verilogHandler, &VerilogHandler::operationFinished,
-            placeRouteButton, [this](const QString &) {
-        if (placeRouteButton != nullptr) {
-            placeRouteButton->setEnabled(true);
-        }
-        if (placeRouteMenu != nullptr) {
-            placeRouteMenu->menuAction()->setEnabled(true);
-        }
-    });
-    connect(verilogHandler, &VerilogHandler::operationFailed,
-            placeRouteButton, [this](const QString &) {
-        if (placeRouteButton != nullptr) {
-            placeRouteButton->setEnabled(true);
-        }
-        if (placeRouteMenu != nullptr) {
-            placeRouteMenu->menuAction()->setEnabled(true);
-        }
-    });
+    connect(verilogHandler, &VerilogHandler::operationFailed, this, [enableLayout] { enableLayout(true); });
 
     // cell-level layout graph generation
     generateCellLevelLayoutGraph = new QAction(QIcon(QDir::toNativeSeparators(":/cameraColor.png")), tr("Save cell-level layout"), this);
@@ -466,14 +436,38 @@ void MainWindow::createMenus()
     simulationMenu->addAction(startBistableSimAction);
     simulationMenu->addAction(startAcceleratedBistableSimAction);
     simulationMenu->addAction(starBistableSimWithSelectiveAction);
-    // simulationMenu = menuBar()->addMenu("&Coherence Simulation");
+    simulationMenu->addSeparator();
     simulationMenu->addAction(startCoherenceSimAction);
     simulationMenu->addAction(startAcceleratedCoherenceSimAction);
     simulationMenu->addAction(startCoherenceSimWithSelectiveAction);
-    // simulationMenu = menuBar()->addMenu("&Energy Analysis");
+    simulationMenu->addSeparator();
     simulationMenu->addAction(energyAnalysisAction);
 
     simulationMenu->addAction(SimWithSelective);
+    simulationMenu->addSeparator();
+    auto *openWave = simulationMenu->addAction(tr("Open Waveform…"));
+    openWave->setObjectName("openWaveform");
+    connect(openWave, &QAction::triggered, this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, tr("Open waveform"), {},
+                                                       tr("Simulation results (*.rst)"));
+        if (!path.isEmpty()) onSimulationFinished(path);
+    });
+
+    auto *help = menuBar()->addMenu(tr("&Help"));
+    help->setObjectName("helpMenu");
+    auto *updates = help->addAction(tr("Check for Updates…"));
+    updates->setObjectName("checkForUpdates");
+    updates->setStatusTip(tr("Check GitHub for a newer stable release of iFCN"));
+    connect(updates, &QAction::triggered, this, [this] {
+        UpdateDialog::check(window());
+    });
+    auto *references = help->addAction(tr("Algorithm References…"));
+    references->setObjectName("algorithmReferences");
+    references->setStatusTip(tr("Find papers, copy citations and open the iFCN source code"));
+    connect(references, &QAction::triggered, this, [this] {
+        AlgorithmReferencesDialog dialog(this);
+        dialog.exec();
+    });
 }
 
 void MainWindow::createToolBars()
@@ -519,7 +513,7 @@ void MainWindow::createToolBars()
     ioContractionCheckBox->setObjectName(QStringLiteral("workspaceIoContractCheckBox"));
     ioContractionCheckBox->setToolTip(
         tr("Checked: contract IO stems and remove obsolete crossovers; unchecked: restore the original layout"));
-    ioContractionCheckBox->setMinimumWidth(100);
+    ioContractionCheckBox->setMinimumWidth(ioContractionCheckBox->sizeHint().width() + 8);
     connect(ioContractionCheckBox, &QCheckBox::toggled,
             this, [this](bool checked) {
                 setCellLevelIoContractionEnabled(checked);
@@ -533,24 +527,24 @@ void MainWindow::createToolBars()
     workspaceTool->setFloatable(false);
     workspaceTool->setMovable(false);
     workspaceTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    workspaceTool->addWidget(placeRouteButton);
-    workspaceTool->addWidget(ioContractionCheckBox);
-    workspaceTool->addSeparator();
+    editTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    editTool->addWidget(createToolbarSpacer(editTool));
+    editTool->addWidget(ioContractionCheckBox);
+    editTool->addWidget(encodeButton);
+    editTool->addWidget(structureButton);
+    editTool->addSeparator();
+    editTool->addWidget(placeRouteButton);
     workspaceTool->addWidget(viewLabel);
     workspaceTool->addWidget(selectModeButton);
     workspaceTool->addWidget(insertModeButton);
     workspaceTool->addWidget(dragModeButton);
     workspaceTool->addAction(toggleClockGridAction);
     workspaceTool->addAction(toggleHighQualityViewAction);
-    workspaceTool->addSeparator();
+    workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
     workspaceTool->addAction(addLayerAction);
     workspaceTool->addAction(deleteLayerAction);
     workspaceTool->addWidget(layerComboBox);
     workspaceTool->addWidget(clockComboBox);
-    workspaceTool->addSeparator();
-    workspaceTool->addWidget(encodeButton);
-    workspaceTool->addWidget(structureButton);
-    workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
 
     layersTool = workspaceTool;
     clockTool = workspaceTool;

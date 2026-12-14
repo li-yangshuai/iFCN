@@ -1,5 +1,5 @@
 #include "catch.hpp"
-#include <simon/simon.hpp>
+#include <simulation/simon.hpp>
 #include <cassert>
 
 using namespace simon;

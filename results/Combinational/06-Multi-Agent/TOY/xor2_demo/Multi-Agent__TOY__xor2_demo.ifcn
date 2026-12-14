@@ -1,0 +1,34 @@
+#circuit name: xor2_demo
+#algorithm: multi_agent
+#mapping mode: combinational
+#primary output nodes: 2
+#phase count: 4
+#clock scheme: irregular
+#clock scheme consistency: success
+#layout area: width: 3, height: 5, area: 15
+#physical output check: failed_drc_only
+#source sha256: 32b26243fc74b77e30b9c28ff515ed13cdd62c1035fab1066f32671606f5da9e
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, a, input, (0,0);
+1, b, input, (2,0);
+2, y, and, (1,4);
+3, ifcn_tmp_0, or, (0,3);
+4, ifcn_tmp_1, and, (2,3);
+5, ~ifcn_tmp_1, not, (2,4);
+#nodes info
+#paths info
+### {node1, node2} : path ###
+(0,3): (0,0),(0,1),(0,2),(0,3);
+(0,4): (0,0),(0,1),(0,2),(1,2),(2,2),(2,3);
+(1,3): (2,0),(1,0),(1,1),(1,2),(1,3),(0,3);
+(1,4): (2,0),(1,0),(1,1),(1,2),(1,3),(2,3);
+(3,2): (0,3),(0,4),(1,4);
+(4,5): (2,3),(2,4);
+(5,2): (2,4),(1,4);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x04051526;
+tile(0,1):0x33000000;
+#phase map

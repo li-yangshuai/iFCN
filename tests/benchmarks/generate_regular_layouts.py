@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Regenerate regular-clock TOY layouts with the production heuristic/fixed backends.
+"""Regenerate regular-clock layouts with the production heuristic/fixed backends.
 
 Build heuristic_layout_driver and ifcn_energy_analysis first. The fixed backend
 also requires IFCN_LAYOUT_BINDINGS_DIR (or --bindings-dir) and its ordinary
-Python dependencies. Outputs/logs stay under --output-dir; only accepted IFCN
+Python dependencies. Netlists with more than 11 inputs need z3-solver for
+equivalence checking. Outputs/logs stay under --output-dir; only accepted IFCN
 files are copied to its validated/ subtree. This is structural/source validation,
 not physical-waveform certification. GA randomness has no deterministic seed API.
 """
@@ -17,29 +18,40 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'src/python'))
+sys.path.insert(0, str(ROOT / 'src/layout/python'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ifcn.frontend import normalize_verilog
 from ifcn.layout_validation import dag_from_candidate, export_native_ifcn, validate_candidate
-from ifcn.verify_logic import source_analysis, verify_bytes
-from benchmark_irregular_layout import command_result, qca_interface, read_json, sha256, write_json
+from ifcn.verify_logic import verify_bytes
+from ifcn.verify_sat import verify_sat_bytes
+from benchmark_irregular_layout import (TIMEOUT_GRACE_SECONDS, command_result, qca_interface,
+                                         read_json, sha256, write_json)
 
 PHASES = {
     'USE': ((1, 2, 3, 4), (4, 3, 2, 1), (3, 4, 1, 2), (2, 1, 4, 3)),
     'RES': ((4, 1, 2, 3), (1, 2, 1, 4), (2, 3, 4, 1), (1, 4, 3, 2)),
     '2DDWave': ((1, 2, 3, 4), (2, 3, 4, 1), (3, 4, 1, 2), (4, 1, 2, 3)),
 }
-SCOPE = ('Original-source exhaustive truth (up to 11 inputs), routed geometry, global clock, '
+SAT_LOCK = threading.Lock()
+SCOPE = ('Source equivalence by truth table (up to 11 inputs) or SAT, routed geometry, global clock, '
          'unchanged fixed-phase template, native device mapping DRC, exact QCA terminal labels; '
          'physical waveform behavior is not certified.')
 
 
 def complete_fixed_clock_template(candidate, scheme):
     """Preserve routed phases and fill only the unoccupied regular-clock tiles."""
+    dx, dy = candidate.get('offset_x', 0), candidate.get('offset_y', 0)
+    if any(type(value) is not int or not 0 <= value < 4 for value in (dx, dy)):
+        raise ValueError('Invalid fixed-clock template offset')
+
+    def phase_at(x, y):
+        return PHASES[scheme][(y + dy) % 4][(x + dx) % 4]
+
     used = {(node['x'], node['y']) for node in candidate['nodes']}
     used.update(tuple(point) for route in candidate['routes'] for point in route['path'])
     if not used:
@@ -47,15 +59,14 @@ def complete_fixed_clock_template(candidate, scheme):
     phases = {}
     for cell in candidate['cells']:
         point = cell['x'], cell['y']
-        expected = PHASES[scheme][point[1] % 4][point[0] % 4]
-        if cell['phase'] != expected:
+        if cell['phase'] != phase_at(*point):
             raise ValueError(f'Stored phase at {point} disagrees with the {scheme} clock template')
         phases[point] = cell['phase']
     if not used <= phases.keys():
         raise ValueError('Fixed-clock candidate is missing an occupied tile phase')
     for y in range(min(y for x, y in used), max(y for x, y in used) + 1):
         for x in range(min(x for x, y in used), max(x for x, y in used) + 1):
-            phases.setdefault((x, y), PHASES[scheme][y % 4][x % 4])
+            phases.setdefault((x, y), phase_at(x, y))
     return {**candidate, 'phase_map_scope': 'board',
             'cells': [{'x': x, 'y': y, 'phase': phase}
                       for (x, y), phase in sorted(phases.items())]}
@@ -97,6 +108,19 @@ def environment(args):
     return env
 
 
+def ga_grid_options(args):
+    """Use the GUI's adaptive search unless a manual dimension was given."""
+    if args.ga_width is None and args.ga_height is None:
+        # Let the driver serialize the best valid layout at the search deadline.
+        return ['--auto-grid', '--budget', args.ga_timeout], args.ga_timeout + TIMEOUT_GRACE_SECONDS
+    flags = []
+    if args.ga_width is not None:
+        flags += ['--grid-width', args.ga_width]
+    if args.ga_height is not None:
+        flags += ['--grid-height', args.ga_height]
+    return flags, args.ga_timeout
+
+
 def run_case(item, family, scheme, args, binaries, env):
     directory = args.output_dir / 'cases' / family / scheme / item['case']
     directory.mkdir(parents=True)
@@ -117,13 +141,10 @@ def run_case(item, family, scheme, args, binaries, env):
                        directory / 'normalized.v', directory / 'candidate.json',
                        '--generations', args.ga_generations, '--population', args.ga_population,
                        '--crossover', args.ga_crossover, '--mutation', args.ga_mutation]
-            if args.ga_width:
-                command += ['--grid-width', args.ga_width]
-            if args.ga_height:
-                command += ['--grid-height', args.ga_height]
+            grid_flags, timeout = ga_grid_options(args)
+            command += grid_flags
             if args.ga_stop_after_first:
                 command += ['--stop-after-first']
-            timeout = args.ga_timeout
         else:
             command = [args.python, Path(__file__).resolve(), '--fixed-worker',
                        directory / 'normalized.v', directory, '--seed', args.seed,
@@ -134,6 +155,9 @@ def run_case(item, family, scheme, args, binaries, env):
         if execution['timed_out'] or execution['exit_code'] != 0:
             row['status'] = ('timeout' if execution['timed_out'] else
                              'search_failed' if execution['exit_code'] == 1 else 'process_error')
+            if (family == 'regular_heuristic' and row['status'] == 'search_failed'
+                    and read_json(directory / 'candidate.json').get('timed_out')):
+                row['status'] = 'timeout'
             raise RuntimeError(f"P&R did not complete successfully: {execution['exit_code']}")
         candidate = read_json(directory / 'candidate.json')
         if candidate.get('routed') is not True:
@@ -142,20 +166,24 @@ def run_case(item, family, scheme, args, binaries, env):
         write_json(directory / 'drc.json', validation)
         if not validation['passed']:
             raise ValueError(f"Global validation failed: {validation['errors']}")
-        if not all(cell['phase'] == PHASES[scheme][cell['y'] % 4][cell['x'] % 4]
-                   for cell in candidate['cells']):
-            raise ValueError('Candidate changed the selected fixed-clock template')
+        export_candidate = complete_fixed_clock_template(candidate, scheme)
         dag = dag_from_candidate(candidate, validation)
         write_json(directory / 'routed_dag.json', dag)
-        logic = verify_bytes(raw, json.dumps(dag).encode(), max_inputs=11)
+        if candidate.get('parsed_inputs', 0) > 11:
+            # The Python Z3 bindings share one default context across workers.
+            with SAT_LOCK:
+                logic = verify_sat_bytes(raw, json.dumps(dag).encode())
+        else:
+            logic = verify_bytes(raw, json.dumps(dag).encode(), max_inputs=11)
         write_json(directory / 'logic.json', logic)
         if logic['status'] != 'equivalent':
             raise ValueError(f'Source-DAG truth mismatch: {logic}')
-        export_candidate = complete_fixed_clock_template(candidate, scheme)
         width, height = export_native_ifcn(export_candidate, directory / 'layout.ifcn', family + '_' + scheme)
         used = {(node['x'], node['y']) for node in candidate['nodes']}
         used.update(tuple(point) for route in candidate['routes'] for point in route['path'])
-        origin = min(x for x, y in used), min(y for x, y in used)
+        # This legacy header is the template origin at the cropped top-left tile.
+        origin = (min(x for x, y in used) + candidate.get('offset_x', 0),
+                  min(y for x, y in used) + candidate.get('offset_y', 0))
         path = directory / 'layout.ifcn'
         text = path.read_text().replace('#clock scheme: irregular', '#clock scheme: ' + scheme)
         text += ('#fixed clock template original origin: ' + str(origin) + '\n'
@@ -168,13 +196,12 @@ def run_case(item, family, scheme, args, binaries, env):
         if execution['timed_out'] or execution['exit_code'] != 0:
             raise ValueError('Native physical mapper failed or timed out')
         qca = qca_interface(directory / 'mapped_energy_input.qca', logic)
-        source = source_analysis(raw, max_inputs=11)
-        if set(qca['terminals']['OUTPUT']) != set(source['output_ports']):
+        if set(qca['terminals']['OUTPUT']) != set(logic['output_ports']):
             raise ValueError('Native QCA changed a primary-output label')
         export = args.output_dir / 'validated' / family
         if family == 'regular_heuristic':
             export /= scheme
-        export /= Path(item['source']).relative_to('tests/benchmarks_f').with_suffix('.ifcn')
+        export /= Path(item['source']).relative_to('benchmarks').with_suffix('.ifcn')
         export.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, export)
         row.update(status='validated', eligible_for_examples=True, width=width, height=height,
@@ -182,7 +209,8 @@ def run_case(item, family, scheme, args, binaries, env):
                    fixed_clock_template_unchanged=True, candidate_sha256=sha256(directory / 'candidate.json'),
                    ifcn_sha256=sha256(path), validated_ifcn=str(export),
                    search_parameters={key: candidate.get(key) for key in
-                                      ('generations', 'population', 'parameters', 'grid_width', 'grid_height')})
+                                      ('generations', 'population', 'parameters', 'grid_width', 'grid_height',
+                                       'auto_grid', 'offset_x', 'offset_y', 'attempts', 'budget_seconds')})
     except Exception as error:
         if row['status'] == 'running':
             row['status'] = 'validation_failed'
@@ -205,17 +233,19 @@ def summary(args, rows, planned):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build-dir', type=Path, default=ROOT / 'build-release')
+    parser.add_argument('--build-dir', type=Path, default=ROOT / 'build')
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--python', default=sys.executable, help='Python interpreter with classic layout dependencies')
     parser.add_argument('--bindings-dir', type=Path)
     parser.add_argument('--family', choices=('all', 'regular_heuristic', 'regular_2ddwave'), default='all')
     parser.add_argument('--scheme', choices=tuple(PHASES), help='Limit heuristic schemes; fixed always uses 2DDWave')
-    parser.add_argument('--case', action='append', help='Limit to a case ID, e.g. TOY__xor2_demo; repeatable')
+    parser.add_argument('--case', action='append',
+                        help='Select a benchmark, e.g. MAJ__RCA2 or IWLS93__parity. Repeatable. Defaults to all TOY cases.')
     parser.add_argument('--jobs', type=int, default=4)
-    parser.add_argument('--ga-timeout', type=float, default=60)
-    parser.add_argument('--ga-generations', type=int, default=32)
-    parser.add_argument('--ga-population', type=int, default=64)
+    parser.add_argument('--ga-timeout', type=float, default=60,
+                        help='Automatic grid search budget in seconds, or hard timeout for a manual grid')
+    parser.add_argument('--ga-generations', type=int, default=100)
+    parser.add_argument('--ga-population', type=int, default=100)
     parser.add_argument('--ga-width', type=int, help='Override heuristic board width')
     parser.add_argument('--ga-height', type=int, help='Override heuristic board height')
     parser.add_argument('--ga-crossover', type=float, default=.9)
@@ -262,8 +292,12 @@ def main():
         shutil.copy2(binary, destination)
         binaries[name] = destination
     items = []
-    for path in sorted((ROOT / 'tests/benchmarks_f/TOY').rglob('*.v')):
-        case = 'TOY__' + '__'.join(path.relative_to(ROOT / 'tests/benchmarks_f/TOY').with_suffix('').parts)
+    benchmarks = ROOT / 'benchmarks'
+    for path in sorted(benchmarks.rglob('*.v')):
+        parts = path.relative_to(benchmarks).with_suffix('').parts
+        if parts[0] == 'SEQUENTIAL' or (not args.case and parts[0] != 'TOY'):
+            continue
+        case = '__'.join(parts)
         if args.case and case not in args.case:
             continue
         items.append({'case': case, 'source': str(path.relative_to(ROOT)), 'source_sha256': sha256(path)})
@@ -277,9 +311,9 @@ def main():
         if args.family != 'regular_heuristic':
             tasks.append((item, 'regular_2ddwave', '2DDWave'))
     files = [Path(__file__).resolve(), ROOT / 'tests/HeuristicLayoutDriver.cpp']
-    files += sorted((ROOT / 'src/python/ifcn').glob('*.py'))
+    files += sorted((ROOT / 'src/layout/python/ifcn').glob('*.py'))
     if args.family != 'regular_heuristic':
-        files += sorted((ROOT / 'include/layout_backend/src/algorithm').rglob('*.py'))
+        files += sorted((ROOT / 'src/layout/backend/src/algorithm').rglob('*.py'))
         binding_root = args.bindings_dir or Path(env.get('IFCN_LAYOUT_BINDINGS_DIR', args.build_dir / 'python/lib'))
         files += sorted(binding_root.glob('*.so'))
     before = {str(path): sha256(path) for path in files}

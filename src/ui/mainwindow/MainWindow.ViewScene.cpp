@@ -1,8 +1,12 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/mainwindow/DesignFile.h"
+#include "ui/widgets/LayoutDialog.h"
+#include "layout/FixedClock.h"
+#include "layout/LayoutPaths.h"
 #include "ui/widgets/CircuitSchematicView.h"
 #include "ui/widgets/LayeredStructure3DView.h"
-#include <autopr/algorithms/phase_codec.h>
+#include <layout/algorithms/phase_codec.h>
 #include <QAbstractButton>
 #include <QCheckBox>
 #include <QDir>
@@ -15,10 +19,10 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QFile>
 #include <QFontDatabase>
-#include <QFormLayout>
+#include <QSaveFile>
+#include <QTemporaryDir>
 #include <QMessageBox>
 #include <QPageLayout>
 #include <QPageSize>
@@ -160,6 +164,8 @@ void MainWindow::createViewAndScene()
     // scene->setBackgroundBrush(Qt::black);
     view = new QCADView(this);
     view->setScene(scene);
+    connect(view, &QCADView::layoutRequested, this, &MainWindow::configureLayout);
+    connect(view, &QCADView::openRequested, this, &MainWindow::slotOpen);
     view->resize(800,600);
 
     splitter->addWidget(toolBox);
@@ -554,7 +560,7 @@ QWidget* MainWindow::createLayoutInfoPanel()
     layoutInfoTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     layoutInfoTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     layoutInfoTable->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    layoutInfoTable->setMinimumHeight(180);
+    layoutInfoTable->setMinimumHeight(110);
 
     layout->addLayout(toolbarLayout);
     layout->addWidget(layoutInfoTable, 1);
@@ -665,7 +671,7 @@ void MainWindow::createVerilogSourceDock()
     verilogSourceEditor->setAcceptDrops(true);
     verilogSourceEditor->setToolTip(tr("Edit Verilog source here. Use Ctrl + mouse wheel to zoom text."));
     verilogSourceEditor->setPlaceholderText(
-        tr("Open a Verilog .v file, paste source here, then choose Generate."));
+        tr("Open a .v file or paste Verilog here. Choose Generate to set up a layout."));
     QFont codeFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     codeFont.setPointSize(9);
     verilogSourceEditor->setFont(codeFont);
@@ -841,46 +847,6 @@ bool MainWindow::currentCanvasHasItemsOrData() const
     return false;
 }
 
-void MainWindow::clearCanvasAndMappingData()
-{
-    DesignSnapshot blank;
-    blank.layerNames.push_back(tr("Main Cell Layer"));
-    blank.cellsByLayer.resize(1);
-    restoreDesignSnapshot(blank, true);
-
-    if (scene != nullptr) {
-        scene->clearFastRender();
-        scene->clearPhaseRecord();
-        scene->clearSelection();
-    }
-    clearCircuitNodeHighlight();
-    if (circuitSchematicView != nullptr) {
-        circuitSchematicView->clearCircuit();
-    }
-    if (structure3DView != nullptr) {
-        structure3DView->setStructure(4,
-                                      QVector<LayeredStructure3DView::ClockRegionRecord>(),
-                                      QVector<QVector<LayeredStructure3DView::CellRecord>>(),
-                                      QVector<LayeredStructure3DView::EncodedTileRecord>());
-    }
-    if (gateLevelMapping != nullptr) {
-        gateLevelMapping->circuitName.clear();
-        gateLevelMapping->nodes.clear();
-        gateLevelMapping->routes.clear();
-        gateLevelMapping->routeIterationDistances.clear();
-        gateLevelMapping->mappedRouteCells.clear();
-        gateLevelMapping->coordPhaseMap.clear();
-        gateLevelMapping->metadata.clear();
-        gateLevelMapping->currentMappingFilePath.clear();
-    }
-
-    slotCancelPhaseCodecEncoding();
-    setInputNames({});
-    setCurrentFile(QString());
-    resetUndoHistory();
-    refreshLayoutInfoPanel();
-}
-
 QString MainWindow::writeVerilogSourceRunFile(QString *errorMessage) const
 {
     if (verilogSourceEditor == nullptr) {
@@ -902,9 +868,7 @@ QString MainWindow::writeVerilogSourceRunFile(QString *errorMessage) const
     QString sourceStem = sourceInfo.completeBaseName().isEmpty()
         ? QStringLiteral("verilog_source")
         : sourceInfo.completeBaseName();
-    QDir baseDir = sourceInfo.absoluteDir().exists()
-        ? sourceInfo.absoluteDir()
-        : QDir::current();
+    QDir baseDir = layoutOutputBase(sourceInfo);
     if (sourceStem.endsWith(QStringLiteral("_source")) &&
         baseDir.dirName().endsWith(QStringLiteral("_source_generate"))) {
         sourceStem.chop(QStringLiteral("_source").size());
@@ -919,8 +883,15 @@ QString MainWindow::writeVerilogSourceRunFile(QString *errorMessage) const
         return QString();
     }
 
-    const QString runPath = QDir(outputDirPath).filePath(sourceStem + QStringLiteral("_source.v"));
-    QFile file(runPath);
+    // Each asynchronous run owns its source and outputs, even when two tabs
+    // edit the same file or start different algorithms at the same time.
+    QTemporaryDir run(QDir(outputDirPath).filePath(QStringLiteral("run-XXXXXX")));
+    if (!run.isValid()) {
+        if (errorMessage) *errorMessage = run.errorString();
+        return {};
+    }
+    const QString runPath = run.filePath(sourceStem + QStringLiteral("_source.v"));
+    QSaveFile file(runPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
         if (errorMessage != nullptr) {
             *errorMessage = tr("Cannot write %1\n\n%2")
@@ -929,119 +900,70 @@ QString MainWindow::writeVerilogSourceRunFile(QString *errorMessage) const
         return QString();
     }
 
-    QTextStream out(&file);
-    out << sourceText;
-    file.close();
+    const QByteArray bytes = sourceText.toUtf8();
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        if (errorMessage) *errorMessage = tr("Cannot write %1").arg(runPath);
+        return {};
+    }
+    run.setAutoRemove(false);
     return runPath;
 }
 
 void MainWindow::slotGenerateFromVerilogSource()
 {
-    if (verilogSourceEditor == nullptr) {
-        return;
-    }
+    configureLayout(layoutOptions.method);
+}
 
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Generate Layout"));
-    auto *form = new QFormLayout(&dialog);
-    auto *algorithmCombo = new QComboBox(&dialog);
-    algorithmCombo->addItem(tr("Heuristic P&R"), QStringLiteral("heuristic"));
-    algorithmCombo->addItem(tr("Compact Graph Draw P&R (recommended)"),
-                            QStringLiteral("graph"));
-    algorithmCombo->addItem(tr("2DDWave Fixed-Clock P&R (Normal Graph)"), QStringLiteral("normal_graph"));
-    algorithmCombo->setCurrentIndex(1);
-    form->addRow(tr("Algorithm:"), algorithmCombo);
+void MainWindow::configureLayout(LayoutMethod method)
+{
+    if (!placeRouteButton->isEnabled()) return;
+    const bool hasSource = !verilogSourceContent().trimmed().isEmpty();
+    LayoutOptions initial = layoutOptions;
+    initial.method = method;
+    LayoutDialog dialog(initial, hasSource, verilogSourcePath(), this);
+    if (dialog.exec() != QDialog::Accepted) return;
 
-    auto *normalGraphInfo = new QLabel(
-        tr("Normal Graph Draw is restricted to the fixed 2DDWave template. It uses adaptive negotiated Manhattan routing for regression-covered circuits and the monotone direct/DP backend for larger graphs. Its phase TeX covers every tile in the final layout rectangle."),
-        &dialog);
-    normalGraphInfo->setWordWrap(true);
-    normalGraphInfo->setStyleSheet(QStringLiteral(
-        "background: #f0f7f7; border: 1px solid #b8d8d5; border-radius: 6px; padding: 8px; color: #365f63;"));
-    auto *normalGraphOrdererCombo = new QComboBox(&dialog);
-    normalGraphOrdererCombo->addItem(tr("OGDF Sugiyama (fast)"), QStringLiteral("ogdf"));
-    auto *normalGraphLatexCheck = new QCheckBox(tr("Export full-layout 2DDWave phase LaTeX"), &dialog);
-    normalGraphLatexCheck->setChecked(true);
-    auto *normalGraphVisualCheck = new QCheckBox(tr("Export circuit-layer and SVG figures"), &dialog);
-    auto *normalGraphStageCheck = new QCheckBox(tr("Export intermediate debug TeX snapshots"), &dialog);
-    form->addRow(normalGraphInfo);
-    form->addRow(tr("Layer orderer:"), normalGraphOrdererCombo);
-    form->addRow(normalGraphLatexCheck);
-    form->addRow(normalGraphVisualCheck);
-    form->addRow(normalGraphStageCheck);
-
-    auto updateNormalGraphOptions = [&]() {
-        const QString selectedAlgorithm = algorithmCombo->currentData().toString();
-        const bool normalGraphSelected = selectedAlgorithm == QStringLiteral("normal_graph");
-        normalGraphInfo->setVisible(normalGraphSelected);
-        normalGraphOrdererCombo->setEnabled(normalGraphSelected);
-        normalGraphOrdererCombo->setVisible(normalGraphSelected);
-        normalGraphLatexCheck->setVisible(normalGraphSelected);
-        normalGraphVisualCheck->setEnabled(normalGraphSelected);
-        normalGraphVisualCheck->setVisible(normalGraphSelected);
-        normalGraphStageCheck->setEnabled(normalGraphSelected);
-        normalGraphStageCheck->setVisible(normalGraphSelected);
-    };
-    connect(algorithmCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            &dialog, updateNormalGraphOptions);
-    updateNormalGraphOptions();
-
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("Generate"));
-    form->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
-    }
-
-    const QString algorithm = algorithmCombo->currentData().toString();
-    MainWindow *targetWindow = this;
-    if (currentCanvasHasItemsOrData()) {
-        QMessageBox prompt(this);
-        prompt.setIcon(QMessageBox::Question);
-        prompt.setWindowTitle(tr("Existing Layout"));
-        prompt.setText(tr("The current UI already contains layout items or mapping data."));
-        prompt.setInformativeText(
-            tr("Clear the current tab before generating, or generate in a new tab with the current Verilog source?"));
-        auto *clearButton = prompt.addButton(tr("Clear and Generate"), QMessageBox::DestructiveRole);
-        QPushButton *newTabButton = nullptr;
-        if (tabHost != nullptr) {
-            newTabButton = prompt.addButton(tr("New Tab and Generate"), QMessageBox::AcceptRole);
+    const QString filePath = dialog.selectedFile();
+    const bool useEditor = filePath.isEmpty();
+    const auto text = useEditor ? std::optional<QString>(verilogSourceContent())
+                                : DesignFile::readVerilog(this, filePath);
+    if (!text) return;
+    const QString sourcePath = useEditor ? verilogSourcePath() : filePath;
+    MainWindow *target = this;
+    // A different input file should never overwrite the editor buffer.
+    bool newTab = !useEditor && hasSource && tabHost;
+    if (!newTab && (currentCanvasHasItemsOrData() || (!useEditor && hasSource))) {
+        QMessageBox prompt(QMessageBox::Question, tr("Existing design"),
+                           tr("Where should the new layout open?"), QMessageBox::Cancel, this);
+        auto *replace = prompt.addButton(tr("Replace current design"), QMessageBox::DestructiveRole);
+        QPushButton *openNew = nullptr;
+        if (tabHost) {
+            openNew = prompt.addButton(tr("New tab"), QMessageBox::AcceptRole);
+            prompt.setDefaultButton(openNew);
         }
-        prompt.addButton(QMessageBox::Cancel);
         prompt.exec();
+        newTab = openNew && prompt.clickedButton() == openNew;
+        if (!newTab && prompt.clickedButton() != replace) return;
+    }
 
-        if (prompt.clickedButton() == clearButton) {
-            clearCanvasAndMappingData();
-        } else if (newTabButton != nullptr && prompt.clickedButton() == newTabButton) {
-            targetWindow = tabHost->openVerilogSourceInNewTab(verilogSourceContent(), verilogSourcePath());
-            if (targetWindow == nullptr) {
-                return;
-            }
-        } else {
+    QString runFile = filePath;
+    if (useEditor) {
+        QString error;
+        runFile = writeVerilogSourceRunFile(&error);
+        if (runFile.isEmpty()) {
+            QMessageBox::warning(this, tr("Place & Route"), error);
             return;
         }
     }
-
-    QString errorMessage;
-    const QString runFilePath = targetWindow->writeVerilogSourceRunFile(&errorMessage);
-    if (runFilePath.isEmpty()) {
-        QMessageBox::warning(this, tr("Generate Layout"), errorMessage);
-        return;
+    if (newTab) {
+        target = tabHost->openVerilogSourceInNewTab(*text, sourcePath);
+        if (!target) return;
+    } else if (!useEditor) {
+        setVerilogSourceContent(*text, sourcePath);
     }
-
-    if (algorithm == QStringLiteral("heuristic")) {
-        targetWindow->verilogHandler->runHeuristicLayoutForFile(runFilePath);
-    } else if (algorithm == QStringLiteral("graph")) {
-        targetWindow->verilogHandler->runGraphRenderForFile(runFilePath);
-    } else {
-        targetWindow->verilogHandler->runNormalGraphDrawLayoutForFile(
-            runFilePath,
-            true,
-            normalGraphVisualCheck->isChecked(),
-            normalGraphStageCheck->isChecked());
-    }
+    layoutOptions = dialog.options();
+    target->layoutOptions = layoutOptions;
+    target->verilogHandler->runLayout(runFile, target->layoutOptions);
 }
 
 void MainWindow::createCircuitSchematicDock()
@@ -1056,7 +978,7 @@ void MainWindow::createCircuitSchematicDock()
 
     auto *content = new QWidget(circuitSchematicDock);
     content->setObjectName(QStringLiteral("circuitSchematicDockContent"));
-    content->setMinimumSize(320, 280);
+    content->setMinimumSize(320, 210);
 
     auto *layout = new QVBoxLayout(content);
     layout->setContentsMargins(10, 8, 10, 10);
@@ -1126,7 +1048,7 @@ void MainWindow::createCircuitSchematicDock()
     toolbarLayout->addLayout(circuitActionsLayout);
 
     circuitSchematicView = new CircuitSchematicView(content);
-    circuitSchematicView->setMinimumSize(0, 200);
+    circuitSchematicView->setMinimumSize(0, 100);
 
     layout->addLayout(toolbarLayout);
     layout->addWidget(circuitSchematicView, 1);
@@ -1237,12 +1159,9 @@ void MainWindow::createLayoutInfoDock()
     layoutInfoDock->setStyleSheet(dockChromeStyle(QStringLiteral("layoutInfoDock")));
 
     addDockWidget(Qt::RightDockWidgetArea, layoutInfoDock);
-    if (phaseCodecDock != nullptr) {
-        splitDockWidget(phaseCodecDock, layoutInfoDock, Qt::Vertical);
-    }
-    resizeDocks(QList<QDockWidget*>() << circuitSchematicDock << phaseCodecDock << layoutInfoDock,
-                QList<int>() << 520 << 280 << 220,
-                Qt::Vertical);
+    tabifyDockWidget(phaseCodecDock, layoutInfoDock);
+    layoutInfoDock->raise();
+    resizeDocks({circuitSchematicDock, layoutInfoDock}, {380, 360}, Qt::Vertical);
 }
 
 void MainWindow::createStructure3DDock()
@@ -1574,6 +1493,7 @@ void MainWindow::endSceneBatchUpdate(bool recenter)
     }
 
     scene->setItemIndexMethod(QGraphicsScene::BspTreeIndex);
+    scene->placeCellLabels();
     view->setUpdatesEnabled(true);
     scene->update();
 
@@ -1634,7 +1554,7 @@ void MainWindow::createToolBox(){
     clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Clean"),":/cleanCS.svg")       ,0,0);
     clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Custom"),":/custom.svg")       ,0,1);
     clockSchemeLayout->addWidget(createClockSchemeWidget(tr("ONE-D"),":/2dd.svg")           ,1,0);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("2DDwave"),":/2dd.svg")         ,1,1);
+    clockSchemeLayout->addWidget(createClockSchemeWidget(QStringLiteral("2DDWave"),":/2dd.svg")         ,1,1);
     clockSchemeLayout->addWidget(createClockSchemeWidget(tr("USE"),":/use.svg")             ,2,0);
     clockSchemeLayout->addWidget(createClockSchemeWidget(tr("RES"),":/res.svg")             ,2,1);
     clockSchemeLayout->setRowStretch(3, 8);
@@ -1684,21 +1604,20 @@ void MainWindow::slotClockSchemeGroupClicked(QAbstractButton* button){
         if (customStatusBar != nullptr) {
             customStatusBar->addMessage(tr("Custom clock scheme placement enabled"));
         }
-    }else if(text == tr("ONE-D")){
+    } else if (text == tr("ONE-D") || FixedClock::scheme(text)) {
+        int phases[4][4];
+        const auto scheme = FixedClock::scheme(text);
+        if (scheme) {
+            layoutOptions.clockScheme = FixedClock::name(*scheme);
+            fcngraph::GridChessboard board(*scheme, {0,0}, {4,4});
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) phases[y][x] = board.getCoorPos_Phase(x, y) - 1;
+        } else {
+            for (auto& row : phases) for (int x = 0; x < 4; ++x) row[x] = x;
+        }
+        toggleClockGridAction->setChecked(true);
         scene->clearPhaseRecord();
-        scene->placeClockScheme(ONEDIMEN_CLOKC_SCHEME);
-        changedClockRegions = true;
-    }else if(text == tr("2DDwave")){
-        scene->clearPhaseRecord();
-        scene->placeClockScheme(TDDWAVE_CLOCK_SCHEME);
-        changedClockRegions = true;
-    }else if(text == tr("USE")){
-        scene->clearPhaseRecord();
-        scene->placeClockScheme(USE_CLOKC_SCHEME);
-        changedClockRegions = true;
-    }else if(text == tr("RES")){
-        scene->clearPhaseRecord();
-        scene->placeClockScheme(RES_CLOKC_SCHEME);
+        scene->placeClockScheme(phases);
         changedClockRegions = true;
     }
     if (changedClockRegions) {
@@ -2220,6 +2139,13 @@ void MainWindow::updatePhaseCodecPreview()
 
 void MainWindow::slotEncodeClockRegions()
 {
+    if (phaseCodecFloatWindow) {
+        phaseCodecFloatWindow->show();
+        phaseCodecFloatWindow->raise();
+    } else {
+        phaseCodecDock->show();
+        phaseCodecDock->raise();
+    }
     phaseCodecPreviewActive = true;
     updatePhaseCodecPreview();
 }
@@ -2417,6 +2343,7 @@ void MainWindow::viewModeChange() {
 
 void MainWindow::setEditMode(EditMode mode) {
     currentMode = mode;
+    view->setStartPanelEnabled(mode == EditMode::Select);
     switch (mode) {
         case EditMode::Select:
             view->setDragMode(QGraphicsView::RubberBandDrag);
@@ -2618,6 +2545,7 @@ void MainWindow::addCellToScene(QCADCellItem *cellItem, int layerIndex)
     cellItem->setVisible(true);
     layers[layerIndex].push_back(cellItem);
     scene->addItem(cellItem);
+    if (!isBatchUpdating && !restoringSnapshot) scene->placeCellLabels(cellItem);
     if (cellItem->myCellType == CellType::InputCell) {
         inputname.append(cellItem->IOName);
         emit savedinputname(inputname);
@@ -2782,6 +2710,7 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
         }
     }
 
+    scene->placeCellLabels();
     scene->restoreClockRegions(snapshot.clockRegions);
     layerComboBox->setCurrentIndex(qBound(0, layerComboBox->currentIndex(), qMax(0, layerComboBox->GetNumRows() - 1)));
     scene->setCurrentLayerIndex(qMax(0, layerComboBox->currentIndex()));

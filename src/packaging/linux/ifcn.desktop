@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=iFCN
+GenericName=QCA Circuit Designer
+Comment=Design, simulate and analyze field-coupled circuits
+Exec=ifcn %f
+TryExec=ifcn
+Icon=ifcn
+Terminal=false
+Categories=Science;Electronics;Engineering;
+Keywords=QCA;Circuit;Verilog;Layout;Simulation;
+MimeType=application/x-ifcn;application/x-qca;

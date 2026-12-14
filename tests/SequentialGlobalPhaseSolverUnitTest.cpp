@@ -1,4 +1,4 @@
-#include "autopr/sequential/globalPhaseSolver.h"
+#include "layout/sequential/globalPhaseSolver.h"
 
 #include <cstdlib>
 #include <cstdint>
@@ -312,6 +312,40 @@ void sharedClockResourceUsesModuloButTrunkAliasUsesAbsoluteEpoch()
     REQUIRE(illegalOverlap.status == GlobalClockSolveStatus::InvalidInput);
 }
 
+void fixedClockResourcePhaseConstrainsModuloOnly()
+{
+    auto compatibleProblem = makeSharedResourceProblem(
+        4, ClockResourceSharing::PhaseSharedIndependentEpochs, false);
+    compatibleProblem.clockResources.front().fixedPhase = 0;
+    const auto compatible = GlobalPhaseSolver(compatibleProblem).solve();
+    REQUIRE(compatible.status == GlobalClockSolveStatus::Sat);
+    REQUIRE(compatible.solution->occurrenceEpoch.at("a.use") == 0);
+    REQUIRE(compatible.solution->occurrenceEpoch.at("b.use") == 4);
+    REQUIRE(compatible.solution->clockResourcePhase.at("shared.cell") == 0);
+
+    auto conflictingProblem = compatibleProblem;
+    conflictingProblem.clockResources.front().fixedPhase = 1;
+    const auto conflicting = GlobalPhaseSolver(conflictingProblem).solve();
+    REQUIRE(conflicting.status == GlobalClockSolveStatus::Unsat);
+
+    auto invalidLow = compatibleProblem;
+    invalidLow.clockResources.front().fixedPhase = -1;
+    REQUIRE(GlobalPhaseSolver(invalidLow).solve().status ==
+            GlobalClockSolveStatus::InvalidInput);
+    auto invalidHigh = compatibleProblem;
+    invalidHigh.clockResources.front().fixedPhase =
+        invalidHigh.phaseCount;
+    REQUIRE(GlobalPhaseSolver(invalidHigh).solve().status ==
+            GlobalClockSolveStatus::InvalidInput);
+
+    auto damaged = compatible.solution.value();
+    damaged.clockResourcePhase["shared.cell"] = 1;
+    std::string error;
+    REQUIRE(!GlobalPhaseSolver::validateSolution(
+        compatibleProblem, damaged, &error));
+    REQUIRE(error.find("fixed resource phase mismatch") != std::string::npos);
+}
+
 void exactSearchMatchesBruteForceRecurrenceOracle()
 {
     for (const int ii : {4, 8})
@@ -438,6 +472,52 @@ void routeEdgeContractExtendsPastLegacy160EdgeBound()
         problem, result.solution.value(), &error));
 }
 
+void minimumRouteAdvanceIsSolvedAndReplayed()
+{
+    GlobalClockProblem problem;
+    problem.maxConsecutiveSamePhaseCells = 0;
+    problem.events = {"source", "sink"};
+    problem.anchors = {{"source", 0}, {"sink", 0}};
+    problem.clockResources = {{"a"}, {"b"}, {"c"}};
+    problem.occurrences = {{"oa", "a", "ea"},
+                           {"ob", "b", "eb"},
+                           {"oc", "c", "ec"}};
+    problem.routes = {{"gate", "source", "sink", 0, {"oa", "ob", "oc"}}};
+    const auto legacy = GlobalPhaseSolver(problem).solve();
+    REQUIRE(legacy.status == GlobalClockSolveStatus::Sat);
+    REQUIRE(legacy.solution.has_value());
+    problem.routes.front().minimumAdvance = 1;
+    std::string error;
+    REQUIRE(!GlobalPhaseSolver::validateSolution(problem, *legacy.solution, &error));
+    REQUIRE(error.find("minimum route advance") != std::string::npos);
+
+    for (int minimum = 0; minimum <= 2; ++minimum)
+    {
+        problem.routes.front().minimumAdvance = minimum;
+        for (int sink = 0; sink <= 2; ++sink)
+        {
+            problem.anchors.back().epoch = sink;
+            const auto result = GlobalPhaseSolver(problem).solve();
+            REQUIRE(result.status == (sink >= minimum
+                ? GlobalClockSolveStatus::Sat : GlobalClockSolveStatus::Unsat));
+            if (result.solution.has_value())
+                REQUIRE(GlobalPhaseSolver::validateSolution(problem, *result.solution, &error));
+        }
+    }
+    // A feedback route measures its advance to the next iteration's sink.
+    problem.routes.front().iterationDistance = 1;
+    problem.anchors = {{"source", 3}, {"sink", 0}};
+    problem.routes.front().minimumAdvance = 1;
+    REQUIRE(GlobalPhaseSolver(problem).solve().status == GlobalClockSolveStatus::Sat);
+    problem.routes.front().minimumAdvance = 2;
+    REQUIRE(GlobalPhaseSolver(problem).solve().status == GlobalClockSolveStatus::Unsat);
+    for (int invalid : {-1, 3})
+    {
+        problem.routes.front().minimumAdvance = invalid;
+        REQUIRE(GlobalPhaseSolver(problem).solve().status == GlobalClockSolveStatus::InvalidInput);
+    }
+}
+
 void externalReplayAcceptsMappedProblemsPastLegacy512Cells()
 {
     GlobalClockProblem problem;
@@ -482,6 +562,7 @@ int main()
     samePhaseRunLimitIsHard();
     searchBudgetDoesNotMasqueradeAsUnsat();
     sharedClockResourceUsesModuloButTrunkAliasUsesAbsoluteEpoch();
+    fixedClockResourcePhaseConstrainsModuloOnly();
     exactSearchMatchesBruteForceRecurrenceOracle();
     publicValidatorRejectsMalformedProblemWithoutThrowing();
     routeIterationDistanceUsesPositiveIiAtTheSink();
@@ -489,6 +570,7 @@ int main()
     publicValidatorRejectsOverflowingEpochArithmetic();
     publicValidatorRejectsUnexpectedExternalKeys();
     routeEdgeContractExtendsPastLegacy160EdgeBound();
+    minimumRouteAdvanceIsSolvedAndReplayed();
     externalReplayAcceptsMappedProblemsPastLegacy512Cells();
     std::cout << "Sequential global random-clock phase solver tests passed.\n";
     return 0;

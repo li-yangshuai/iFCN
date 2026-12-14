@@ -54,7 +54,7 @@ QDataStream &operator<<(QDataStream &out, const QCADCellItem &cellItem)
 }
 
 
-QCADCellItem::QCADCellItem(CellType _qcaCellType)
+QCADCellItem::QCADCellItem(CellType _qcaCellType) : myCellType(_qcaCellType)
 {
     nameLabel = nullptr;
     // 初始化 dots
@@ -300,7 +300,10 @@ QCADCellItem::QCADCellItem(const QCACell &cell)
     setCacheMode(DeviceCoordinateCache);
     setAcceptHoverEvents(true);
 
+    myCellType = getCellType();
     const QString copiedName = QString::fromStdString(simon::name(*this));
+    if (myCellType == CellType::InputCell || myCellType == CellType::OutputCell)
+        IOName = copiedName;
     if (!copiedName.isEmpty() &&
         (simon::function(*this) == FCNCellFunction::INPUT ||
          simon::function(*this) == FCNCellFunction::OUTPUT ||
@@ -469,6 +472,7 @@ void QCADCellItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
 
         if (!newName.isEmpty() && newName != oldName) {
             createNameLabel(newName);
+            IOName = newName;
             simon::name(*this) = newName.toStdString();
             if (QCADScene *qcadScene = qobject_cast<QCADScene *>(scene())) {
                 const QVariant fastLayer = data(QCADScene::FastLayerRole);
@@ -478,15 +482,10 @@ void QCADCellItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
                 }
             }
 
-            if (scene()) {
-                const QList<QGraphicsView*> views = scene()->views();
-                if (!views.isEmpty()) {
-                    QWidget* viewWidget = views.first()->window();
-                    MainWindow* mainWin = qobject_cast<MainWindow*>(viewWidget);
-                    if (mainWin) {
-                        mainWin->setDirty(true);
-                    }
-                }
+            // The view's top-level window may be the tab host.
+            if (auto *editor = scene() ? qobject_cast<MainWindow *>(scene()->parent()) : nullptr) {
+                editor->setDirty(true);
+                editor->pushUndoSnapshot();
             }
         }
     }

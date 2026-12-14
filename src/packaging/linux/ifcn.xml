@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-ifcn">
+    <comment>iFCN circuit layout</comment>
+    <glob pattern="*.ifcn"/>
+    <icon name="ifcn"/>
+  </mime-type>
+  <mime-type type="application/x-qca">
+    <comment>QCA device layout</comment>
+    <glob pattern="*.qca"/>
+    <icon name="ifcn"/>
+  </mime-type>
+</mime-info>

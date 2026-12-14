@@ -1,4 +1,4 @@
-#include "controllers/CellLevelIoContraction.h"
+#include "mapping/CellLevelIoContraction.h"
 
 #include <cmath>
 #include <iostream>

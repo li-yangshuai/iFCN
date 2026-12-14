@@ -3,7 +3,7 @@
 
 #include <QGraphicsItem>
 #include <QDataStream>
-#include <simon/simon.hpp>
+#include <simulation/simon.hpp>
 #include"config.h"
 #include <QtWidgets>
 

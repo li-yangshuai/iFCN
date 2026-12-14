@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src/python"))
+sys.path.insert(0, str(ROOT / "src/layout/python"))
 from ifcn.frontend import normalize_verilog
 from ifcn.workflow import check_pnr, energy_summary, execute, qca_interface_report, run_pnr
 from ifcn import workflow as agent
@@ -282,7 +282,7 @@ out=pathlib.Path(sys.argv[sys.argv.index('--output')+1])
         self.run_id = None
 
     def command(self, *args, ok=True):
-        run = subprocess.run([sys.executable, str(ROOT / "src/python/ifcn/workflow.py"),
+        run = subprocess.run([sys.executable, str(ROOT / "src/layout/python/ifcn/workflow.py"),
                               "--runs-dir", str(self.runs), *args], env=self.env,
                              capture_output=True, text=True, timeout=10)
         if ok:

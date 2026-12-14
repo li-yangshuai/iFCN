@@ -1,2 +1,10 @@
 # Preserve the original line endings of benchmark Verilog sources.
-tests/benchmarks_f/**/*.v -text
+benchmarks/**/*.v -text
+benchmarks/**/*.sv -text
+
+# Preserve archived circuit files across platforms.
+results/**/*.ifcn -text
+results/**/*.qca -text
+results/**/*.rst -text
+results/**/*.png binary
+results/**/*.md text eol=lf

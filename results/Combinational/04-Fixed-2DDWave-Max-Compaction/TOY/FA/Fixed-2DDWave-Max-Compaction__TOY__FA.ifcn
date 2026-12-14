@@ -1,0 +1,81 @@
+#circuit name: FA.v
+
+#designed by 2DDWave Max Compaction with aligned initial placement and relaxed input launch cycles during row, column and layer contraction.
+
+#algorithm: 2ddwave_max_compaction
+#mapping mode: combinational
+#source sha256: 65f3893eb6eb6e77104233b18178c5541d05ee2a81d795db4e51c0cc751b4e7b
+#primary output nodes: 4,3
+#input sync: Misaligned
+#input cycle conflicts: 1
+#mapped qca cells: 424
+#physical output check: not_run
+#area reduction: 56.9%
+#gate level placement and routing infomation
+#gates number: 14
+#input/output: 3 / 2
+#edges number: 20
+#total layers: 9
+#layout area: width: 7, height: 12, area: 84
+#mapped unique xy sites: 390
+#cross count: 13
+#critical path: 16
+#clocks: 4.0
+#run time: 0.093467 s
+#phase count: 4
+#clock scheme: 2DDWave
+#clock scheme consistency: failed
+#clock scheme conflicts: 1
+#random phase scheme consistency: failed
+#random phase scheme conflicts: 1
+
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, cin, input, (0,4);
+1, x, input, (1,2);
+2, y, input, (2,0);
+3, cout, or, (4,11);
+4, s, and, (6,11);
+5, w1, and, (2,5);
+6, w2_expr_0, or, (3,6);
+7, w2_expr_1, and, (4,5);
+8, ~w2_expr_1, not, (4,7);
+9, w2, and, (4,8);
+10, w3, and, (4,9);
+11, s_expr_0, or, (5,10);
+12, s_expr_1, and, (6,9);
+13, ~s_expr_1, not, (6,10);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+(1,7): (1,2),(1,3),(2,3),(3,3),(4,3),(4,4),(4,5);
+(1,6): (1,2),(1,3),(1,4),(1,5),(1,6),(2,6),(3,6);
+(2,6): (2,0),(2,1),(3,1),(3,2),(3,3),(3,4),(3,5),(3,6);
+(9,12): (4,8),(5,8),(5,9),(6,9);
+(5,3): (2,5),(2,6),(2,7),(2,8),(2,9),(2,10),(2,11),(3,11),(4,11);
+(11,4): (5,10),(5,11),(6,11);
+(0,10): (0,4),(0,5),(0,6),(0,7),(0,8),(1,8),(1,9),(2,9),(3,9),(4,9);
+(6,9): (3,6),(3,7),(3,8),(4,8);
+(2,7): (2,0),(2,1),(3,1),(3,2),(3,3),(3,4),(3,5),(4,5);
+(10,3): (4,9),(4,10),(4,11);
+(9,11): (4,8),(5,8),(5,9),(5,10);
+(13,4): (6,10),(6,11);
+(0,11): (0,4),(0,5),(0,6),(0,7),(0,8),(0,9),(0,10),(1,10),(2,10),(3,10),(4,10),(5,10);
+(12,13): (6,9),(6,10);
+(0,12): (0,4),(1,4),(2,4),(3,4),(4,4),(5,4),(5,5),(5,6),(5,7),(6,7),(6,8),(6,9);
+(9,10): (4,8),(4,9);
+(8,9): (4,7),(4,8);
+(7,8): (4,5),(4,6),(4,7);
+(1,5): (1,2),(1,3),(1,4),(1,5),(2,5);
+(2,5): (2,0),(2,1),(2,2),(2,3),(2,4),(2,5);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x394e93e4;
+tile(1,0):0x390e1324;
+tile(0,1):0x394e93e4;
+tile(1,1):0x390e1324;
+tile(0,2):0x394e93e4;
+tile(1,2):0x390e1324;
+#phase map

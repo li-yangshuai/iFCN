@@ -18,7 +18,6 @@ uses only Python's standard library and records every command and raw log.
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import itertools
 import json
@@ -38,13 +37,13 @@ from typing import Any, Callable, Mapping, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_RTL_ROOT = ROOT / "tests" / "benchmarks_f" / "SEQUENTIAL" / "rtl_v"
-DEFAULT_OUTPUT = ROOT / "build" / "artifacts" / "sequential_rtl_experiments_v1"
+DEFAULT_RTL_ROOT = ROOT / "benchmarks" / "SEQUENTIAL" / "rtl_v"
+DEFAULT_OUTPUT = ROOT / "build" / "runs" / "sequential-rtl"
 DEFAULT_YOSYS = ROOT / "build" / "tools" / "yosys-local" / "usr" / "bin" / "yosys"
-DEFAULT_CONVERTER = ROOT / "src/python/ifcn/sequential/yosys_json_to_seqir.py"
-DEFAULT_CUT_PNR = ROOT / "build-release" / "ifcn_sequential_pnr"
-DEFAULT_CYCLIC_PNR = ROOT / "build-release" / "ifcn_paper_cyclic_pnr"
-DEFAULT_Z3_SOLVER = ROOT / "src/python/ifcn/sequential/solve_global_clock_z3.py"
+DEFAULT_CONVERTER = ROOT / "src/layout/python/ifcn/sequential/yosys_json_to_seqir.py"
+DEFAULT_CUT_PNR = ROOT / "build" / "ifcn_sequential_pnr"
+DEFAULT_CYCLIC_PNR = ROOT / "build" / "ifcn_paper_cyclic_pnr"
+DEFAULT_Z3_SOLVER = ROOT / "src/layout/python/ifcn/sequential/solve_global_clock_z3.py"
 DEFAULT_Z3_ROOT = ROOT / "build" / "tools" / "z3-local"
 
 
@@ -88,13 +87,20 @@ def reduce_geometry_fallback_status(statuses: Sequence[str]) -> str:
     return statuses[-1] if statuses else "failed"
 
 
+def report_path(path: Path, root: Path = ROOT) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
 def artifact_reference(
     path: Path, stage_status: str, root: Path = ROOT
 ) -> str | None:
     """Expose a stage artifact only after that stage completed successfully."""
     if stage_status != "success" or not path.is_file():
         return None
-    return path.relative_to(root).as_posix()
+    return report_path(path, root)
 
 
 def load_json_artifact(path: Path, stage_status: str) -> Any | None:
@@ -234,8 +240,8 @@ def run_stage(
         "timed_out": timed_out,
         "launch_error": launch_error,
         "duration_seconds": round(time.perf_counter() - started, 6),
-        "stdout": stdout_path.relative_to(ROOT).as_posix(),
-        "stderr": stderr_path.relative_to(ROOT).as_posix(),
+        "stdout": report_path(stdout_path),
+        "stderr": report_path(stderr_path),
     }
 
 
@@ -439,7 +445,7 @@ def run_design(rtl: Path, output: Path, args: argparse.Namespace, env: Mapping[s
     module = module_name(rtl)
     output.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = {
-        "design": module, "rtl": rtl.relative_to(ROOT).as_posix(),
+        "design": module, "rtl": report_path(rtl),
         "rtl_sha256": sha256(rtl), "stages": [], "variants": [],
     }
     yosys_json = output / "yosys.json"
@@ -483,16 +489,16 @@ def run_design(rtl: Path, output: Path, args: argparse.Namespace, env: Mapping[s
     for name, executable, ii in variants:
         variant_dir = output / name
         variant_dir.mkdir(parents=True, exist_ok=True)
-        layout, tex = variant_dir / "layout.ifcn", variant_dir / "layout.tex"
+        layout = variant_dir / "layout.ifcn"
         layout_report = Path(str(layout) + ".json")
-        clear_stage_artifacts((layout, layout_report, tex))
+        clear_stage_artifacts((layout, layout_report))
         command = executable_prefix(executable) + [str(cut_path), str(layout)]
         for state in states:
             command.extend(["--state", state])
         command.extend([
             "--ii", ii, "--max-same-phase", str(args.max_same_phase),
             "--max-dfs-nodes", str(args.max_dfs_nodes),
-            "--spacing", str(args.spacing), "--tex", str(tex),
+            "--spacing", str(args.spacing),
         ])
         if name.startswith("cyclic"):
             command.extend([
@@ -511,19 +517,18 @@ def run_design(rtl: Path, output: Path, args: argparse.Namespace, env: Mapping[s
             # compatibility fallback for older report schemas.
             "stage": stage, "metrics": metrics,
             "layout": artifact_reference(layout, stage["status"]),
-            "tex": artifact_reference(tex, stage["status"]),
         }
         result["variants"].append(variant)
 
     z3_dir = output / "cyclic_z3_adaptive"
     z3_dir.mkdir(parents=True, exist_ok=True)
-    z3_layout, z3_tex = z3_dir / "layout.ifcn", z3_dir / "layout.tex"
+    z3_layout = z3_dir / "layout.ifcn"
     problem_path = z3_dir / "clock_problem.json"
     solution_path = z3_dir / "clock_solution.tsv"
     z3_summary = z3_dir / "z3_summary.json"
     z3_layout_report = Path(str(z3_layout) + ".json")
     clear_stage_artifacts((
-        z3_layout, z3_layout_report, z3_tex, problem_path,
+        z3_layout, z3_layout_report, problem_path,
         solution_path, z3_summary,
     ))
     geometry_command = executable_prefix(args.cyclic_pnr) + [str(cut_path), str(z3_layout)]
@@ -628,7 +633,7 @@ def run_design(rtl: Path, output: Path, args: argparse.Namespace, env: Mapping[s
             "selected_rank": selected_rank,
         }
         if selected_rank is not None:
-            clear_stage_artifacts((z3_layout, z3_layout_report, z3_tex))
+            clear_stage_artifacts((z3_layout, z3_layout_report))
             finalize_command = executable_prefix(args.cyclic_pnr) + [
                 str(cut_path), str(z3_layout)
             ]
@@ -642,7 +647,7 @@ def run_design(rtl: Path, output: Path, args: argparse.Namespace, env: Mapping[s
                 "--compaction-max-states", str(args.compaction_max_states),
                 "--compaction-seeds", str(args.compaction_seeds),
                 "--geometry-rank", str(selected_rank),
-                "--phase-solution", str(solution_path), "--tex", str(z3_tex),
+                "--phase-solution", str(solution_path),
             ])
             finalize_stage = run_stage(
                 "cyclic_z3_finalize", finalize_command, z3_dir, env,
@@ -661,7 +666,6 @@ def run_design(rtl: Path, output: Path, args: argparse.Namespace, env: Mapping[s
         "duration_seconds": round(sum(float(stage["duration_seconds"]) for stage in z3_stages), 6),
         "stages": z3_stages, "metrics": z3_metrics,
         "layout": artifact_reference(z3_layout, z3_status),
-        "tex": artifact_reference(z3_tex, z3_status),
     })
     result["status"] = "complete"
     return result
@@ -686,50 +690,20 @@ def aggregate(records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return output
 
 
-def write_csv(path: Path, records: Sequence[Mapping[str, Any]]) -> None:
-    fields = [
-        "design", "state_bits", "comb_nodes", "transition_cases", "transition_status",
-        "variant", "status", "duration_seconds", "ii", "nodes", "routes",
-        "feedback_routes", "directed_cycle_present", "mapped_qca_cells",
-        "width", "height", "bbox_area", "routed_steps", "dfs_nodes", "decisions",
-        "forced_edges", "conflicts", "ii_candidates_tried", "geometry_seconds",
-        "phase_seconds", "mapping_seconds", "physical_state_signoff",
-        "layout", "tex",
-    ]
+def write_report(path: Path, records: Sequence[Mapping[str, Any]]) -> None:
+    from benchmark_markdown import table
+
     rows = []
     for record in records:
-        for variant in record.get("variants", []):
+        for variant in record.get("variants") or [{}]:
             metrics = variant.get("metrics", {})
-            solver = metrics.get("phase_solver", {})
-            runtimes = metrics.get("runtime_seconds", {})
-            rows.append({
-                "design": record["design"], "state_bits": record.get("state_bits", ""),
-                "comb_nodes": record.get("comb_nodes", ""),
-                "transition_cases": record.get("transition_check", {}).get("cases", ""),
-                "transition_status": record.get("transition_check", {}).get("status", ""),
-                "variant": variant["name"], "status": variant["status"],
-                "duration_seconds": variant["duration_seconds"],
-                "ii": metrics.get("initiation_interval", ""), "nodes": metrics.get("nodes", ""),
-                "routes": metrics.get("routes", ""), "feedback_routes": metrics.get("feedback_routes", ""),
-                "directed_cycle_present": metrics.get("directed_cycle_present", ""),
-                "mapped_qca_cells": metrics.get("mapped_qca_cells", ""),
-                "width": metrics.get("bbox_width", metrics.get("width", "")),
-                "height": metrics.get("bbox_height", metrics.get("height", "")),
-                "bbox_area": metrics.get("bbox_area", ""),
-                "routed_steps": metrics.get("route_steps", metrics.get("routed_steps", "")),
-                "dfs_nodes": solver.get("dfs_nodes", ""), "decisions": solver.get("decisions", ""),
-                "forced_edges": solver.get("forced_edges", ""), "conflicts": solver.get("conflicts", ""),
-                "ii_candidates_tried": solver.get("ii_candidates_tried", ""),
-                "geometry_seconds": runtimes.get("geometry", ""), "phase_seconds": runtimes.get("phase", ""),
-                "mapping_seconds": runtimes.get("mapping", ""),
-                "physical_state_signoff": metrics.get("physical_state_signoff", ""),
-                "layout": variant.get("layout") or "", "tex": variant.get("tex") or "",
-            })
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(rows)
+            rows.append((record["design"], variant.get("name"), variant.get("status") or record["status"],
+                         record.get("state_bits"), metrics.get("nodes"), metrics.get("initiation_interval"),
+                         metrics.get("bbox_area"), metrics.get("mapped_qca_cells"), variant.get("duration_seconds")))
+    report = table(
+        "Sequential RTL", ("Circuit", "Variant", "Status", "Bits", "Nodes", "II", "Tiles", "QCA cells", "Time (s)"),
+        rows, "II is the initiation interval in clock epochs. Status refers to gate-level placement and routing.")
+    atomic_text(path, report)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -785,7 +759,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             record = run_design(rtl, args.output_dir / rtl.stem, args, env)
         except Exception as exc:  # preserve the rest of a publication batch
-            record = {"design": rtl.stem, "rtl": rtl.relative_to(ROOT).as_posix(), "status": "runner_error", "error": str(exc), "variants": []}
+            record = {"design": rtl.stem, "rtl": report_path(rtl), "status": "runner_error", "error": str(exc), "variants": []}
         records.append(record)
         write_json(args.output_dir / rtl.stem / "result.json", record)
     summary = {
@@ -793,7 +767,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "created_at": utc_now(),
         "scope": "RTL semantics plus abstract cut and uncharacterized-state cyclic gate-level P&R; not cell-level storage sign-off",
         "configuration": {
-            "rtl_root": args.rtl_root.relative_to(ROOT).as_posix(), "ii": args.ii,
+            "rtl_root": report_path(args.rtl_root), "ii": args.ii,
             "max_same_phase": args.max_same_phase, "max_dfs_nodes": args.max_dfs_nodes,
             "spacing": args.spacing, "route_search_cost": args.route_search_cost,
             "compaction_max_states": args.compaction_max_states,
@@ -813,7 +787,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "aggregate": aggregate(records),
     }
     write_json(args.output_dir / "summary.json", summary)
-    write_csv(args.output_dir / "summary.csv", records)
+    write_report(args.output_dir / "README.md", records)
     failed_semantics = [r["design"] for r in records if r.get("transition_check", {}).get("status") != "pass"]
     print(f"summary={args.output_dir / 'summary.json'} semantic_failures={len(failed_semantics)}")
     return 1 if failed_semantics else 0

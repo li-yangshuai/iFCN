@@ -1,0 +1,50 @@
+#circuit name: ifcn_cut_toggle_ff
+#mapping mode: sequential
+#clocking mode: layout_driven_post_route
+#geometry objective: area
+#primary output nodes: 2
+#sequential output aliases fused: 1
+#flow: sampled-state physical-feedback P&R experiment v0
+#status: physical feedback retained; state device uncharacterized
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#minimum gate advance epochs: 0
+#state outputs aligned: false
+#state output alignment arcs: 0
+#observed max same phase tile run: 1
+#initiation interval epochs: 4
+#mapped unique xy sites: 26
+#mapped qca cells: 26
+#mapped layer cell records: 26
+#mapped signal-cell footprint: 8x11 sites, 0.034444 um^2
+#physical feedback route: d0(t) -> n0(t+1), distance=1
+
+#source sha256: 4f80e37f0b99e4205db6e3819d9794a3950ef7af7aa745facee754991d119b66
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, i0, input, (4,4);
+2, d0, not, (4,6);
+3, n0, or, (4,5);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=0
+(0,3): (4,4),(4,5);
+#iteration_distance=1
+(2,3): (4,6),(3,6),(3,5),(4,5);
+#iteration_distance=0
+(3,2): (4,5),(4,6);
+#paths info
+
+#phase map
+### authoritative clock tile (x,y) : zero-based phase ###
+### every mapped QCA cell in this tile inherits the same phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000000;
+tile(0,1):0x0000c000;
+tile(1,1):0x00010200;
+#phase map

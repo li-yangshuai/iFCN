@@ -3,7 +3,7 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
-#include <simon/simon.hpp>
+#include <simulation/simon.hpp>
 using namespace simon;
 
 void parse_raw_data(const std::string &fname, simon::QCADDesignRawData &raw_data) {

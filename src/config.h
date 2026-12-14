@@ -43,26 +43,4 @@ enum class CellType{
 #define CLOCK_SCHEME_SIZE_5 100
 #define CLOCK_SCHEME_SIZE_7 140
 
-static constexpr int ONEDIMEN_CLOKC_SCHEME [4][4]= {{0,1,2,3},
-                                                    {0,1,2,3},
-                                                    {0,1,2,3},
-                                                    {0,1,2,3}};
-
-static constexpr int TDDWAVE_CLOCK_SCHEME [4][4] = {{0,1,2,3},
-                                                    {1,2,3,0},
-                                                    {2,3,0,1},
-                                                    {3,0,1,2}};
-
-static constexpr int USE_CLOKC_SCHEME [4][4]= {{0,1,2,3},
-                                               {3,2,1,0},
-                                               {2,3,0,1},
-                                               {1,0,3,2}};
-
-static constexpr int RES_CLOKC_SCHEME [4][4]= {{3,0,1,2},
-                                               {0,1,0,3},
-                                               {1,2,3,0},
-                                               {0,3,2,1}};
-
-
-
 #endif

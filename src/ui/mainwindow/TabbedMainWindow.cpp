@@ -1,18 +1,19 @@
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/DesignFile.h"
 #include <QApplication>
 #include <QDialog>
+#include <QCloseEvent>
+#include <QPlainTextEdit>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QEvent>
 #include <QFileInfo>
-#include <QMimeData>
 #include <QPointer>
 #include <QScreen>
 #include <QSize>
 #include <QTimer>
-#include <QUrl>
 #include <QWindow>
 
 namespace {
@@ -59,35 +60,6 @@ void centerWindowOnScreen(QWidget *window, const QScreen *screen)
     window->move(target.topLeft());
 }
 
-bool isSupportedDroppedLayoutFile(const QString &fileName)
-{
-    const QFileInfo info(fileName);
-    if (!info.isFile()) {
-        return false;
-    }
-
-    const QString suffix = info.suffix().toLower();
-    return suffix == QStringLiteral("ifcn") || suffix == QStringLiteral("qca");
-}
-
-QString firstSupportedDroppedLayoutFile(const QMimeData *mimeData)
-{
-    if (mimeData == nullptr || !mimeData->hasUrls()) {
-        return QString();
-    }
-
-    const QList<QUrl> urls = mimeData->urls();
-    for (const QUrl &url : urls) {
-        if (!url.isLocalFile()) {
-            continue;
-        }
-        const QString fileName = url.toLocalFile();
-        if (isSupportedDroppedLayoutFile(fileName)) {
-            return fileName;
-        }
-    }
-    return QString();
-}
 } // namespace
 
 TabbedMainWindow::TabbedMainWindow(QWidget *parent)
@@ -133,13 +105,29 @@ TabbedMainWindow::~TabbedMainWindow()
     }
 }
 
+void TabbedMainWindow::closeEvent(QCloseEvent *event)
+{
+    // Closing the host does not dispatch close events to its tab pages.
+    for (int index = 0; index < tabWidget->count(); ++index) {
+        auto *editor = qobject_cast<MainWindow *>(tabWidget->widget(index));
+        if (!editor || (!editor->isWindowModified() &&
+            !editor->verilogSourceEditor->document()->isModified())) continue;
+        tabWidget->setCurrentIndex(index);
+        if (!editor->maybeSave()) {
+            event->ignore();
+            return;
+        }
+    }
+    QMainWindow::closeEvent(event);
+}
+
 bool TabbedMainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched == tabWidget && event != nullptr) {
         switch (event->type()) {
             case QEvent::DragEnter: {
                 auto *dragEvent = static_cast<QDragEnterEvent *>(event);
-                if (!firstSupportedDroppedLayoutFile(dragEvent->mimeData()).isEmpty()) {
+                if (!DesignFile::firstSupportedDrop(dragEvent->mimeData()).isEmpty()) {
                     dragEvent->acceptProposedAction();
                     return true;
                 }
@@ -147,7 +135,7 @@ bool TabbedMainWindow::eventFilter(QObject *watched, QEvent *event)
             }
             case QEvent::DragMove: {
                 auto *dragEvent = static_cast<QDragMoveEvent *>(event);
-                if (!firstSupportedDroppedLayoutFile(dragEvent->mimeData()).isEmpty()) {
+                if (!DesignFile::firstSupportedDrop(dragEvent->mimeData()).isEmpty()) {
                     dragEvent->acceptProposedAction();
                     return true;
                 }
@@ -155,7 +143,7 @@ bool TabbedMainWindow::eventFilter(QObject *watched, QEvent *event)
             }
             case QEvent::Drop: {
                 auto *dropEvent = static_cast<QDropEvent *>(event);
-                const QString fileName = firstSupportedDroppedLayoutFile(dropEvent->mimeData());
+                const QString fileName = DesignFile::firstSupportedDrop(dropEvent->mimeData());
                 if (!fileName.isEmpty()) {
                     openFileInNewTab(fileName);
                     dropEvent->acceptProposedAction();
@@ -179,7 +167,7 @@ bool TabbedMainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void TabbedMainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
-    if (event != nullptr && !firstSupportedDroppedLayoutFile(event->mimeData()).isEmpty()) {
+    if (event != nullptr && !DesignFile::firstSupportedDrop(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
         return;
     }
@@ -188,7 +176,7 @@ void TabbedMainWindow::dragEnterEvent(QDragEnterEvent *event)
 
 void TabbedMainWindow::dragMoveEvent(QDragMoveEvent *event)
 {
-    if (event != nullptr && !firstSupportedDroppedLayoutFile(event->mimeData()).isEmpty()) {
+    if (event != nullptr && !DesignFile::firstSupportedDrop(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
         return;
     }
@@ -198,7 +186,7 @@ void TabbedMainWindow::dragMoveEvent(QDragMoveEvent *event)
 void TabbedMainWindow::dropEvent(QDropEvent *event)
 {
     const QString fileName = event != nullptr
-        ? firstSupportedDroppedLayoutFile(event->mimeData())
+        ? DesignFile::firstSupportedDrop(event->mimeData())
         : QString();
     if (!fileName.isEmpty()) {
         openFileInNewTab(fileName);
@@ -279,6 +267,12 @@ void TabbedMainWindow::openNewTab()
 
 MainWindow *TabbedMainWindow::openFileInNewTab(const QString &fileName, bool forceGateLevelMapping)
 {
+    if (DesignFile::isVerilog(fileName)) {
+        const auto source = DesignFile::readVerilog(this, fileName);
+        return source ? openVerilogSourceInNewTab(*source, QFileInfo(fileName).absoluteFilePath())
+                      : nullptr;
+    }
+
     MainWindow *editor = addEditorTab(tr("Untitled"));
     editor->disableStartupRestore();
     if (forceGateLevelMapping && QFileInfo(fileName).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0) {

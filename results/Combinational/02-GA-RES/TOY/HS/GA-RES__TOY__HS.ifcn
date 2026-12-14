@@ -1,0 +1,59 @@
+#circuit name: HS
+#algorithm: regular_heuristic_RES
+#mapping mode: combinational
+#primary output nodes: 2,3
+#phase count: 4
+#clock scheme: RES
+#clock scheme consistency: success
+#layout area: width: 11, height: 7, area: 77
+#source sha256: 06cfe3261df7b51e085fa3023bfb7f295e67ed9161657de910bb0f2bdea03c21
+#physical output check: not_run
+#grid mode: Automatic
+#search grid: 11 x 7
+#pattern offset: 3,0
+#fixed clock template original origin: (3,0)
+#grid trials: 37
+#gates number: 10
+#edges number: 12
+#input/output: 2 / 2
+#run time: 0.294465 s
+#mapped qca cells: 244
+#mapped unique xy sites: 229
+#cross count: 3
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, x, input, (0,2);
+1, y, input, (2,0);
+2, bout, and, (6,6);
+3, diff, and, (10,4);
+4, ifcn_tmp_0, or, (4,2);
+5, ifcn_tmp_1, and, (8,4);
+6, ~ifcn_tmp_1, not, (9,4);
+8, ~x, not, (4,6);
+10, 0_8_5, fanout, (2,4);
+11, 1_2_5, fanout, (5,0);
+#nodes info
+#paths info
+### {node1, node2} : path ###
+(0,4): (0,2),(1,2),(2,2),(3,2),(4,2);
+(0,10): (0,2),(1,2),(2,2),(2,3),(2,4);
+(1,4): (2,0),(3,0),(4,0),(4,1),(4,2);
+(1,11): (2,0),(3,0),(4,0),(5,0);
+(4,3): (4,2),(5,2),(6,2),(7,2),(8,2),(9,2),(10,2),(10,3),(10,4);
+(5,6): (8,4),(9,4);
+(6,3): (9,4),(10,4);
+(8,2): (4,6),(5,6),(6,6);
+(10,5): (2,4),(3,4),(4,4),(5,4),(6,4),(7,4),(8,4);
+(10,8): (2,4),(3,4),(4,4),(4,5),(4,6);
+(11,2): (5,0),(6,0),(6,1),(6,2),(6,3),(6,4),(6,5),(6,6);
+(11,5): (5,0),(6,0),(7,0),(8,0),(8,1),(8,2),(8,3),(8,4);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x4e13e4b1;
+tile(1,0):0x4e13e4b1;
+tile(2,0):0x0e132431;
+tile(0,1):0x4e13e400;
+tile(1,1):0x4e13e400;
+tile(2,1):0x0e132400;
+#phase map

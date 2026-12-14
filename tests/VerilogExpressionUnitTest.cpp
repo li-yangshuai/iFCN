@@ -1,4 +1,5 @@
-#include <autopr/graph/parse.h>
+#include <parsing/parse.h>
+#include <parsing/scalarExpression.h>
 #include <Parse.h>
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -138,7 +140,7 @@ void runSuite(const std::string& backend)
         } while (std::next_permutation(order.begin(),order.end()));
     }
     Parser rawMajority;
-    rawMajority.parseVerilog(std::string(IFCN_TEST_SOURCE_DIR)+"/tests/benchmarks_f/MAJ/1bitAdderMaj.v");
+    rawMajority.parseVerilog(std::string(IFCN_TEST_SOURCE_DIR)+"/benchmarks/MAJ/1bitAdderMaj.v");
     assertTruth(rawMajority,"y0",[](bool a,bool b,bool c){return (a&&b)||(a&&!c)||(b&&!c);},{"x0","x1","x2"});
     assert(rawMajority.get_majorityGateNum_num()==1);
     assert(rawMajority.get_andGateNum_num()==0);
@@ -149,7 +151,7 @@ void runSuite(const std::string& backend)
     std::sort(majorityInputs.begin(),majorityInputs.end());
     assert((majorityInputs==std::vector<std::string>{"x0","x1","~x2"}));
     Parser chainedMajorities;
-    chainedMajorities.parseVerilog(std::string(IFCN_TEST_SOURCE_DIR)+"/tests/benchmarks_f/TOY/1bitAdderMaj.v");
+    chainedMajorities.parseVerilog(std::string(IFCN_TEST_SOURCE_DIR)+"/benchmarks/TOY/1bitAdderMaj.v");
     assertTruth(chainedMajorities,"M3",[](bool a,bool b,bool c){
         const bool m1=(a&&b)||(a&&c)||(b&&c);
         const bool m2=(!m1&&a)||(!m1&&b)||(a&&b);
@@ -212,7 +214,7 @@ void runSuite(const std::string& backend)
     assert(nonMajorityChain.get_andGateNum_num()==3);
     assert(nonMajorityChain.get_orGateNum_num()==2);
     Parser ansiXor;
-    ansiXor.parseVerilog(std::string(IFCN_TEST_SOURCE_DIR)+"/tests/benchmarks_f/TOY/xor2_demo.v");
+    ansiXor.parseVerilog(std::string(IFCN_TEST_SOURCE_DIR)+"/benchmarks/TOY/xor2_demo.v");
     assertTruth(ansiXor,"y",[](bool a,bool b,bool){return a!=b;});
 
     Parser unordered;
@@ -250,7 +252,7 @@ void runSuite(const std::string& backend)
     assert(typeOf(observedNot,observedNot.getVertexIndex("tap"))=="not");
     assert(observedNot.getFanoutsIndex(observedNot.getVertexIndex("tap")).size()==1);
     Parser rawXnor;
-    rawXnor.parseVerilog(std::string(IFCN_TEST_SOURCE_DIR)+"/tests/benchmarks_f/TOY/xnor2.v");
+    rawXnor.parseVerilog(std::string(IFCN_TEST_SOURCE_DIR)+"/benchmarks/TOY/xnor2.v");
     assertTruth(rawXnor,"out",[](bool a,bool b,bool){return a==b;});
     rawXnor.optimizeAIOG_DRC(2,2,2,2,2,2);
     rawXnor.optimizeBufferNode();
@@ -290,9 +292,39 @@ void runSuite(const std::string& backend)
     std::cout<<backend<<": scalar precedence, 48 signed/permuted majority cases, cross-assignment majority folding, live output taps, raw majority/XOR, shared NOT, and invalid/cyclic syntax passed.\n";
 }
 
+void runLargeDeclarationSuite()
+{
+    std::istringstream escaped(R"(module top(\a0 , y); input \a0 ; output y; assign y=~\a0 ; endmodule)");
+    const auto epfl = ifcn::verilog::readScalarModule(escaped);
+    std::istringstream plain("module top(a0,y); input a0; output y; assign y=~a0; endmodule");
+    const auto reference = ifcn::verilog::readScalarModule(plain);
+    assert(epfl.inputs == reference.inputs && epfl.assignments == reference.assignments);
+
+    // Generated netlists can put thousands of names in a single statement.
+    constexpr int count = 8192;
+    std::string ports, wires;
+    for (int i = 0; i < count; ++i) {
+        if (i) {
+            ports += ", ";
+            wires += ",\n";
+        }
+        ports += "pi" + std::to_string(i);
+        wires += "n" + std::to_string(i);
+    }
+    const auto last = std::to_string(count - 1);
+    std::istringstream source("module wide(" + ports + ", y); input " + ports +
+                              "; output y; wire " + wires + "; assign n" + last +
+                              " = pi0 & pi" + last + "; assign y = n" + last + "; endmodule");
+    const auto module = ifcn::verilog::readScalarModule(source);
+    assert(module.inputs.size() == count && module.inputs.count("pi" + last));
+    assert(module.wires.size() == count && module.wires.count("n" + last));
+    assert(module.outputs.size() == 1 && module.outputs.count("y"));
+    assert(module.assignments.size() == 2 && module.assignments.back().second == "n" + last);
+}
+
 void runSequentialBoundarySuite()
 {
-    const auto source=std::string(IFCN_TEST_SOURCE_DIR)+"/tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff_cut.v";
+    const auto source=std::string(IFCN_TEST_SOURCE_DIR)+"/benchmarks/SEQUENTIAL/rtl_v/toggle_ff_cut.v";
     fcngraph::Parse combinational;
     combinational.parseVerilog(source);
     assert(combinational.getm_numVertices()==2);
@@ -359,6 +391,7 @@ void runTwoInputBasisSuite()
 }
 }
 int main() {
+    runLargeDeclarationSuite();
     runSuite<fcngraph::Parse>("native Parse");
     runSuite<iFCN_Lab::Parse>("layout binding Parse");
     runSequentialBoundarySuite();

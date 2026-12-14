@@ -32,7 +32,7 @@ __pycache__/
 /output/
 /artifacts/
 /experiments/
-/include/layout_backend/results/
+/src/layout/backend/results/
 seed_[0-9]*/
 *.pt
 *.pth
@@ -43,13 +43,17 @@ seed_[0-9]*/
 *.flog
 *_energy.txt
 *_energy*.json
-*_energy*.csv
 *_energy*.png
 *_summary.json
-*_summary.csv
+*.[cC][sS][vV]
 /tests/**/*.svg
 /tests/**/*.png
 /tests/**/*.gif
+
+# Keep the published circuit results, including simulation and preview files.
+!/results/**/*.qca
+!/results/**/*.rst
+!/results/**/*.png
 
 # LaTeX and figure exports
 *.tex

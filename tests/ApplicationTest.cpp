@@ -4,7 +4,7 @@
 #include <sstream>
 #include <string>
 
-#include <simon/simon.hpp>
+#include <simulation/simon.hpp>
 using namespace simon;
 
 TEST_CASE( "qca_suite" ){

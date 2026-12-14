@@ -1,0 +1,73 @@
+#pragma once
+
+#include "layout/LayoutOptions.h"
+#include <QDialog>
+#include <array>
+
+class QComboBox;
+class QLabel;
+class QProcess;
+class QPushButton;
+class QSpinBox;
+class QStackedWidget;
+
+namespace LayoutMethods {
+// First publication within each circuit family, as listed in Algorithm
+// References. Keep methods without a separate paper after the dated entries.
+inline constexpr std::array<LayoutMethod, 5> combinational = {
+    LayoutMethod::Heuristic,  // TCAS-I, 2022
+    LayoutMethod::Irregular, // iFCN, first published online in 2025
+    LayoutMethod::Fixed2DDWave, LayoutMethod::MaxCompaction2DDWave, LayoutMethod::MultiAgent
+};
+inline constexpr std::array<LayoutMethod, 2> sequential = {
+    LayoutMethod::RegisterCut, LayoutMethod::CyclicFeedback
+};
+inline constexpr std::array<LayoutMethod, 7> all = {
+    combinational[0], combinational[1], combinational[2], combinational[3], combinational[4],
+    sequential[0], sequential[1]
+};
+QString title(LayoutMethod method);
+QString description(LayoutMethod method);
+QIcon icon(LayoutMethod method);
+QPushButton *button(LayoutMethod method, QWidget *parent);
+}
+
+class LayoutDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
+                 const QString &editorPath, QWidget *parent = nullptr);
+    ~LayoutDialog() override;
+    LayoutOptions options() const { return settings; }
+    // An empty path selects the current editor buffer, including unsaved edits.
+    QString selectedFile() const;
+
+private:
+    QWidget *searchOptions();
+    QWidget *heuristicOptions(QPushButton *fixedChoice);
+    QWidget *fixedClockOptions();
+    QWidget *sequentialOptions();
+    void selectMethod(LayoutMethod method);
+    void checkBackend();
+    void updateRunButton();
+
+    LayoutOptions settings;
+    const bool hasEditor;
+    QComboBox *source;
+    QLabel *heading;
+    QLabel *description;
+    QStackedWidget *pages;
+    QWidget *searchPage;
+    QWidget *fixedPage;
+    QWidget *heuristicPage;
+    QWidget *sequentialPage;
+    QSpinBox *sequentialSpacing;
+    QStackedWidget *sequentialClock;
+    QWidget *feedbackOptions;
+    QLabel *validationError;
+    QPushButton *runButton;
+    QLabel *backendStatus;
+    QProcess *probe = nullptr;
+    bool backendReady = false;
+};

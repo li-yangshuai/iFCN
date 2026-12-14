@@ -1,0 +1,50 @@
+#circuit name: ifcn_cut_ring4_revision
+#mapping mode: sequential
+#flow: sampled-state physical-feedback P&R experiment v0
+#status: physical feedback retained; state device uncharacterized
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#observed max same phase tile run: 1
+#initiation interval epochs: 4
+#mapped unique xy sites: 79
+#mapped qca cells: 79
+#mapped layer cell records: 84
+#physical feedback route: d0(t) -> d1(t+1), distance=1
+#physical feedback route: d1(t) -> d2(t+1), distance=1
+#physical feedback route: d2(t) -> d3(t+1), distance=1
+#physical feedback route: d3(t) -> d0(t+1), distance=1
+
+#source sha256: 97e37a39295e6b69cd17d3daa57a81c3ae2013d078ea75e9e1d729c8af8bcb16
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+4, d0, output, (4,5);
+5, d1, output, (5,5);
+6, d2, output, (7,5);
+7, d3, output, (9,5);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=1
+(4,5): (4,5),(5,5);
+#iteration_distance=1
+(5,6): (5,5),(6,5),(7,5);
+#iteration_distance=1
+(6,7): (7,5),(7,4),(7,3),(8,3),(9,3),(9,4),(9,5);
+#iteration_distance=1
+(7,4): (9,5),(8,5),(8,4),(7,4),(6,4),(5,4),(4,4),(4,5);
+#paths info
+
+#phase map
+### authoritative clock tile (x,y) : zero-based phase ###
+### every mapped QCA cell in this tile inherits the same phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000040;
+tile(2,0):0x0000000e;
+tile(0,1):0x00000000;
+tile(1,1):0x1be40000;
+tile(2,1):0x03060000;
+#phase map

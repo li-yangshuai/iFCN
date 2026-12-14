@@ -26,8 +26,9 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src/python"))
+sys.path.insert(0, str(ROOT / "src/layout/python"))
 
+import benchmark_markdown
 import ifcn
 from ifcn.frontend import normalize_verilog
 from ifcn.layout_validation import dag_from_candidate, export_native_ifcn, validate_candidate
@@ -35,7 +36,8 @@ from ifcn.verify_logic import verify_bytes
 
 # Freeze the actual imported tools even when callers select another input root.
 PACKAGE_ROOT = Path(ifcn.__file__).resolve().parent
-SNAPSHOT_SOURCES = {Path(__file__).name: Path(__file__).resolve(), **{
+SNAPSHOT_SOURCES = {Path(__file__).name: Path(__file__).resolve(),
+                    "benchmark_markdown.py": Path(benchmark_markdown.__file__).resolve(), **{
     "ifcn/" + name: PACKAGE_ROOT / name
     for name in ("__init__.py", "frontend.py", "layout_validation.py", "verify_logic.py", "logic.py")}}
 BINARY_FILES = ("ifcn_combinational_pnr", "ifcn_energy_analysis")
@@ -77,7 +79,7 @@ def inventory(benchmark_root):
         for path in sorted(folder.rglob("*.v")):
             relative = path.relative_to(benchmark_root)
             records.append({"case": "__".join(relative.with_suffix("").parts),
-                            "family": family, "source": str(Path("tests/benchmarks_f") / relative),
+                            "family": family, "source": str(Path("benchmarks") / relative),
                             "source_path": str(path.resolve()), "source_sha256": sha256(path)})
     if not records or len({item["case"] for item in records}) != len(records):
         raise ValueError("Empty benchmark inventory or ambiguous case IDs")
@@ -281,7 +283,7 @@ def run_case(item, output, binaries, budget, attempts, env, reference=None, *, e
             return record
         write_json(directory / "device.json", interface)
         record.update(status="validated", eligible_for_area_comparison=True,
-                      width=width, height=height, area_tiles=width * height,
+                      nodes=len(candidate["nodes"]), width=width, height=height, area_tiles=width * height,
                       occupied_tiles=len({tuple(point) for route in candidate["routes"] for point in route["path"]}),
                       **{key: interface[key] for key in ("qca_cells", "qca_inputs", "qca_outputs", "qca_sha256")})
         if reference:
@@ -340,7 +342,7 @@ def main(argv=None):
         parser.error("output-dir must be empty; use a new directory to preserve prior evidence")
     output.mkdir(parents=True, exist_ok=True)
     try:
-        items = inventory(ROOT / "tests/benchmarks_f")
+        items = inventory(ROOT / "benchmarks")
         reference = references(args.reference_csv)
         binaries, files = prepare_snapshot(output, build)
     except (OSError, ValueError) as error:
@@ -356,8 +358,7 @@ def main(argv=None):
                 "export_candidates": args.export_candidates,
                 "python": sys.version, "frozen_files": files, "scope": SCOPE}
     if args.reference_csv:
-        shutil.copy2(args.reference_csv, output / "reference.csv")
-        manifest["reference_sha256"] = sha256(output / "reference.csv")
+        manifest["reference_sha256"] = sha256(args.reference_csv)
     write_json(output / "manifest.json", manifest)
     write_json(output / "inventory.json", items)
     records = []
@@ -373,17 +374,12 @@ def main(argv=None):
     order = {item["case"]: index for index, item in enumerate(items)}
     records.sort(key=lambda item: order[item["case"]])
     write_json(output / "summary.json", records)
-    fields = ["case", "family", "source", "status", "eligible_for_area_comparison", "seconds",
-              "solver_budget_seconds", "process_timeout_seconds",
-              "diagnostic_width", "diagnostic_height", "diagnostic_area_tiles", "attempt_count",
-              "width", "height", "area_tiles", "occupied_tiles", "qca_cells", "qca_inputs", "qca_outputs",
-              "global_drc_passed", "source_dag_status", "vectors_checked", "physical_waveform_status",
-              "reference_status", "reference_area_tiles", "reference_qca_cells", "area_delta_tiles", "qca_delta_cells",
-              "source_sha256", "normalized_sha256", "candidate_sha256", "qca_sha256", "error"]
-    with (output / "summary.csv").open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(records)
+    rows = ((r["case"], r["status"], r.get("nodes"), r.get("width"), r.get("height"),
+             r.get("area_tiles"), r.get("qca_cells"), r["seconds"]) for r in records)
+    report = benchmark_markdown.table(
+        "Random clocking", ("Circuit", "Status", "Nodes", "W", "H", "Tiles", "QCA cells", "Time (s)"), rows,
+        "Metrics cover validated layouts. Physical waveforms require a separate check.")
+    (output / "README.md").write_text(report, encoding="utf-8")
     changed = [item["path"] for item in files if sha256(output / item["path"]) != item["sha256"]]
     totals = {"case_count": len(records), "status_counts": dict(Counter(item["status"] for item in records)),
               "validated": sum(item["eligible_for_area_comparison"] for item in records),

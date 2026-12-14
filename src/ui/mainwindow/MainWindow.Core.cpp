@@ -1,47 +1,19 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/DesignFile.h"
+#include "layout/FixedClock.h"
+#include <QAbstractButton>
+#include <QButtonGroup>
 #include "ui/mainwindow/MainWindow.Constants.h"
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QDockWidget>
 #include <QEvent>
-#include <QFileInfo>
-#include <QMimeData>
+#include <QPlainTextEdit>
 #include <QSettings>
 #include <QTimer>
-#include <QUrl>
 
 namespace {
-bool isSupportedDroppedLayoutFile(const QString &fileName)
-{
-    const QFileInfo info(fileName);
-    if (!info.isFile()) {
-        return false;
-    }
-
-    const QString suffix = info.suffix().toLower();
-    return suffix == QStringLiteral("ifcn") || suffix == QStringLiteral("qca");
-}
-
-QString firstSupportedDroppedLayoutFile(const QMimeData *mimeData)
-{
-    if (mimeData == nullptr || !mimeData->hasUrls()) {
-        return QString();
-    }
-
-    const QList<QUrl> urls = mimeData->urls();
-    for (const QUrl &url : urls) {
-        if (!url.isLocalFile()) {
-            continue;
-        }
-        const QString fileName = url.toLocalFile();
-        if (isSupportedDroppedLayoutFile(fileName)) {
-            return fileName;
-        }
-    }
-    return QString();
-}
-
 void enableDropTarget(QWidget *widget, QObject *filter)
 {
     if (widget == nullptr) {
@@ -72,6 +44,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
     enableDropTarget(toolBox, this);
     enableDropTarget(view, this);
     enableDropTarget(view != nullptr ? view->viewport() : nullptr, this);
+    // Intercept local design files before QPlainTextEdit inserts their URLs as text.
+    enableDropTarget(verilogSourceEditor, this);
+    enableDropTarget(verilogSourceEditor ? verilogSourceEditor->viewport() : nullptr, this);
 
     connect(scene, SIGNAL(cellItemInserted(QCADCellItem *)), this, SLOT(slotCellItemInserted(QCADCellItem *)));
     connect(scene, &QGraphicsScene::changed, this, [this](const QList<QRectF> &) {
@@ -94,6 +69,22 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
         }
     });
     connect(gateLevelMapping, &GateLevelMapping::mappingLoaded, this, [this]() {
+        // Reflect the loaded template without clicking the editing tools.
+        // Their click handlers replace the routed phase map with a full canvas.
+        const auto &metadata = gateLevelMapping->metadata;
+        const bool sequential = gateLevelMapping->resolvedMappingMode() == MappingMode::Sequential;
+        const bool fixedFeedback = metadata.value("clocking mode") == "use_fixed";
+        const auto scheme = FixedClock::scheme(metadata.value("clock scheme"));
+        const QString name = sequential ? (fixedFeedback ? QStringLiteral("USE") : QString())
+                                        : (scheme ? FixedClock::name(*scheme) : QString());
+        clockSchemeGroup->setExclusive(false);
+        for (auto *button : clockSchemeGroup->buttons())
+            button->setChecked(!name.isEmpty() && button->text() == name);
+        clockSchemeGroup->setExclusive(true);
+        if (!name.isEmpty()) {
+            if (!sequential) layoutOptions.clockScheme = name;
+            toggleClockGridAction->setChecked(true);
+        }
         updateCircuitSchematicFromMapping(*gateLevelMapping);
         if (structure3DDock != nullptr && structure3DDock->isVisible()) {
             updateStructure3DView();
@@ -119,7 +110,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
 
 MainWindow::~MainWindow()
 {
-
+    simulationManager->disposeWhenIdle();
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
@@ -128,7 +119,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         switch (event->type()) {
             case QEvent::DragEnter: {
                 auto *dragEvent = static_cast<QDragEnterEvent *>(event);
-                if (!firstSupportedDroppedLayoutFile(dragEvent->mimeData()).isEmpty()) {
+                if (!DesignFile::firstSupportedDrop(dragEvent->mimeData()).isEmpty()) {
                     dragEvent->acceptProposedAction();
                     return true;
                 }
@@ -136,7 +127,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             }
             case QEvent::DragMove: {
                 auto *dragEvent = static_cast<QDragMoveEvent *>(event);
-                if (!firstSupportedDroppedLayoutFile(dragEvent->mimeData()).isEmpty()) {
+                if (!DesignFile::firstSupportedDrop(dragEvent->mimeData()).isEmpty()) {
                     dragEvent->acceptProposedAction();
                     return true;
                 }
@@ -144,7 +135,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             }
             case QEvent::Drop: {
                 auto *dropEvent = static_cast<QDropEvent *>(event);
-                const QString fileName = firstSupportedDroppedLayoutFile(dropEvent->mimeData());
+                const QString fileName = DesignFile::firstSupportedDrop(dropEvent->mimeData());
                 if (!fileName.isEmpty()) {
                     openLayoutFilePath(fileName);
                     dropEvent->acceptProposedAction();
@@ -162,7 +153,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
-    if (event != nullptr && !firstSupportedDroppedLayoutFile(event->mimeData()).isEmpty()) {
+    if (event != nullptr && !DesignFile::firstSupportedDrop(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
         return;
     }
@@ -171,7 +162,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 
 void MainWindow::dragMoveEvent(QDragMoveEvent *event)
 {
-    if (event != nullptr && !firstSupportedDroppedLayoutFile(event->mimeData()).isEmpty()) {
+    if (event != nullptr && !DesignFile::firstSupportedDrop(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
         return;
     }
@@ -181,7 +172,7 @@ void MainWindow::dragMoveEvent(QDragMoveEvent *event)
 void MainWindow::dropEvent(QDropEvent *event)
 {
     const QString fileName = event != nullptr
-        ? firstSupportedDroppedLayoutFile(event->mimeData())
+        ? DesignFile::firstSupportedDrop(event->mimeData())
         : QString();
     if (!fileName.isEmpty()) {
         openLayoutFilePath(fileName);

@@ -1,0 +1,42 @@
+#circuit name: 1bitAdderMaj
+#algorithm: multi_agent
+#mapping mode: combinational
+#primary output nodes: 3
+#phase count: 4
+#clock scheme: irregular
+#clock scheme consistency: success
+#layout area: width: 5, height: 7, area: 35
+#physical output check: passed_exhaustive
+#source sha256: 8ef091e5b42ceabe3f68ba45a1c63388f1aacb4c84c9fb83711414ace2ccfb0f
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, A, input, (0,0);
+1, B, input, (2,0);
+2, Cin, input, (4,0);
+3, M3, maj, (2,6);
+4, M1, maj, (1,2);
+5, ~M1, not, (2,4);
+6, M2, maj, (2,5);
+7, ~Cin, not, (3,2);
+#nodes info
+#paths info
+### {node1, node2} : path ###
+(0,4): (0,0),(0,1),(0,2),(1,2);
+(0,6): (0,0),(0,1),(0,2),(0,3),(0,4),(0,5),(1,5),(2,5);
+(1,4): (2,0),(2,1),(2,2),(1,2);
+(1,6): (2,0),(2,1),(2,2),(2,3),(3,3),(3,4),(3,5),(2,5);
+(2,4): (4,0),(3,0),(3,1),(2,1),(1,1),(1,2);
+(2,7): (4,0),(3,0),(3,1),(3,2);
+(4,3): (1,2),(1,3),(1,4),(1,5),(1,6),(2,6);
+(4,5): (1,2),(1,3),(1,4),(2,4);
+(5,6): (2,4),(2,5);
+(6,3): (2,5),(2,6);
+(7,3): (3,2),(4,2),(4,3),(4,4),(4,5),(4,6),(3,6),(2,6);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x405599ee;
+tile(1,0):0x00000300;
+tile(0,1):0x0f106400;
+tile(1,1):0x01010100;
+#phase map

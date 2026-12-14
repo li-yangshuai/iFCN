@@ -1,0 +1,76 @@
+#circuit name: mux41
+#algorithm: regular_heuristic_2DDWave
+#mapping mode: combinational
+#primary output nodes: 6
+#phase count: 4
+#clock scheme: 2DDWave
+#clock scheme consistency: success
+#layout area: width: 10, height: 8, area: 80
+#source sha256: b8743fb320684d98b30060ee5a5b70ab5099ec814906e78680ca71c36f014959
+#physical output check: not_run
+#grid mode: Automatic
+#search grid: 10 x 8
+#pattern offset: 3,0
+#fixed clock template original origin: (3,0)
+#grid trials: 38
+#gates number: 18
+#edges number: 21
+#input/output: 6 / 1
+#run time: 0.432310 s
+#mapped qca cells: 395
+#mapped unique xy sites: 349
+#cross count: 11
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, in0, input, (0,5);
+1, in1, input, (2,3);
+2, in2, input, (5,0);
+3, in3, input, (3,2);
+4, s0, input, (1,4);
+5, s1, input, (4,1);
+6, out, or, (9,7);
+7, ~s0, not, (5,4);
+9, w3, and, (4,6);
+11, w6, and, (3,7);
+12, ~s1, not, (9,1);
+14, w2, and, (6,5);
+15, w5, and, (7,4);
+16, mux1, or, (6,6);
+17, mux2, or, (7,7);
+18, w8, and, (9,6);
+19, w9, and, (8,7);
+20, 4_11_9, fanout, (1,6);
+#nodes info
+#paths info
+### {node1, node2} : path ###
+(0,14): (0,5),(1,5),(2,5),(3,5),(4,5),(5,5),(6,5);
+(1,9): (2,3),(3,3),(4,3),(4,4),(4,5),(4,6);
+(2,15): (5,0),(6,0),(7,0),(7,1),(7,2),(7,3),(7,4);
+(3,11): (3,2),(3,3),(3,4),(3,5),(3,6),(3,7);
+(4,7): (1,4),(2,4),(3,4),(4,4),(5,4);
+(4,20): (1,4),(1,5),(1,6);
+(5,12): (4,1),(5,1),(6,1),(7,1),(8,1),(9,1);
+(5,19): (4,1),(5,1),(6,1),(7,1),(8,1),(8,2),(8,3),(8,4),(8,5),(8,6),(8,7);
+(7,14): (5,4),(6,4),(6,5);
+(7,15): (5,4),(6,4),(7,4);
+(9,16): (4,6),(5,6),(6,6);
+(11,17): (3,7),(4,7),(5,7),(6,7),(7,7);
+(12,18): (9,1),(9,2),(9,3),(9,4),(9,5),(9,6);
+(14,16): (6,5),(6,6);
+(15,17): (7,4),(7,5),(7,6),(7,7);
+(16,18): (6,6),(7,6),(8,6),(9,6);
+(17,19): (7,7),(8,7);
+(18,6): (9,6),(9,7);
+(19,6): (8,7),(9,7);
+(20,9): (1,6),(2,6),(3,6),(4,6);
+(20,11): (1,6),(2,6),(2,7),(3,7);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x93e4394e;
+tile(1,0):0x93e4394e;
+tile(2,0):0x0304090e;
+tile(0,1):0x93e4394e;
+tile(1,1):0x93e4394e;
+tile(2,1):0x0304090e;
+#phase map

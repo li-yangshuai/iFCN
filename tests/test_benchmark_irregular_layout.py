@@ -1,7 +1,6 @@
 """Benchmark boundaries must reject invalid/unfinished artifacts and references."""
 from copy import deepcopy
 from contextlib import redirect_stdout
-import csv
 import io
 import json
 import os
@@ -29,7 +28,7 @@ class BenchmarkTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.source = self.directory / "xor2.v"
         self.source.write_text("module top(input a,input b,output y); assign y=a^b; endmodule\n")
-        self.item = {"case": "TOY__xor2", "family": "TOY", "source": "tests/benchmarks_f/TOY/xor2.v",
+        self.item = {"case": "TOY__xor2", "family": "TOY", "source": "benchmarks/TOY/xor2.v",
                      "source_path": str(self.source), "source_sha256": benchmark.sha256(self.source)}
         self.candidate = json.loads((ROOT / "tests/fixtures/routing/xor2_fixed_clock.json").read_text())
         for node in self.candidate["nodes"]:
@@ -142,17 +141,13 @@ class BenchmarkTests(unittest.TestCase):
         self.assertTrue(all(len(item["same_content_cases"]) == 3 for item in items))
 
     def test_failed_and_physically_failed_references_cannot_win(self):
-        path = self.directory / "reference.csv"
-        fields = ["case", "status", "eligible_for_area_comparison", "area_tiles", "qca_cells", "physical_waveform_status"]
-        with path.open("w", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=fields)
-            writer.writeheader()
-            for status, eligible, area, physical in (("timeout", True, 1, "not_run"),
-                                                     ("validated", True, 2, "failed"),
-                                                     ("validated", False, 3, "passed"),
-                                                     ("validated", True, 12, "not_run")):
-                writer.writerow(dict(zip(fields, ("TOY__xor2", status, eligible, area, 79, physical))))
-        self.assertEqual(benchmark.references(path)["TOY__xor2"]["area_tiles"], 12)
+        data = ("case,status,eligible_for_area_comparison,area_tiles,qca_cells,physical_waveform_status\n"
+                "TOY__xor2,timeout,True,1,79,not_run\n"
+                "TOY__xor2,validated,True,2,79,failed\n"
+                "TOY__xor2,validated,False,3,79,passed\n"
+                "TOY__xor2,validated,True,12,79,not_run\n")
+        with patch.object(Path, "open", return_value=io.StringIO(data)):
+            self.assertEqual(benchmark.references("external")["TOY__xor2"]["area_tiles"], 12)
 
     def test_real_subprocess_timeout_kills_its_group(self):
         result = benchmark.command_result([sys.executable, "-c", "import time; time.sleep(5)"],
@@ -162,18 +157,18 @@ class BenchmarkTests(unittest.TestCase):
         self.assertLess(result["seconds"], 2)
 
     def test_corrected_mapping_reference_overrides_the_original_interface_failure(self):
-        path = self.directory / "corrected.csv"
-        path.write_text("case,status,eligible,area_tiles,qca_cells,corrected_mapping_status,corrected_eligible,corrected_area_tiles,corrected_qca_cells\n"
-                        "TOY__clpl,rejected,False,588,1088,passed,True,588,1088\n"
-                        "TOY__bad,passed,True,1,1,rejected,False,1,1\n")
-        result = benchmark.references(path)
+        data = ("case,status,eligible,area_tiles,qca_cells,corrected_mapping_status,corrected_eligible,corrected_area_tiles,corrected_qca_cells\n"
+                "TOY__clpl,rejected,False,588,1088,passed,True,588,1088\n"
+                "TOY__bad,passed,True,1,1,rejected,False,1,1\n")
+        with patch.object(Path, "open", return_value=io.StringIO(data)):
+            result = benchmark.references("external")
         self.assertEqual(set(result), {"TOY__clpl"})
         self.assertEqual(result["TOY__clpl"]["qca_cells"], 1088)
 
     def test_complete_cli_preserves_each_path_and_snapshots_its_tools(self):
         root = self.directory / "repository"
         for family in ("TOY", "MAJ"):
-            fixture = root / "tests/benchmarks_f" / family / "xor.v"
+            fixture = root / "benchmarks" / family / "xor.v"
             fixture.parent.mkdir(parents=True)
             fixture.write_bytes(self.source.read_bytes())
         build = self.directory / "build"
@@ -197,6 +192,10 @@ class BenchmarkTests(unittest.TestCase):
             code = benchmark.main(["--build-dir", str(build), "--output-dir", str(output),
                                    "--jobs", "2", "--budget", "2", "--attempts", "320"])
         self.assertEqual(code, 0)
+        report = (output / "README.md").read_text(encoding="utf-8")
+        self.assertIn("| TOY__xor | validated |", report)
+        self.assertIn("| MAJ__xor | validated |", report)
+        self.assertFalse(list(output.rglob("*.csv")))
         records = benchmark.read_json(output / "summary.json")
         self.assertEqual({row["case"] for row in records}, {"TOY__xor", "MAJ__xor"})
         self.assertTrue(all(row["eligible_for_area_comparison"] for row in records))

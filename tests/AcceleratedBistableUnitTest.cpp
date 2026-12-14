@@ -1,4 +1,4 @@
-#include <simon/AcceleratedBistable.hpp>
+#include <simulation/AcceleratedBistable.hpp>
 
 #include <chrono>
 #include <cmath>

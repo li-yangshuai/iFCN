@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'src/python'))
+sys.path.insert(0,str(ROOT/'src/layout/python'))
 from ifcn.layout_validation import validate_candidate, validate_clock_epochs, export_native_ifcn
 
 class LayoutValidationTests(unittest.TestCase):

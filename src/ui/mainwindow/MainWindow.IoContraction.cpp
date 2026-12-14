@@ -1,6 +1,6 @@
 #include "ui/mainwindow/MainWindow.h"
 
-#include "controllers/CellLevelIoContraction.h"
+#include "mapping/CellLevelIoContraction.h"
 
 #include <QFileInfo>
 #include <QSignalBlocker>

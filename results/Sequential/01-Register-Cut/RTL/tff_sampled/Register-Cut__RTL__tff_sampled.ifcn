@@ -1,0 +1,81 @@
+#circuit name: ifcn_cut_tff_sampled
+#mapping mode: sequential
+#flow: sequential register-cut P&R v0
+#status: sequential-aware abstract state boundary
+#phase validation: passed
+#state boundaries: 1
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#observed max same phase tile run: 4
+#initiation interval epochs: 4
+#mapped unique xy sites: 382
+#mapped qca cells: 382
+#mapped layer cell records: 402
+#state arc: d0(t) -> q0(t+1), distance=1, latency=0
+
+#source sha256: 7f925abf9b2ab971df60386fc4c4a4fc291470c399940d99c0199775ac1baf7e
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, i0, input, (4,4);
+1, i1, input, (7,4);
+2, q0, input, (10,4);
+3, d0, or, (7,19);
+4, ~q0, not, (5,7);
+5, n0, wire, (5,10);
+6, n1, and, (8,7);
+7, ~n1, not, (8,10);
+8, n2, wire, (5,13);
+9, n3, and, (7,16);
+10, n4, and, (8,13);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=0
+(0,6): (4,4),(4,5),(5,5),(6,5),(6,6),(6,7),(7,7),(8,7);
+#iteration_distance=0
+(1,6): (7,4),(7,5),(8,5),(8,6),(8,7);
+#iteration_distance=0
+(2,4): (10,4),(10,5),(10,6),(9,6),(8,6),(7,6),(6,6),(5,6),(5,7);
+#iteration_distance=0
+(2,9): (10,4),(10,5),(10,6),(10,7),(10,8),(10,9),(10,10),(10,11),(10,12),(9,12),(9,13),(9,14),(8,14),(7,14),(7,15),(7,16);
+#iteration_distance=0
+(4,5): (5,7),(5,8),(5,9),(5,10);
+#iteration_distance=0
+(5,10): (5,10),(5,11),(5,12),(6,12),(6,13),(7,13),(8,13);
+#iteration_distance=0
+(6,7): (8,7),(8,8),(8,9),(8,10);
+#iteration_distance=0
+(6,10): (8,7),(8,8),(8,9),(9,9),(9,10),(9,11),(8,11),(8,12),(8,13);
+#iteration_distance=0
+(7,8): (8,10),(7,10),(6,10),(6,9),(5,9),(4,9),(4,10),(4,11),(4,12),(4,13),(5,13);
+#iteration_distance=0
+(8,9): (5,13),(5,14),(5,15),(5,16),(6,16),(7,16);
+#iteration_distance=0
+(9,3): (7,16),(7,17),(7,18),(7,19);
+#iteration_distance=0
+(10,3): (8,13),(8,14),(8,15),(8,16),(8,17),(8,18),(8,19),(7,19);
+#paths info
+
+#phase map
+### authoritative tile clock map; every mapped QCA cell inherits its tile phase ###
+### tile clock resource (x,y) : zero-based phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000000;
+tile(2,0):0x00000000;
+tile(0,1):0x00000000;
+tile(1,1):0x00405858;
+tile(2,1):0x00010511;
+tile(0,2):0x00000000;
+tile(1,2):0x082a5a0b;
+tile(2,2):0x1129292f;
+tile(0,3):0x00000000;
+tile(1,3):0x3bff0c00;
+tile(2,3):0x2f0f0f03;
+tile(0,4):0x00000000;
+tile(1,4):0x00000000;
+tile(2,4):0x03000000;
+#phase map

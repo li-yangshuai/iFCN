@@ -1,5 +1,5 @@
-#include <autopr/algorithms/mapping.h>
-#include <autopr/io/ifcnMappingMetadata.h>
+#include <mapping/mapping.h>
+#include <mapping/io/ifcnMappingMetadata.h>
 
 #include <algorithm>
 #include <iostream>

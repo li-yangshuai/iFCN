@@ -1,4 +1,4 @@
-#include <autopr/algorithms/mapping.h>
+#include <mapping/mapping.h>
 
 #include <algorithm>
 #include <iostream>

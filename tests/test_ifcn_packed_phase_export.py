@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src/python'))
+sys.path.insert(0, str(ROOT / 'src/layout/python'))
 from ifcn.layout_validation import export_native_ifcn
 
 
@@ -63,7 +63,7 @@ def export(binary: Path, root: Path, name: str, text: str) -> tuple[subprocess.C
 def production_writers(binary: Path, root: Path) -> list[Path]:
     """Exercise real writers without installing the optional layout extension."""
     spec = importlib.util.spec_from_file_location('ifcn_toolkit', ROOT /
-        'include/layout_backend/src/algorithm/src/toolkit.py')
+        'src/layout/backend/src/algorithm/src/toolkit.py')
     toolkit = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(toolkit)
     artifacts = []
@@ -175,7 +175,7 @@ def historical_writers(binary: Path, root: Path) -> list[Path]:
 
 
 def sequential_writers(binary: Path, root: Path, register_cut: Path, cyclic: Path) -> None:
-    source = ROOT / 'tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff_cut.v'
+    source = ROOT / 'benchmarks/SEQUENTIAL/rtl_v/toggle_ff_cut.v'
     for name, writer, extra in [('register_cut', register_cut, ['--spacing', '5']),
                                ('cyclic', cyclic, ['--spacing', '2', '--route-search-cost', '80',
                                 '--compaction-max-states', '256', '--compaction-seeds', '16'])]:

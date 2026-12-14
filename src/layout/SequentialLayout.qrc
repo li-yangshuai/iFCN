@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/sequential">
+        <file alias="yosys_json_to_seqir.py">python/ifcn/sequential/yosys_json_to_seqir.py</file>
+    </qresource>
+</RCC>

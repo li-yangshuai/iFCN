@@ -26,7 +26,26 @@ def main() -> int:
     optimization = report["geometry_optimization"]
 
     assert report["mapping_mode"] == "sequential"
+    assert report["geometry_objective"] == "area"
+    assert optimization["objective_mode"] == "area"
     assert ifcn.count("#mapping mode: sequential") == 1
+    assert ifcn.count("#geometry objective: area") == 1
+    # d=~q would collapse into the restored feedback edge d->d under the
+    # combinational output lowering.  The cyclic frontend must therefore keep
+    # the sequential output boundary for this self-loop shape.
+    assert report["sequential_output_aliases_fused"] == 0
+    assert report["sequential_output_alias_policy"] == (
+        "exact_graph_equivalent_combinational_fold_with_preserve_fallback"
+    )
+    assert ifcn.count("#sequential output aliases fused: 0") == 1
+    assert re.search(r"(?m)^#primary output nodes: \d+(?:,\d+)*$", ifcn)
+    node_names = {
+        match.group(1)
+        for match in re.finditer(
+            r"(?m)^\d+,\s*([^,]+),\s*[^,]+,\s*\(\d+,\d+\);$", ifcn
+        )
+    }
+    assert {"d", "~q"}.issubset(node_names)
     iteration_distances = [
         int(value)
         for value in re.findall(r"(?m)^#iteration_distance=(\d+)$", ifcn)
@@ -37,16 +56,22 @@ def main() -> int:
         "feedback_routes"
     ]
     assert "#mapped unique xy sites:" in ifcn
-    assert report["mapped_unique_xy_sites"] == report["mapped_qca_cells"]
+    assert report["mapped_unique_xy_sites"] <= report["mapped_qca_cells"]
+    assert report["mapped_qca_cells"] == report["mapped_layer_cell_records"]
     assert report["phase_granularity"] == "tile"
     assert report["tile_phase_drc_scope"] == "ordered_route_tiles"
     assert report["tile_phase_drc"] is True
     assert report["max_same_phase_tiles"] == 4
+    assert report["minimum_gate_advance"] == 0
+    assert report["align_state_outputs"] is False
+    assert report["state_output_alignment_arcs"] == 0
     assert 1 <= report["max_observed_same_phase_tile_run"] <= 4
     assert report["tile_clock_resources"] >= 1
     assert ifcn.count("#phase granularity: tile") == 1
     assert ifcn.count("#tile phase drc scope: ordered_route_tiles") == 1
     assert ifcn.count("#max same phase tiles: 4") == 1
+    assert ifcn.count("#minimum gate advance epochs: 0") == 1
+    assert ifcn.count("#state outputs aligned: false") == 1
     assert "#phase granularity: qca_cell" not in ifcn
     assert "#physical phase map" not in ifcn
     assert "#physical phase trace" not in ifcn
@@ -95,8 +120,24 @@ def main() -> int:
     assert report["initiation_interval"] == 4
     assert report["crossover_segments"] >= 0
     assert optimization["objective"] == (
-        "bbox_area_route_steps_max_dimension_perimeter"
+        "mapped_footprint_nm2_layer_cell_records_bbox_area_route_steps_"
+        "max_dimension_perimeter_unique_xy_crossovers"
     )
+    footprint_nm2 = (
+        18 + (report["mapped_footprint_width_sites"] - 1) * 20
+    ) * (
+        18 + (report["mapped_footprint_height_sites"] - 1) * 20
+    )
+    assert optimization["selected_mapped_footprint_nm2"] == footprint_nm2
+    assert optimization["selected_mapped_layer_cell_records"] == report[
+        "mapped_layer_cell_records"
+    ]
+    assert optimization["selected_mapped_unique_xy_sites"] == report[
+        "mapped_unique_xy_sites"
+    ]
+    assert optimization["selected_mapped_crossover_segments"] == report[
+        "crossover_segments"
+    ]
     assert optimization["placement_candidates"] >= 20
     assert optimization["q_filtered_placement_candidates"] >= 12
     assert optimization["legacy_placement_fallback_candidates"] == 8
@@ -130,11 +171,44 @@ def main() -> int:
         "raw_distinct_candidates"
     ]
     assert optimization["selected_rank"] == 0
+    assert optimization["local_search_model"] == (
+        "physical_netlist_best_first_move_swap_full_reroute"
+    )
+    assert optimization["local_search_seed_policy"] == (
+        "top_mapped_distinct_node_placements"
+    )
+    assert optimization["local_search_queue_policy"] == (
+        "per_seed_best_first_round_robin"
+    )
+    assert optimization["local_search_enabled"] is False
+    assert optimization["local_search_state_budget"] == 0
+    assert optimization["local_search_seed_limit"] == 4
+    assert optimization["local_search_node_limit"] == 10
+    assert optimization["local_search_seed_candidates"] == 0
+    assert optimization["local_search_states_generated"] == 0
+    assert optimization["local_search_states_attempted"] == 0
+    assert optimization["local_search_routed_states"] == 0
+    assert optimization["local_search_candidates_added"] == 0
+    assert optimization["local_search_fallback_distinct_candidates"] == (
+        optimization["local_search_input_candidates"]
+    )
+    assert optimization["local_search_input_candidates"] == optimization[
+        "compaction_output_candidates"
+    ]
+    assert optimization[
+        "local_search_fallback_distinct_candidates_retained"
+    ] == optimization["local_search_fallback_distinct_candidates"]
+    assert optimization["local_search_fallback_pool_fully_retained"] is True
+    assert optimization["local_search_fallback_best_retained"] is True
+    assert optimization["local_search_budget_exhausted"] is False
     assert optimization["compaction_model"] == (
         "monotone_unit_cut_contraction"
     )
+    assert optimization["compaction_candidate_retention"] == (
+        "all_legal_strict_seed_improvements"
+    )
     assert optimization["compaction_seed_policy"] == (
-        "top_lexicographic_geometry"
+        "top_mapped_objective_lexicographic_geometry"
     )
     expected_scope = (
         "enumerated_routes_plus_monotone_seam_contractions"
@@ -143,6 +217,9 @@ def main() -> int:
     )
     assert optimization["optimality_scope"] == expected_scope
     assert optimization["global_pnr_optimality_claimed"] is False
+    assert optimization["optimization_stage_order"] == (
+        "route_enumeration_then_seam_compaction_then_local_move_swap_full_reroute"
+    )
     assert optimization["compaction_states_explored"] >= optimization[
         "compaction_seed_candidates"
     ]

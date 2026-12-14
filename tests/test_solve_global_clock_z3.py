@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src/python"))
+sys.path.insert(0, str(ROOT / "src/layout/python"))
 from ifcn.sequential import solve_global_clock_z3 as backend  # noqa: E402
 
 
@@ -149,6 +149,23 @@ class Z3ClockBackendTest(unittest.TestCase):
         self.assertEqual(legal["status"], "SAT")
         self.assertEqual(illegal["status"], "UNSAT")
 
+    def test_minimum_route_advance_excludes_same_epoch_gate_transfer(self) -> None:
+        for phase_count in (3, 4):
+            for sink_epoch, expected in ((0, "UNSAT"), (1, "SAT"), (2, "SAT")):
+                with self.subTest(phase_count=phase_count, sink_epoch=sink_epoch):
+                    problem = anchored_route_problem(2, sink_epoch, max_run=0)
+                    problem["phase_count"] = phase_count
+                    problem["ii_candidates"] = [phase_count]
+                    problem["routes"][0]["minimum_advance"] = 1
+                    self.assertEqual(backend.solve(problem, self.z3, 5_000)["status"], expected)
+
+    def test_minimum_route_advance_is_validated(self) -> None:
+        for minimum in (-1, 3):
+            problem = anchored_route_problem(2, 1, max_run=0)
+            problem["routes"][0]["minimum_advance"] = minimum
+            with self.assertRaisesRegex(backend.SolveError, "minimum advance outside"):
+                backend.solve(problem, self.z3, 5_000)
+
     def test_stale_qca_cell_occurrence_granularity_is_rejected(self) -> None:
         problem = toggle_problem(4)
         problem["occurrence_granularity"] = "qca_cell"
@@ -170,6 +187,34 @@ class Z3ClockBackendTest(unittest.TestCase):
             backend.solve(conflict, self.z3, 5_000)["status"], "UNSAT"
         )
 
+    def test_fixed_resource_phase_constrains_modulo_only(self) -> None:
+        compatible = anchored_route_problem(4, 4, max_run=0)
+        compatible["occurrences"][-1]["clock_resource"] = "c0"
+        compatible["clock_resources"][0]["fixed_phase"] = 0
+
+        result = backend.solve(compatible, self.z3, 5_000)
+
+        self.assertEqual(result["status"], "SAT")
+        self.assertEqual(result["occurrence_epoch"]["o0"], 0)
+        self.assertEqual(result["occurrence_epoch"]["o4"], 4)
+        self.assertEqual(result["clock_resource_phase"]["c0"], 0)
+
+        conflicting = anchored_route_problem(1, 1, max_run=0)
+        conflicting["clock_resources"][0]["fixed_phase"] = 1
+        self.assertEqual(
+            backend.solve(conflicting, self.z3, 5_000)["status"], "UNSAT"
+        )
+
+    def test_fixed_resource_phase_range_is_validated(self) -> None:
+        for invalid_phase in (-1, 4):
+            with self.subTest(fixed_phase=invalid_phase):
+                problem = anchored_route_problem(1, 1, max_run=0)
+                problem["clock_resources"][0]["fixed_phase"] = invalid_phase
+                with self.assertRaisesRegex(
+                    backend.SolveError, "fixed phase outside"
+                ):
+                    backend.solve(problem, self.z3, 5_000)
+
     def test_signed_bitvector_model_preserves_negative_epochs(self) -> None:
         problem = anchored_route_problem(1, 0, max_run=0)
         problem["anchors"] = [
@@ -189,6 +234,7 @@ class Z3ClockBackendTest(unittest.TestCase):
         problem["phase_count"] = 3
         problem["ii_candidates"] = [3]
         problem["occurrences"][-1]["clock_resource"] = "c0"
+        problem["clock_resources"][0]["fixed_phase"] = 0
 
         result = backend.solve(problem, self.z3, 5_000)
 

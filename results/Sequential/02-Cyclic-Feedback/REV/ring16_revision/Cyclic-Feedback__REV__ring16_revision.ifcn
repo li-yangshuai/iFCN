@@ -1,0 +1,110 @@
+#circuit name: ifcn_cut_ring16_revision
+#mapping mode: sequential
+#flow: sampled-state physical-feedback P&R experiment v0
+#status: physical feedback retained; state device uncharacterized
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#observed max same phase tile run: 4
+#initiation interval epochs: 4
+#mapped unique xy sites: 439
+#mapped qca cells: 439
+#mapped layer cell records: 444
+#physical feedback route: d0(t) -> d1(t+1), distance=1
+#physical feedback route: d1(t) -> d2(t+1), distance=1
+#physical feedback route: d10(t) -> d11(t+1), distance=1
+#physical feedback route: d11(t) -> d12(t+1), distance=1
+#physical feedback route: d12(t) -> d13(t+1), distance=1
+#physical feedback route: d13(t) -> d14(t+1), distance=1
+#physical feedback route: d14(t) -> d15(t+1), distance=1
+#physical feedback route: d15(t) -> d0(t+1), distance=1
+#physical feedback route: d2(t) -> d3(t+1), distance=1
+#physical feedback route: d3(t) -> d4(t+1), distance=1
+#physical feedback route: d4(t) -> d5(t+1), distance=1
+#physical feedback route: d5(t) -> d6(t+1), distance=1
+#physical feedback route: d6(t) -> d7(t+1), distance=1
+#physical feedback route: d7(t) -> d8(t+1), distance=1
+#physical feedback route: d8(t) -> d9(t+1), distance=1
+#physical feedback route: d9(t) -> d10(t+1), distance=1
+
+#source sha256: aed3bcdd7a21b39fe10a80d5a0fe1aab7d49a86aa846a7b8074f78a3c0bc2a53
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+16, d0, output, (4,5);
+17, d1, output, (6,5);
+18, d10, output, (8,5);
+19, d11, output, (10,5);
+20, d12, output, (12,5);
+21, d13, output, (14,5);
+22, d14, output, (16,5);
+23, d15, output, (18,5);
+24, d2, output, (20,5);
+25, d3, output, (22,5);
+26, d4, output, (24,5);
+27, d5, output, (26,5);
+28, d6, output, (28,5);
+29, d7, output, (30,5);
+30, d8, output, (32,5);
+31, d9, output, (34,5);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=1
+(16,17): (4,5),(5,5),(6,5);
+#iteration_distance=1
+(17,24): (6,5),(7,5),(7,4),(7,3),(8,3),(9,3),(10,3),(11,3),(12,3),(13,3),(14,3),(15,3),(16,3),(17,3),(18,3),(19,3),(19,4),(19,5),(20,5);
+#iteration_distance=1
+(18,19): (8,5),(9,5),(10,5);
+#iteration_distance=1
+(19,20): (10,5),(11,5),(12,5);
+#iteration_distance=1
+(20,21): (12,5),(13,5),(14,5);
+#iteration_distance=1
+(21,22): (14,5),(15,5),(16,5);
+#iteration_distance=1
+(22,23): (16,5),(17,5),(18,5);
+#iteration_distance=1
+(23,16): (18,5),(18,4),(17,4),(16,4),(15,4),(14,4),(13,4),(12,4),(11,4),(10,4),(9,4),(8,4),(7,4),(6,4),(5,4),(4,4),(4,5);
+#iteration_distance=1
+(24,25): (20,5),(21,5),(22,5);
+#iteration_distance=1
+(25,26): (22,5),(23,5),(24,5);
+#iteration_distance=1
+(26,27): (24,5),(25,5),(26,5);
+#iteration_distance=1
+(27,28): (26,5),(27,5),(28,5);
+#iteration_distance=1
+(28,29): (28,5),(29,5),(30,5);
+#iteration_distance=1
+(29,30): (30,5),(31,5),(32,5);
+#iteration_distance=1
+(30,31): (32,5),(33,5),(34,5);
+#iteration_distance=1
+(31,18): (34,5),(34,6),(33,6),(32,6),(31,6),(30,6),(29,6),(28,6),(27,6),(26,6),(25,6),(24,6),(23,6),(22,6),(21,6),(20,6),(19,6),(18,6),(17,6),(16,6),(15,6),(14,6),(13,6),(12,6),(11,6),(10,6),(9,6),(8,6),(8,5);
+#paths info
+
+#phase map
+### authoritative clock tile (x,y) : zero-based phase ###
+### every mapped QCA cell in this tile inherits the same phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000040;
+tile(2,0):0x00000095;
+tile(3,0):0x0000004e;
+tile(4,0):0x0000004e;
+tile(5,0):0x00000000;
+tile(6,0):0x00000000;
+tile(7,0):0x00000000;
+tile(8,0):0x00000000;
+tile(0,1):0x00000000;
+tile(1,1):0x1b000000;
+tile(2,1):0x1b001b00;
+tile(3,1):0x1ba51b00;
+tile(4,1):0x9bcf1b00;
+tile(5,1):0x00ff1b00;
+tile(6,1):0x00531b00;
+tile(7,1):0x00e96b00;
+tile(8,1):0x00102c00;
+#phase map

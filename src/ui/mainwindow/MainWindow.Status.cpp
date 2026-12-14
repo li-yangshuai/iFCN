@@ -1,9 +1,14 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/widgets/LayoutDialog.h"
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QRegularExpression>
 #include <QTableWidgetItem>
 
 namespace {
+constexpr auto registerCutFlow = "sequential register-cut p&r v0";
+constexpr auto cyclicFlow = "sampled-state physical-feedback p&r experiment v0";
+
 QString mappingMetadataValue(const QMap<QString, QString> &metadata, const QStringList &keys)
 {
     for (const QString &key : keys) {
@@ -15,6 +20,48 @@ QString mappingMetadataValue(const QMap<QString, QString> &metadata, const QStri
     return QString();
 }
 
+QString algorithmTitle(const QString &raw)
+{
+    const QString id = raw.toLower();
+    if (id == "irregular" || id == "irregular clock" || id == "irregular-clock graph p&r")
+        return LayoutMethods::title(LayoutMethod::Irregular);
+    if (id == "multi_agent" || id == "multi-agent p&r")
+        return LayoutMethods::title(LayoutMethod::MultiAgent);
+    if (id.startsWith("regular_heuristic_") || id == "heuristic p&r algorithm")
+        return LayoutMethods::title(LayoutMethod::Heuristic);
+    if (id == "2ddwave_max_compaction")
+        return LayoutMethods::title(LayoutMethod::MaxCompaction2DDWave);
+    if (id == "regular_2ddwave_2ddwave" || id == "normal_2ddwave" ||
+        id.startsWith("normal graph draw algorithm based on graphviz"))
+        return LayoutMethods::title(LayoutMethod::Fixed2DDWave);
+    if (id == registerCutFlow)
+        return LayoutMethods::title(LayoutMethod::RegisterCut);
+    if (id == cyclicFlow)
+        return LayoutMethods::title(LayoutMethod::CyclicFeedback);
+    return raw;
+}
+
+QString compactArea(const QString &raw)
+{
+    static const QRegularExpression pattern(
+        QStringLiteral(R"(^width:\s*(\d+),\s*height:\s*(\d+),\s*area:\s*(\d+)$)"));
+    const auto match = pattern.match(raw);
+    return match.hasMatch()
+        ? MainWindow::tr("%1 × %2 = %3").arg(match.captured(1), match.captured(2), match.captured(3))
+        : raw;
+}
+
+QString physicalCheckTitle(const QString &raw)
+{
+    const QString id = raw.toLower();
+    if (id == "not_run") return MainWindow::tr("Not run");
+    if (id == "passed_exhaustive") return MainWindow::tr("Passed (exhaustive)");
+    if (id == "passed_sampled") return MainWindow::tr("Passed (sampled)");
+    if (id == "passed_deterministic_32_vector_sample") return MainWindow::tr("Passed (32 vectors)");
+    if (id == "failed_drc_only") return MainWindow::tr("Failed (DRC only)");
+    return raw;
+}
+
 void appendIfPresent(QVector<QPair<QString, QString>> &rows,
                      const QString &label,
                      const QString &value)
@@ -22,6 +69,48 @@ void appendIfPresent(QVector<QPair<QString, QString>> &rows,
     if (!value.isEmpty()) {
         rows.push_back({label, value});
     }
+}
+
+void appendSequentialInfo(QVector<QPair<QString, QString>> &rows,
+                          const QMap<QString, QString> &metadata, int feedbackRoutes)
+{
+    const auto flow = metadata.value("flow").toLower();
+    const auto mode = metadata.value("clocking mode");
+    auto scheme = mappingMetadataValue(metadata, {"fixed clock template", "clock scheme"});
+    if (scheme.isEmpty()) {
+        if (mode == "use_fixed") scheme = "USE";
+        else if (mode == "layout_driven_post_route" ||
+                 (mode.isEmpty() && (flow == registerCutFlow || flow == cyclicFlow)))
+            scheme = MainWindow::tr("Layout-driven");
+        else scheme = mode;
+    }
+    appendIfPresent(rows, MainWindow::tr("II (epochs)"), metadata.value("initiation interval epochs"));
+    appendIfPresent(rows, MainWindow::tr("Clock scheme"), scheme);
+
+    // The exporter validates the full phase/epoch assignment. The reader
+    // separately checks phase coverage and transitions on each ordered route.
+    const auto check = metadata.value("phase validation");
+    appendIfPresent(rows, MainWindow::tr("Phase check"), check == "passed" ? MainWindow::tr("Passed") : check);
+    if (metadata.value("tile phase drc") == "passed")
+        rows.push_back({MainWindow::tr("Tile phase DRC"), MainWindow::tr("Passed")});
+    rows.push_back({MainWindow::tr("Feedback routes"), QString::number(feedbackRoutes)});
+    appendIfPresent(rows, MainWindow::tr("State boundaries"), metadata.value("state boundaries"));
+    appendIfPresent(rows, MainWindow::tr("Phase count"), metadata.value("phase count"));
+    if (flow == registerCutFlow)
+        rows.push_back({MainWindow::tr("State model"), MainWindow::tr("Abstract D/Q")});
+    if (flow == cyclicFlow)
+        rows.push_back({MainWindow::tr("State model"), MainWindow::tr("Physical feedback")});
+    if (metadata.value("status").contains("state device uncharacterized", Qt::CaseInsensitive))
+        rows.push_back({MainWindow::tr("State device"), MainWindow::tr("Uncharacterized")});
+
+    const auto run = metadata.value("observed max same phase tile run");
+    const auto limit = metadata.value("max same phase tiles");
+    if (!run.isEmpty() && !limit.isEmpty())
+        rows.push_back({MainWindow::tr("Same-phase run"), MainWindow::tr("%1 / %2 tiles").arg(run, limit)});
+    appendIfPresent(rows, MainWindow::tr("Min. gate advance"), metadata.value("minimum gate advance epochs"));
+    const auto align = metadata.value("state outputs aligned");
+    if (align == "true" || align == "false")
+        rows.push_back({MainWindow::tr("Align outputs"), align == "true" ? MainWindow::tr("Yes") : MainWindow::tr("No")});
 }
 } // namespace
 
@@ -62,8 +151,49 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
     layoutInfoTable->setRowCount(rows.size());
 
     for (int row = 0; row < rows.size(); ++row) {
-        auto *metricItem = new QTableWidgetItem(rows[row].first);
-        auto *valueItem = new QTableWidgetItem(rows[row].second);
+        const auto &[metric, raw] = rows[row];
+        auto *metricItem = new QTableWidgetItem(metric);
+        auto *valueItem = new QTableWidgetItem(raw);
+        // Keep the original IFCN fields available even when the dock is narrow.
+        QString tooltip = raw;
+        if (metric == tr("Algorithm")) {
+            valueItem->setText(algorithmTitle(raw));
+            QFont font = layoutInfoTable->font();
+            font.setBold(true);
+            if (QFontMetrics(font).horizontalAdvance(valueItem->text()) > 118 && font.pointSizeF() > 9)
+                font.setPointSizeF(9);
+            valueItem->setFont(font);
+        } else if (metric == tr("Clock scheme") && raw.compare("irregular", Qt::CaseInsensitive) == 0) {
+            valueItem->setText(tr("Random Clocking"));
+        } else if (metric == tr("Area")) {
+            valueItem->setText(compactArea(raw));
+        } else if (metric == tr("Area reduction")) {
+            tooltip = tr("Area saved from the initial routed grid during compaction.");
+        } else if (metric == tr("Input sync")) {
+            tooltip = tr("Checks whether primary inputs start in the same clock cycle.");
+            if (raw == "Misaligned") {
+                valueItem->setForeground(QColor(QStringLiteral("#c44929")));
+                tooltip = tr("Inputs start in different cycles. Use this layout as a geometry preview only.");
+            }
+        } else if (metric == tr("Physical check")) {
+            valueItem->setText(physicalCheckTitle(raw));
+            tooltip = tr("The source IFCN file records %1.").arg(raw);
+        } else if (metric == tr("II (epochs)")) {
+            tooltip = tr("Initiation interval in clock epochs between successive iterations.");
+        } else if (metric == tr("Phase check")) {
+            tooltip = tr("The exporter recorded the phase and epoch constraint check as %1.").arg(raw);
+        } else if (metric == tr("Tile phase DRC")) {
+            tooltip = tr("The reader checked route tile phases, transitions and consecutive same-phase tiles.");
+        } else if (metric == tr("Same-phase run")) {
+            tooltip = tr("Longest observed run of consecutive tiles at one phase / configured limit.");
+        } else if (metric == tr("Min. gate advance")) {
+            tooltip = tr("Minimum advance in clock epochs at a gate.");
+        } else if (metric == tr("Align outputs")) {
+            tooltip = tr("Whether the solver was required to align state outputs.");
+        } else if (metric == tr("State device")) {
+            tooltip = tr("Multi-cycle physical state transitions and retention have not been verified.");
+        }
+        valueItem->setToolTip(QStringLiteral("<qt>%1</qt>").arg(tooltip.toHtmlEscaped()));
         metricItem->setFlags(metricItem->flags() & ~Qt::ItemIsEditable);
         valueItem->setFlags(valueItem->flags() & ~Qt::ItemIsEditable);
         metricItem->setTextAlignment(Qt::AlignLeft | Qt::AlignTop);
@@ -100,45 +230,56 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
         view->setEmptyStateVisible(!currentCanvasHasItemsOrData());
     }
     QVector<QPair<QString, QString>> rows;
-    rows.push_back({tr("Mode"), tr("Mapped .ifcn")});
+    appendIfPresent(rows, tr("Algorithm"), mappingMetadataValue(mapping.metadata, {
+        QStringLiteral("algorithm"), QStringLiteral("flow"), QStringLiteral("designed by")
+    }));
+    const bool sequential = mapping.resolvedMappingMode() == MappingMode::Sequential;
+    int feedbackRoutes = 0;
+    for (auto distance : mapping.routeIterationDistances)
+        if (distance > 0) ++feedbackRoutes;
+    if (sequential) appendSequentialInfo(rows, mapping.metadata, feedbackRoutes);
     appendIfPresent(rows, tr("Circuit"), mapping.circuitName);
-    QString mappingMode = mapping.resolvedMappingMode() == MappingMode::Sequential
-        ? tr("Sequential") : tr("Combinational");
+    appendIfPresent(rows, tr("Area"), mappingMetadataValue(mapping.metadata, {QStringLiteral("layout area")}));
+    appendIfPresent(rows, tr("Area reduction"), mapping.metadata.value("area reduction"));
+    appendIfPresent(rows, tr("Input sync"), mapping.metadata.value("input sync"));
+    appendIfPresent(rows, tr("Physical check"), mapping.metadata.value("physical output check"));
+    rows.push_back({tr("Current cells"), QString::number(currentSceneCellCount())});
+    if (!sequential) appendIfPresent(rows, tr("Clock scheme"), mapping.metadata.value("clock scheme"));
+    appendIfPresent(rows, tr("Grid mode"), mappingMetadataValue(mapping.metadata, {"grid mode"}));
+    appendIfPresent(rows, tr("Search grid"), mappingMetadataValue(mapping.metadata, {"search grid"}));
+    appendIfPresent(rows, tr("Pattern offset"), mappingMetadataValue(mapping.metadata, {"pattern offset", "use pattern offset"}));
+    appendIfPresent(rows, tr("Grid trials"), mappingMetadataValue(mapping.metadata, {"grid trials"}));
+    if (!sequential) appendIfPresent(rows, tr("Phase count"), mapping.metadata.value("phase count"));
+    appendIfPresent(rows, tr("Run time"), mappingMetadataValue(mapping.metadata, {
+        QStringLiteral("run time"), QStringLiteral("runtime")
+    }));
+    rows.push_back({tr("Mode"), tr("Mapped .ifcn")});
+    QString mappingMode = sequential ? tr("Sequential") : tr("Combinational");
     if (!mapping.hasExplicitMappingMode()) {
-        mappingMode += mapping.resolvedMappingMode() == MappingMode::Sequential
-            ? tr(" (legacy inferred)") : tr(" (legacy default)");
+        mappingMode += sequential ? tr(" (legacy inferred)") : tr(" (legacy default)");
     }
     rows.push_back({tr("Mapping mode"), mappingMode});
-    int feedbackRoutes = 0;
-    for (auto it = mapping.routeIterationDistances.cbegin();
-         it != mapping.routeIterationDistances.cend(); ++it) {
-        if (it.value() > 0) {
-            ++feedbackRoutes;
-        }
-    }
-    rows.push_back({tr("Feedback routes"), QString::number(feedbackRoutes)});
+    if (!sequential) rows.push_back({tr("Feedback routes"), QString::number(feedbackRoutes)});
     appendIfPresent(rows, tr("Gates"), mappingMetadataValue(mapping.metadata, {QStringLiteral("gates number")}));
     appendIfPresent(rows, tr("I/O"), mappingMetadataValue(mapping.metadata, {QStringLiteral("input/output")}));
     appendIfPresent(rows, tr("Edges"), mappingMetadataValue(mapping.metadata, {QStringLiteral("edges number")}));
     appendIfPresent(rows, tr("Layers"), mappingMetadataValue(mapping.metadata, {QStringLiteral("total layers")}));
-    appendIfPresent(rows, tr("Area"), mappingMetadataValue(mapping.metadata, {QStringLiteral("layout area")}));
     appendIfPresent(rows, tr("Mapped sites"), mappingMetadataValue(mapping.metadata, {
         QStringLiteral("mapped unique xy sites"),
         QStringLiteral("mapped qca cells"),
         QStringLiteral("cell count"),
     }));
     appendIfPresent(rows, tr("Cross"), mappingMetadataValue(mapping.metadata, {QStringLiteral("cross count")}));
-    rows.push_back({tr("Current cells"), QString::number(currentSceneCellCount())});
     appendIfPresent(rows, tr("Critical path"), mappingMetadataValue(mapping.metadata, {QStringLiteral("critical path")}));
     appendIfPresent(rows, tr("Clocks"), mappingMetadataValue(mapping.metadata, {QStringLiteral("clocks")}));
-    appendIfPresent(rows, tr("Phase count"), mappingMetadataValue(mapping.metadata, {QStringLiteral("phase count")}));
-    appendIfPresent(rows, tr("Clock scheme"), mappingMetadataValue(mapping.metadata, {QStringLiteral("clock scheme")}));
 
     const QString consistency = mappingMetadataValue(mapping.metadata, {
+        QStringLiteral("clock scheme consistency"),
         QStringLiteral("random phase scheme consistency"),
         QStringLiteral("2ddwave template consistency"),
     });
     const QString conflicts = mappingMetadataValue(mapping.metadata, {
+        QStringLiteral("clock scheme conflicts"),
         QStringLiteral("random phase scheme conflicts"),
         QStringLiteral("2ddwave template conflicts"),
     });
@@ -150,10 +291,6 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
         rows.push_back({tr("Clock check"), value});
     }
 
-    appendIfPresent(rows, tr("Run time"), mappingMetadataValue(mapping.metadata, {
-        QStringLiteral("run time"),
-        QStringLiteral("runtime"),
-    }));
     rows.push_back({tr("Parsed nodes"), QString::number(mapping.nodes.size())});
     rows.push_back({tr("Routes"), QString::number(mapping.routes.size())});
     rows.push_back({tr("Phase entries"), QString::number(mapping.coordPhaseMap.size())});
@@ -176,6 +313,9 @@ void MainWindow::updateLayoutInfoAfterIoContraction(const CellLevelIoContraction
         QFileInfo(curFile).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0 &&
         !gateLevelMapping->metadata.isEmpty();
     if (mappedSource) {
+        appendIfPresent(rows, tr("Algorithm"), mappingMetadataValue(gateLevelMapping->metadata, {
+            QStringLiteral("algorithm"), QStringLiteral("flow"), QStringLiteral("designed by")
+        }));
         appendIfPresent(rows, tr("Circuit"), gateLevelMapping->circuitName);
         QString mappingMode =
             gateLevelMapping->resolvedMappingMode() == MappingMode::Sequential

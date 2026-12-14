@@ -1,0 +1,72 @@
+#circuit name: c17.v
+
+#designed by 2DDWave Max Compaction with aligned initial placement and relaxed input launch cycles during row, column and layer contraction.
+
+#algorithm: 2ddwave_max_compaction
+#mapping mode: combinational
+#source sha256: 7e7c981eb5921b5c68040235ccfe434909840153e0e724981ebae80b2ea94fa0
+#primary output nodes: 5,6
+#input sync: Aligned
+#input cycle conflicts: 0
+#mapped qca cells: 252
+#physical output check: not_run
+#area reduction: 85.7%
+#gate level placement and routing infomation
+#gates number: 13
+#input/output: 5 / 2
+#edges number: 14
+#total layers: 6
+#layout area: width: 7, height: 7, area: 49
+#mapped unique xy sites: 230
+#cross count: 6
+#critical path: 12
+#clocks: 3.0
+#run time: 0.099803 s
+#phase count: 4
+#clock scheme: 2DDWave
+#clock scheme consistency: success
+#clock scheme conflicts: 0
+#random phase scheme consistency: success
+#random phase scheme conflicts: 0
+
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, ifcn_name_31, input, (0,3);
+1, ifcn_name_32, input, (2,0);
+2, ifcn_name_33, input, (0,1);
+3, ifcn_name_36, input, (1,0);
+4, ifcn_name_37, input, (3,0);
+5, ifcn_name_3232, or, (4,6);
+6, ifcn_name_3233, or, (6,6);
+7, n8, and, (3,4);
+8, n9, and, (3,2);
+9, ~n9, not, (4,3);
+10, ifcn_tmp_0, wire, (4,4);
+11, n10, and, (4,5);
+12, n12, and, (5,4);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+(1,11): (2,0),(2,1),(2,2),(2,3),(2,4),(2,5),(3,5),(4,5);
+(7,5): (3,4),(3,5),(3,6),(4,6);
+(11,6): (4,5),(5,5),(6,5),(6,6);
+(11,5): (4,5),(4,6);
+(4,12): (3,0),(4,0),(5,0),(5,1),(5,2),(5,3),(5,4);
+(10,11): (4,4),(4,5);
+(12,6): (5,4),(5,5),(5,6),(6,6);
+(9,10): (4,3),(4,4);
+(8,9): (3,2),(4,2),(4,3);
+(2,7): (0,1),(0,2),(1,2),(1,3),(2,3),(3,3),(3,4);
+(0,7): (0,3),(0,4),(1,4),(2,4),(3,4);
+(3,8): (1,0),(1,1),(2,1),(3,1),(3,2);
+(10,12): (4,4),(5,4);
+(2,8): (0,1),(0,2),(1,2),(2,2),(3,2);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0xe4394e93;
+tile(1,0):0x24390e13;
+tile(0,1):0xe4394e00;
+tile(1,1):0x24390e00;
+#phase map

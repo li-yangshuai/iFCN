@@ -1,0 +1,65 @@
+#circuit name: ifcn_cut_ring4_revision
+#mapping mode: sequential
+#flow: sequential register-cut P&R v0
+#status: sequential-aware abstract state boundary
+#phase validation: passed
+#state boundaries: 4
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#observed max same phase tile run: 2
+#initiation interval epochs: 4
+#mapped unique xy sites: 104
+#mapped qca cells: 104
+#mapped layer cell records: 104
+#state arc: d0(t) -> q0(t+1), distance=1, latency=0
+#state arc: d1(t) -> q1(t+1), distance=1, latency=0
+#state arc: d2(t) -> q2(t+1), distance=1, latency=0
+#state arc: d3(t) -> Q3(t+1), distance=1, latency=0
+
+#source sha256: 97e37a39295e6b69cd17d3daa57a81c3ae2013d078ea75e9e1d729c8af8bcb16
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, Q3, input, (4,4);
+1, q0, input, (9,4);
+2, q1, input, (14,4);
+3, q2, input, (19,4);
+4, d0, output, (4,9);
+5, d1, output, (9,9);
+6, d2, output, (14,9);
+7, d3, output, (19,9);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=0
+(0,4): (4,4),(4,5),(4,6),(4,7),(4,8),(4,9);
+#iteration_distance=0
+(1,5): (9,4),(9,5),(9,6),(9,7),(9,8),(9,9);
+#iteration_distance=0
+(2,6): (14,4),(14,5),(14,6),(14,7),(14,8),(14,9);
+#iteration_distance=0
+(3,7): (19,4),(19,5),(19,6),(19,7),(19,8),(19,9);
+#paths info
+
+#phase map
+### authoritative tile clock map; every mapped QCA cell inherits its tile phase ###
+### tile clock resource (x,y) : zero-based phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000000;
+tile(2,0):0x00000000;
+tile(3,0):0x00000000;
+tile(4,0):0x00000000;
+tile(0,1):0x00000000;
+tile(1,1):0x00010203;
+tile(2,1):0x0004080c;
+tile(3,1):0x00102030;
+tile(4,1):0x004080c0;
+tile(0,2):0x00000000;
+tile(1,2):0x00000000;
+tile(2,2):0x00000000;
+tile(3,2):0x00000000;
+tile(4,2):0x00000000;
+#phase map

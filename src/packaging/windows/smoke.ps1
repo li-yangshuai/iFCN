@@ -1,0 +1,103 @@
+param([Parameter(Mandatory=$true)][string]$PackageDir,
+      [Parameter(Mandatory=$true)][string]$EvidenceDir,
+      [string]$ExpectedVersion = $env:IFCN_RELEASE_VERSION,
+      [string]$InstallerPath)
+$ErrorActionPreference = 'Stop'
+$package = (Resolve-Path $PackageDir).Path
+New-Item -ItemType Directory -Force $EvidenceDir | Out-Null
+$evidence = (Resolve-Path $EvidenceDir).Path
+# Remove the compiler, build Python, Qt and Graphviz from the runtime search.
+$env:PATH = "$package\bin;$env:SystemRoot\System32;$env:SystemRoot"
+$env:PYTHONHOME = "$package\runtime\python"
+$env:PYTHONPATH = "$package\python;$package\src\layout\backend\src\algorithm"
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:IFCN_LAYOUT_BINDINGS_DIR = "$package\python\lib"
+$env:IFCN_LAYOUT_ROOT = "$package\src\layout\backend"
+$env:IFCN_MAPPING_METRICS_EXE = "$package\bin\ifcn_mapping_metrics.exe"
+$env:GVBINDIR = "$package\bin\graphviz"
+$env:GV_PLUGIN_PATH = $env:GVBINDIR
+$env:FONTCONFIG_PATH = "$package\etc\fonts"
+$env:MPLCONFIGDIR = "$evidence\matplotlib"
+$env:MPLBACKEND = 'Agg'
+$env:QT_QPA_PLATFORM = 'offscreen'
+Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:QT_QPA_PLATFORM_PLUGIN_PATH -ErrorAction SilentlyContinue
+
+$version = & "$package\bin\fcnx_gui.exe" --version
+if ($LASTEXITCODE -ne 0) { throw 'Packaged GUI version check failed' }
+if ($ExpectedVersion -and $version -ne "iFCN $ExpectedVersion") {
+    throw "Unexpected application version: $version"
+}
+Write-Output $version
+& "$package\bin\fcnx_gui.exe" --check-tls
+if ($LASTEXITCODE -ne 0) { throw 'Packaged Qt cannot use TLS' }
+& "$package\runtime\python\bin\python.exe" -c 'import numpy, scipy, scipy.optimize, matplotlib.pyplot, networkx; from lib import iFCN_Lab; print("Bundled Python and native extension imported")'
+if ($LASTEXITCODE -ne 0) { throw 'Bundled classical backend import failed' }
+
+@'
+module release_and(a,b,y);
+input a,b;
+output y;
+assign y = a & b;
+endmodule
+'@ | Set-Content -Encoding utf8 "$evidence\release_and.v"
+& "$package\runtime\python\bin\python.exe" `
+    "$package\src\layout\backend\src\algorithm\main\test_normal_graph_draw.py" `
+    --benchmark "$evidence\release_and.v" --output-dir "$evidence\classic" `
+    --skip-figures --skip-latex --skip-stage-snapshots
+if ($LASTEXITCODE -ne 0) { throw 'Bundled fixed 2DDWave layout failed' }
+$generated = Get-ChildItem "$evidence\classic" -Filter '*.ifcn' | Select-Object -First 1
+if (!$generated) { throw 'Classical backend produced no IFCN circuit' }
+& "$package\bin\ifcn_mapping_metrics.exe" $generated.FullName
+if ($LASTEXITCODE -ne 0) { throw 'Generated IFCN mapping failed' }
+
+# Exercise Qt plugin loading, IFCN import, QCA mapping, and actual rendering.
+$sample = Get-Item -LiteralPath "$package\results\Combinational\04-Fixed-2DDWave\TOY\xor2_demo\Fixed-2DDWave__TOY__xor2_demo.ifcn"
+$env:IFCN_UI_SCREENSHOT_INPUT = $sample.FullName
+$env:IFCN_UI_SCREENSHOT_VIEW = 'schematic'
+$env:IFCN_UI_SCREENSHOT = "$evidence\windows-circuit.png"
+& "$package\bin\fcnx_gui.exe"
+if ($LASTEXITCODE -ne 0 -or !(Test-Path "$evidence\windows-circuit.png")) {
+    throw 'Packaged GUI circuit rendering failed'
+}
+
+# The root launcher must also work after relocating the package into a path
+# containing spaces; this is the executable users double-click.
+$env:IFCN_UI_SCREENSHOT = "$evidence\windows-launcher.png"
+& "$package\iFCN.exe" $sample.FullName
+if ($LASTEXITCODE -ne 0) { throw 'Root Windows launcher failed' }
+$deadline = (Get-Date).AddSeconds(60)
+while (!(Test-Path "$evidence\windows-launcher.png") -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 200
+}
+if (!(Test-Path "$evidence\windows-launcher.png")) { throw 'Root launcher did not render the circuit' }
+if ($InstallerPath) {
+    # The app launched through iFCN.exe above may still be winding down.
+    Get-Process -Name fcnx_gui -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq "$package\bin\fcnx_gui.exe" } |
+        Wait-Process -Timeout 30
+    $env:IFCN_UI_SCREENSHOT = "$evidence\windows-upgrade.png"
+    $parent = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+        -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 2' -PassThru -WindowStyle Hidden
+    $upgrade = Start-Process -FilePath $InstallerPath -PassThru -Wait `
+        -ArgumentList '/SP-', '/SILENT', '/NORESTART', '/NOCLOSEAPPLICATIONS', `
+                      "/IFCNUPDATE=$($parent.Id)", "/DIR=`"$package`""
+    if ($upgrade.ExitCode -ne 0 -or !$parent.HasExited) { throw 'In-place update failed' }
+    $deadline = (Get-Date).AddSeconds(60)
+    while (!(Test-Path $env:IFCN_UI_SCREENSHOT) -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 200
+    }
+    if (!(Test-Path $env:IFCN_UI_SCREENSHOT)) { throw 'Updated app did not relaunch' }
+}
+function Get-LayoutPaths([string]$Root) {
+    Get-ChildItem -LiteralPath $Root -Recurse -File -Filter '*.ifcn' |
+        ForEach-Object { [System.IO.Path]::GetRelativePath($Root, $_.FullName) }
+}
+$sourceResults = (Resolve-Path "$PSScriptRoot\..\..\..\results").Path
+$expected = @(Get-LayoutPaths $sourceResults)
+$installed = @(Get-LayoutPaths "$package\results")
+if (Compare-Object $expected $installed) {
+    throw 'Packaged layouts differ from the project results'
+}
+Write-Output 'Windows release runtime checks passed without MSYS2 on PATH.'

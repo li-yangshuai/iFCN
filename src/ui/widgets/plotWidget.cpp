@@ -1,215 +1,760 @@
 #include "plotWidget.h"
-#include <iostream>
-#include <algorithm> // for std::min_element and std::max_element
-PlotWidget::PlotWidget(const QString &labelText, const QColor &lineColor, QVector<double> vecX, QVector<double> vecY, double yMin, double yMax)
+
+#include <QApplication>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QHelpEvent>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QPainter>
+#include <QSaveFile>
+#include <QScrollBar>
+#include <QSvgGenerator>
+#include <QToolTip>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+using Kind = WaveformTrace::Kind;
+constexpr int ruler = 50;
+constexpr int groupHeight = 22;
+constexpr int leftInset = 7;
+constexpr int rightInset = 9;
+
+const QColor cursorAColor(Qt::yellow);
+const QColor cursorBColor(Qt::cyan);
+const QColor signalColor(Qt::green);
+const QColor unknownColor("#ff5050");
+const QColor selectionColor("#8787ff");
+const QColor gridColor("#656565");
+const QColor columnEdge("#dddddd");
+
+QString groupName(Kind kind)
 {
-
-    yMin -= 0.1 * (yMax - yMin);
-    yMax += 0.1 * (yMax - yMin);
-    this->yMinp = yMin;
-    this->yMaxp = yMax;
-    QHBoxLayout *layout = new QHBoxLayout(this);
-    this->label = new QLabel(labelText, this);
-    label->setFixedWidth(120);
-    label->setFixedHeight(100);
-    label->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
-    label->setStyleSheet("border: none;");  // 初始无边框
-    this->customPlot = new QCustomPlot(this);
-    layout->addWidget(label);
-    layout->addWidget(customPlot);
-    // 设置轨迹的颜色
-    customPlot->addGraph();
-    customPlot->graph(0)->setPen(QPen(lineColor));
-
-    // 设置图表的大小
-    customPlot->setMinimumHeight(100);
-    customPlot->setMaximumHeight(100);
-
-    // 设置坐标轴的显示
-    customPlot->xAxis->setVisible(false);
-    customPlot->xAxis->setTickLabels(false);
-    customPlot->xAxis2->setVisible(true);
-    customPlot->xAxis2->setTickLabels(true);
-    customPlot->yAxis->setVisible(false);
-    customPlot->yAxis->setTickLabels(false);
-    customPlot->yAxis2->setVisible(false);
-    customPlot->yAxis2->setTickLabels(false);
-
-    // 隐藏网格线
-    customPlot->xAxis->grid()->setVisible(false);
-    customPlot->xAxis2->grid()->setVisible(false);
-    customPlot->yAxis->grid()->setVisible(false);
-    customPlot->yAxis2->grid()->setVisible(false);
-
-    // 设置背景的渐变色
-    QLinearGradient gradient(0, 0, 0, 400);
-    gradient.setColorAt(0, QColor(90, 90, 90));
-    gradient.setColorAt(0.38, QColor(105, 105, 105));
-    gradient.setColorAt(1, QColor(70, 70, 70)); 
-    customPlot->axisRect()->setBackground(gradient);
-
-    // 设置刻度的长度
-    customPlot->xAxis2->setTickLengthIn(5);
-    customPlot->xAxis2->setTickLengthOut(6);
-
-    // 绘制三条水平线
-    QCPItemStraightLine *line1 = new QCPItemStraightLine(customPlot);
-    line1->point1->setCoords(customPlot->xAxis->range().lower, yMin);
-    line1->point2->setCoords(customPlot->xAxis->range().upper, yMax);
-    line1->setPen(QPen(Qt::gray, 1, Qt::DashLine));
-
-    QCPItemStraightLine *line2 = new QCPItemStraightLine(customPlot);
-    line2->point1->setCoords(customPlot->xAxis->range().lower, 0);
-    line2->point2->setCoords(customPlot->xAxis->range().upper, 0);
-    line2->setPen(QPen(Qt::gray, 1, Qt::DashLine));
-
-    QCPItemStraightLine *line3 = new QCPItemStraightLine(customPlot);
-    line3->point1->setCoords(customPlot->xAxis->range().lower, yMin);
-    line3->point2->setCoords(customPlot->xAxis->range().upper, yMax);
-    line3->setPen(QPen(Qt::gray, 1, Qt::DashLine));
-
-    // 绘制x轴的刻度
-    QSharedPointer<QCPAxisTickerFixed> xTicker(new QCPAxisTickerFixed);
-    xTicker->setTickStep(1000);
-    xTicker->setScaleStrategy(QCPAxisTickerFixed::ssNone);
-    customPlot->xAxis2->setTicker(xTicker);
-
-    customPlot->axisRect()->setAutoMargins(QCP::msNone) ;
-    customPlot->axisRect()->setMargins(QMargins(5,25,5,5));
-    // 自适应坐标轴
-    connect(customPlot->xAxis, SIGNAL(rangeChanged(QCPRange)), customPlot->xAxis2, SLOT(setRange(QCPRange)));
-    connect(customPlot->xAxis, SIGNAL(rangeChanged(QCPRange)), this, SLOT(axischanged()));// for 轴刻度改变
-    // 写入数据
-    if (!vecX.isEmpty() && !vecY.isEmpty() && vecX.size() == vecY.size())
-    {
-        customPlot->graph(0)->setData(vecX, vecY);
-        customPlot->xAxis->setRange(*std::min_element(vecX.begin(), vecX.end()), *std::max_element(vecX.begin(), vecX.end()));
-
-        customPlot->yAxis->setRange(yMin, yMax);
-        customPlot->replot();
+    switch (kind) {
+    case Kind::Input: return QObject::tr("Inputs");
+    case Kind::Output: return QObject::tr("Outputs");
+    case Kind::Clock: return QObject::tr("Clocks [J]");
+    default: return QObject::tr("Other");
     }
-    else
-    {
-        qWarning() << "Data vectors are empty or of unequal length!";
-    }
-    //生成游标
-    tracer = new QCPItemTracer(customPlot);
-    tracer->setStyle(QCPItemTracer::tsCircle);
-    tracer->setPen(QPen(Qt::black));
-    tracer->setBrush(Qt::black);
-    tracer->setSize(6);
-    tracer->setVisible(false);
-
-    //鼠标选中框
-    selectionRect = new QCPItemRect(customPlot);
-    selectionRect->setPen(QPen(Qt::DashLine));
-    selectionRect->setBrush(QBrush(QColor(0, 0, 255, 50))); // 半透明蓝色
-    selectionRect->setVisible(false);
-
-    // 鼠标操作
-    connect(customPlot, &QCustomPlot::mousePress, this, &PlotWidget::onMousePress);
-    connect(customPlot, &QCustomPlot::mouseMove, this, &PlotWidget::onMouseMove);
-    connect(customPlot, &QCustomPlot::mouseRelease, this, &PlotWidget::onMouseRelease);
-
 }
-// for 轴刻度改变
-void PlotWidget::axischanged()
+
+bool isPolarization(Kind kind) { return kind == Kind::Input || kind == Kind::Output; }
+int level(double value) { return value >= 0.5 ? 1 : value <= -0.5 ? 0 : -1; }
+
+QString displayValue(const WaveformTrace &trace, double value, bool logic)
 {
-    QCPRange range = customPlot->xAxis->range();
-    double left = range.lower;
-    double right = range.upper;
-    int diff = static_cast<int>(right - left);
-
-    int tickStep = calculateY(diff);
-    QSharedPointer<QCPAxisTickerFixed> xTicker(new QCPAxisTickerFixed);
-    xTicker->setTickStep(tickStep);
-    xTicker->setScaleStrategy(QCPAxisTickerFixed::ssNone);
-    customPlot->xAxis2->setTicker(xTicker);
+    if (logic && isPolarization(trace.kind)) {
+        const int state = level(value);
+        return state < 0 ? QStringLiteral("X") : QString::number(state);
+    }
+    if (trace.kind == Kind::Clock) return QString::number(value, 'e', 3);
+    if (std::abs(value) > 9999) return QString::number(value, 'g', 5);
+    return QString::number(std::abs(value) < 0.00005 ? 0.0 : value, 'f', 4);
 }
-int PlotWidget::calculateY(int x) {
-    if (x >= 8000) {
-        return 1000;
-    } else if (x >= 4000) {
-        return 500;
-    } else if (x >= 1500) {
-        return 250;
-    } else if (x >= 800) {
-        return 100;
-    } else if (x >= 400) {
-        return 50;
-    } else if (x >= 150) {
-        return 25;
-    } else if (x >= 80) {
-        return 10;
-    } else if (x >= 30) {
-        return 5;
+
+int tickInterval(int span, int pixels)
+{
+    const double ideal = double(span) * 92 / qMax(pixels, 1);
+    const double unit = std::pow(10.0, std::floor(std::log10(qMax(1.0, ideal))));
+    for (double step : {1., 2., 5., 10.})
+        if (step * unit >= ideal) return qMax(1, qRound(step * unit));
+    return 1;
+}
+}
+
+PlotWidget::PlotWidget(QWidget *parent) : QAbstractScrollArea(parent)
+{
+    setObjectName("waveCanvas");
+    setFrameShape(QFrame::NoFrame);
+    setFocusPolicy(Qt::StrongFocus);
+    viewport()->setMouseTracking(true);
+    viewport()->setAttribute(Qt::WA_OpaquePaintEvent);
+    verticalScrollBar()->setSingleStep(40);
+    connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, [this](int start) {
+        if (first == start) return;
+        last += start - first;
+        first = start;
+        refresh();
+    });
+}
+
+void PlotWidget::setData(WaveformData data)
+{
+    capture = std::move(data);
+    current = -1;
+    collapsed.fill(false);
+    filter.clear();
+    drag = Drag::None;
+    first = 0;
+    last = capture.samples - 1;
+    a = last / 3;
+    b = last - a;
+    marker = false;
+    verticalScrollBar()->setValue(0);
+    rebuild();
+    fit();
+}
+
+void PlotWidget::refresh()
+{
+    viewport()->update();
+    emit changed();
+}
+
+int PlotWidget::visibleTraceCount() const
+{
+    return std::count_if(rows.begin(), rows.end(), [](const Row &row) { return row.trace >= 0; });
+}
+
+void PlotWidget::rebuild()
+{
+    rows.clear();
+    int groups = 0, traces = 0;
+    bool selected = false;
+    for (Kind kind : {Kind::Input, Kind::Output, Kind::Clock, Kind::Other}) {
+        const int header = rows.size();
+        for (int i = 0; i < capture.traces.size(); ++i) {
+            const auto &signal = capture.traces.at(i);
+            if (signal.kind != kind || !signal.visible || !signal.name.contains(filter, Qt::CaseInsensitive)) continue;
+            if (rows.size() == header) {
+                rows.append({kind, -1, 0, 0, groupHeight});
+                ++groups;
+            }
+            ++rows[header].count;
+            if (collapsed[int(kind)]) continue;
+            rows.append({kind, i, 0, 0, 0});
+            selected |= current == i;
+            ++traces;
+        }
+    }
+    const int available = viewport()->height() - ruler;
+    const int trackHeight = qBound(44, (available - groups * groupHeight) / qMax(1, traces), 104);
+    contentHeight = 0;
+    if (!selected) current = -1;
+    for (auto &row : rows) {
+        row.y = contentHeight;
+        if (row.trace >= 0) {
+            if (current < 0) current = row.trace;
+            row.height = logic && isPolarization(row.kind) ? 40 : trackHeight;
+        }
+        contentHeight += row.height;
+    }
+    verticalScrollBar()->setPageStep(qMax(1, available));
+    verticalScrollBar()->setRange(0, qMax(0, contentHeight - available));
+    refresh();
+}
+
+void PlotWidget::resizeEvent(QResizeEvent *event)
+{
+    QAbstractScrollArea::resizeEvent(event);
+    rebuild();
+}
+
+void PlotWidget::scrollContentsBy(int, int) { viewport()->update(); }
+
+void PlotWidget::select(int trace)
+{
+    if (trace < 0) return;
+    current = trace;
+    for (const auto &row : rows) {
+        if (row.trace != trace) continue;
+        const int bottom = row.y + row.height - viewport()->height() + ruler;
+        auto *bar = verticalScrollBar();
+        bar->setValue(qMin(row.y, qMax(bottom, bar->value())));
+        break;
+    }
+    refresh();
+}
+
+void PlotWidget::setFilter(const QString &text)
+{
+    filter = text.trimmed();
+    if (!filter.isEmpty()) collapsed.fill(false);
+    verticalScrollBar()->setValue(0);
+    rebuild();
+}
+
+void PlotWidget::setTraceVisible(int index, bool visible)
+{
+    if (index < 0 || index >= capture.traces.size()) return;
+    auto &trace = capture.traces[index];
+    trace.visible = visible;
+    if (visible) collapsed[int(trace.kind)] = false;
+    rebuild();
+}
+
+void PlotWidget::setAllVisible(bool visible)
+{
+    for (auto &trace : capture.traces) trace.visible = visible;
+    collapsed.fill(false);
+    rebuild();
+}
+
+void PlotWidget::setLogic(bool on)
+{
+    logic = on;
+    rebuild();
+}
+
+QString PlotWidget::selectionText() const
+{
+    if (current < 0)
+        return filter.isEmpty() ? tr("No signals selected") : tr("No matching signals");
+    const auto &trace = capture.traces[current];
+    const QString unit = trace.kind == Kind::Clock ? " J" : "";
+    QString text = tr("%1    Min %2    Max %3").arg(trace.name, displayValue(trace, trace.minimum, false) + unit,
+                                                            displayValue(trace, trace.maximum, false) + unit);
+    if (logic && isPolarization(trace.kind)) text += tr("    X between −0.5 and +0.5");
+    return text;
+}
+
+void PlotWidget::setRange(int start, int span)
+{
+    if (capture.samples == 0) return;
+    span = qBound(0, span, capture.samples - 1);
+    const int target = qBound(0, start, capture.samples - 1 - span);
+    auto *bar = horizontalScrollBar();
+    bar->setPageStep(span + 1);
+    bar->setSingleStep(qMax(1, span / 10));
+    bar->setRange(0, capture.samples - 1 - span);
+    first = target;
+    last = target + span;
+    bar->setValue(first);
+    refresh();
+}
+
+void PlotWidget::fit() { setRange(0, capture.samples - 1); }
+
+void PlotWidget::zoom(double factor, int anchor)
+{
+    const int span = last - first;
+    if (span < 1) return;
+    if (anchor < 0) anchor = a >= first && a <= last ? a : first + span / 2;
+    const int target = qBound(1, int(qMin(double(capture.samples - 1), std::floor(span * factor))), capture.samples - 1);
+    const double ratio = double(anchor - first) / span;
+    setRange(anchor - qRound(target * ratio), target);
+}
+
+void PlotWidget::pan(int direction)
+{
+    const int span = last - first;
+    setRange(first + direction * qMax(1, span / 4), span);
+}
+
+void PlotWidget::reveal(int sample)
+{
+    if (sample < first || sample > last) setRange(sample - (last - first) / 2, last - first);
+    else refresh();
+}
+
+void PlotWidget::setCursorA(int sample)
+{
+    if (!capture.samples) return;
+    a = qBound(0, sample, capture.samples - 1);
+    reveal(a);
+}
+
+void PlotWidget::setCursorB(int sample)
+{
+    if (!capture.samples) return;
+    marker = true;
+    b = qBound(0, sample, capture.samples - 1);
+    reveal(b);
+}
+
+void PlotWidget::setMarker(bool on)
+{
+    marker = on;
+    if (on && (b < first || b > last)) b = last - (last - first) / 3;
+    refresh();
+}
+
+void PlotWidget::jumpEdge(int direction)
+{
+    if (current < 0) return;
+    const auto &trace = capture.traces.at(current);
+    // Navigate to the first stable sample after a transition, skipping the
+    // intermediate X region of a slowly changing polarization.
+    const double mid = (trace.minimum + trace.maximum) / 2;
+    const auto stateAt = [&](int sample) {
+        const double value = trace.values[sample];
+        return isPolarization(trace.kind) ? level(value) : int(value >= mid);
+    };
+    int previous = -1;
+    int target = -1;
+    for (int i = 0; i < trace.values.size(); ++i) {
+        if (direction < 0 && i >= a) break;
+        const int state = stateAt(i);
+        if (state < 0) continue;
+        if (previous >= 0 && state != previous) {
+            if (direction < 0) target = i;
+            else if (i > a) { target = i; break; }
+        }
+        previous = state;
+    }
+    if (target >= 0) setCursorA(target);
+}
+
+int PlotWidget::divider(int width) const
+{
+    return qMin(labelWidth, qMax(185, width * 2 / 5));
+}
+
+double PlotWidget::xFor(int sample, int width) const
+{
+    const int origin = divider(width) + leftInset;
+    return origin + double(sample - first) * (width - origin - rightInset) / qMax(1, last - first);
+}
+
+int PlotWidget::sampleAt(int x) const
+{
+    const int width = viewport()->width();
+    const int origin = divider(width) + leftInset;
+    const int pixels = qMax(1, width - origin - rightInset);
+    return first + qRound(double(qBound(0, x - origin, pixels)) * (last - first) / pixels);
+}
+
+const PlotWidget::Row *PlotWidget::rowAt(int y) const
+{
+    if (y < ruler) return nullptr;
+    const int local = y - ruler + verticalScrollBar()->value();
+    for (const auto &row : rows)
+        if (local >= row.y && local < row.y + row.height) return &row;
+    return nullptr;
+}
+
+void PlotWidget::drawTrace(QPainter &p, const WaveformTrace &trace, const QRect &rect) const
+{
+    const bool digital = logic && isPolarization(trace.kind);
+    const int span = qMax(1, last - first);
+    const auto x = [&](int i) { return rect.left() + double(i - first) * rect.width() / span; };
+    const double extent = qMax(1., qMax(std::abs(trace.minimum), std::abs(trace.maximum)));
+    const double low = isPolarization(trace.kind) ? -extent : trace.minimum;
+    const double high = isPolarization(trace.kind) ? extent : trace.maximum;
+    const auto y = [&](double value) {
+        if (low == high) return rect.center().y() + 0.;
+        return rect.top() + (high - value) / (high - low) * rect.height();
+    };
+    p.setRenderHint(QPainter::Antialiasing, !digital);
+    p.setPen(QPen(signalColor, digital ? 1. : 1.15, Qt::SolidLine, Qt::SquareCap, Qt::RoundJoin));
+    if (first == last) {
+        p.drawLine(QPointF(rect.left(), y(trace.values[first])), QPointF(rect.right(), y(trace.values[first])));
+    } else if (digital) {
+        const auto ordinate = [&](int state) {
+            return state < 0 ? rect.center().y() : state == 0 ? rect.bottom() : rect.top();
+        };
+        int start = first;
+        int state = level(trace.values[first]);
+        for (int i = first + 1; i <= last + 1; ++i) {
+            const int next = i > last ? -2 : level(trace.values[i]);
+            if (next == state) continue;
+            const double end = x(qMin(i, last));
+            if (state < 0) {
+                p.setPen(unknownColor);
+            }
+            p.drawLine(QPointF(x(start), ordinate(state)), QPointF(end, ordinate(state)));
+            p.setPen(signalColor);
+            if (i <= last) p.drawLine(QPointF(end, ordinate(state)), QPointF(end, ordinate(next)));
+            state = next;
+            start = i;
+        }
     } else {
-        return 1;
+        QPolygonF line;
+        line.reserve(qMin(span + 1, 4 * rect.width() + 4));
+        // Keep each pixel's extrema in time order. Subpixel pulses must still be visible.
+        for (int i = first; i <= last;) {
+            int end = i, lo = i, hi = i;
+            if (span > 2 * rect.width()) {
+                const int column = int(x(i));
+                while (end < last && int(x(end + 1)) == column) {
+                    ++end;
+                    if (trace.values[end] < trace.values[lo]) lo = end;
+                    if (trace.values[end] > trace.values[hi]) hi = end;
+                }
+            }
+            auto add = [&](int k) { line << QPointF(x(k), y(trace.values[k])); };
+            add(i);
+            if (lo > hi) std::swap(lo, hi);
+            if (lo > i && lo < end) add(lo);
+            if (hi > i && hi < end && hi != lo) add(hi);
+            if (end > i) add(end);
+            i = end + 1;
+        }
+        p.drawPolyline(line);
     }
-}
-void PlotWidget::onMousePress(QMouseEvent *event)
-{
-    if (event->button() == Qt::LeftButton)
-    {
-        m_isSelecting = true;
-        m_selectionStart = event->pos();
-        m_selectionEnd = event->pos();
-
-        // 设置选择框的起始位置
-        double xStart = customPlot->xAxis->pixelToCoord(m_selectionStart.x());
-        double yStart = yMaxp;
-        double yEnd = yMinp;
-        selectionRect->topLeft->setCoords(xStart, yStart);
-        selectionRect->bottomRight->setCoords(xStart, yEnd);
-        selectionRect->setVisible(true);
-        customPlot->replot();
-    }
-}
-
-void PlotWidget::onMouseMove(QMouseEvent *event)
-{
-    if (m_isSelecting)
-    {
-        m_selectionEnd = event->pos();
-
-        double xStart = customPlot->xAxis->pixelToCoord(m_selectionStart.x());
-        double yStart = yMaxp;
-        double xEnd = customPlot->xAxis->pixelToCoord(m_selectionEnd.x());
-        double yEnd = yMinp;
-        selectionRect->topLeft->setCoords(xStart, yStart);
-        selectionRect->bottomRight->setCoords(xEnd, yEnd);
-
-        customPlot->replot();
-    }
-    QCPGraph *mGraph = customPlot->graph(0);
-    // 将像素点转换成qcustomplot中的坐标值，并通过setGraphKey将锚点值设为真实数据值。tracer->setGraphKey(xAxis->pixelToCoord(event->pos().x()));
-    double x = customPlot->xAxis->pixelToCoord(event->pos().x());
-    // 显示锚点
-    tracer->setVisible(true);
-    tracer->setGraph(mGraph);       // 将锚点设置到被选中的曲线上
-    tracer->setGraphKey(x);         // 将游标横坐标设置成刚获得的横坐标数据x
-    tracer->setInterpolating(true); // 游标的纵坐标可以通过曲线数据线性插值自动获得
-    tracer->updatePosition();       // 使得刚设置游标的横纵坐标位置生效
-    customPlot->replot();
-    emit tracer_changed(x);
+    p.setRenderHint(QPainter::Antialiasing, false);
 }
 
-void PlotWidget::onMouseRelease(QMouseEvent *event)
+void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
 {
-    if (event->button() == Qt::LeftButton && m_isSelecting)
-    {
-        m_isSelecting = false;
-        selectionRect->setVisible(false);
-
-        // 获取选择框的坐标范围
-        double xStart = selectionRect->topLeft->coords().x();
-        double xEnd = selectionRect->bottomRight->coords().x();
-
-        // 设置x坐标轴范围
-        customPlot->xAxis->setRange(std::min(xStart, xEnd), std::max(xStart, xEnd));
-
-        customPlot->replot();
-
-        emit customPlot_changed(customPlot->xAxis->range().lower, customPlot->xAxis->range().upper);
+    const int width = size.width(), height = size.height();
+    const int split = divider(width), valueX = split - 111;
+    const int origin = split + leftInset, pixels = width - origin - rightInset;
+    p.fillRect(QRect(QPoint(), size), Qt::black);
+    if (capture.samples == 0) {
+        p.setPen(Qt::white);
+        p.drawText(QRect(28, 0, width-56, height), Qt::AlignCenter | Qt::TextWordWrap,
+                   tr("Could not open the waveform.\n%1").arg(toolTip()));
+        return;
     }
+    if (pixels <= 0) return;
+
+    QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    mono.setPixelSize(12);
+    QFont label = font();
+    label.setPixelSize(13);
+    QFont heading = label;
+    heading.setWeight(QFont::DemiBold);
+    const auto text = [&](QRect rect, const QColor &ink, const QString &value, int alignment = Qt::AlignLeft) {
+        p.setPen(ink);
+        p.drawText(rect, alignment | Qt::AlignVCenter, value);
+    };
+
+    // Keep both cursor lines clear of tick labels, including when zoomed in.
+    const auto cursorX = [&](int sample) {
+        return sample < first || sample > last ? -1 : qRound(xFor(sample, width));
+    };
+    const int ax = cursorX(a), bx = marker ? cursorX(b) : -1;
+    const int span = last - first;
+    const int step = tickInterval(span, pixels);
+    int previousRight = split + 1;
+    p.setFont(mono);
+    for (qint64 tick = first / step * step; tick <= last; tick += step) {
+        const double x = xFor(int(tick), width);
+        p.setPen(Qt::lightGray);
+        if (step >= 5 && span > 0) {
+            for (int i = 1; i < 5; ++i) {
+                const int minor = qRound(x + 0.2*i*step*pixels/span);
+                if (minor >= origin && minor <= width-rightInset)
+                    p.drawLine(minor, ruler-4, minor, ruler-1);
+            }
+        }
+        if (tick < first) continue;
+        const int tx = qRound(x);
+        p.setPen(gridColor);
+        p.drawLine(tx, ruler, tx, height);
+        p.setPen(Qt::lightGray);
+        p.drawLine(tx, ruler-16, tx, ruler-1);
+        const auto number = QString::number(tick);
+        const int w = p.fontMetrics().horizontalAdvance(number);
+        for (int start : {tx + 3, tx - w - 3}) {
+            const int end = start + w;
+            if (start <= previousRight + 2 || end >= width) continue;
+            if ((ax >= start-1 && ax <= end+1) || (bx >= start-1 && bx <= end+1)) continue;
+            text({start, ruler-21, w+1, 17}, Qt::white, number);
+            previousRight = end;
+            break;
+        }
+    }
+    p.setPen(columnEdge);
+    p.drawLine(split, ruler-1, width-1, ruler-1);
+
+    p.save();
+    p.setClipRect(0, ruler, width, height-ruler);
+    for (const auto &row : rows) {
+        const int top = ruler + row.y - scroll, h = row.height, middle = top + h / 2;
+        if (top + h < ruler || top >= height) continue;
+        if (row.trace < 0) {
+            p.setBrush(Qt::lightGray);
+            p.setPen(Qt::NoPen);
+            if (collapsed[int(row.kind)])
+                p.drawPolygon(QPolygon({{8,middle-4},{13,middle},{8,middle+4}}));
+            else p.drawPolygon(QPolygon({{6,middle-2},{14,middle-2},{10,middle+3}}));
+            p.setFont(heading);
+            text({21,top,valueX-24,h}, Qt::white, tr("%1 (%2)").arg(groupName(row.kind)).arg(row.count));
+            continue;
+        }
+
+        const auto &trace = capture.traces.at(row.trace);
+        const bool selected = current == row.trace && !exporting;
+        const QColor ink = selected ? Qt::black : Qt::white;
+        const int band = marker ? 36 : 20;
+        // Limit selection to the two table cells. Never tint a trace or its grid.
+        if (selected) {
+            p.fillRect(0, middle-band/2, valueX, band, selectionColor);
+            p.fillRect(valueX+1, middle-band/2, split-valueX-1, band, selectionColor);
+        }
+        p.setPen(selected ? QColor("#003500") : signalColor);
+        if (row.kind == Kind::Clock) {
+            p.drawPolyline(QPolygon({{20,middle+4}, {23,middle+4}, {23,middle-4},
+                                     {29,middle-4}, {29,middle+4}, {32,middle+4}}));
+        } else {
+            const int dir = row.kind == Kind::Output ? -1 : 1;
+            p.drawLine(20,middle,32,middle);
+            p.drawPolyline(QPolygon({{26,middle-4},{26+5*dir,middle},{26,middle+4}}));
+        }
+        p.setFont(label);
+        text({38, top, valueX-42, h}, ink,
+             p.fontMetrics().elidedText(trace.name, Qt::ElideMiddle, valueX-42));
+        p.setFont(mono);
+        const auto readout = [&](int sample, int center, const QString &tag, const QColor &color) {
+            const auto value = displayValue(trace, trace.values.at(sample), logic);
+            if (marker) text({valueX+7, center-9, 13, 18}, selected ? ink : color, tag);
+            const int start = valueX + (marker ? 22 : 8);
+            text({start, center-9, split-start-2, 18}, !selected && value == "X" ? unknownColor : ink, value);
+        };
+        readout(a, marker ? middle-8 : middle, "A", cursorAColor);
+        if (marker) readout(b, middle+8, "B", cursorBColor);
+
+        const int pad = qMax(7, h/6);
+        drawTrace(p, trace, {origin,top+pad,pixels,h-2*pad});
+    }
+    if (rows.isEmpty()) {
+        p.setFont(label);
+        text({split, ruler, width-split, height-ruler}, Qt::lightGray, filter.isEmpty()
+             ? tr("Choose signals from the Signals menu") : tr("No signals match this filter"), Qt::AlignCenter);
+    } else {
+        p.setPen(gridColor);
+        p.drawLine(0, ruler+contentHeight-scroll, width, ruler+contentHeight-scroll);
+    }
+    if (drag == Drag::Range && !exporting && std::abs(mouseX-press.x()) >= 5) {
+        const int x = qMin(mouseX, press.x()), w = std::abs(mouseX - press.x());
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(Qt::white, 1, Qt::DashLine));
+        p.drawRect(x, ruler+1, w, height-ruler-2);
+    }
+    p.restore();
+
+    constexpr int headerTop = 25;
+    QLinearGradient header(0, headerTop, 0, ruler);
+    header.setColorAt(0, QColor("#fafafa"));
+    header.setColorAt(1, QColor("#dedee0"));
+    p.fillRect(0, headerTop, split, ruler-headerTop, header);
+    p.setFont(heading);
+    text({11,headerTop,valueX-13,ruler-headerTop}, Qt::black, tr("Name"));
+    text({valueX+8,headerTop,split-valueX-10,ruler-headerTop}, Qt::black,
+         marker ? tr("Value (A/B)") : tr("Value"));
+    p.setPen(QColor("#aaaaaa"));
+    p.drawLine(valueX, headerTop, valueX, ruler-1);
+    p.fillRect(valueX-1, ruler, 2, height-ruler, columnEdge);
+    p.fillRect(split-1, 0, 3, height, columnEdge);
+
+    // Place labels on the free side of the cursor at the right edge. If
+    // both labels overlap, share a single strip while keeping both lines.
+    p.setFont(mono);
+    const auto cursor = [&](int x, const QColor &color, const QString &tag) {
+        if (x < 0) return QRect();
+        p.setPen(color);
+        p.drawLine(x, 0, x, height);
+        const int w = p.fontMetrics().horizontalAdvance(tag) + 6;
+        return QRect(qMax(split+2, qMin(x, width-w)), 0, w, 17);
+    };
+    const auto flag = [&](QRect rect, const QColor &color, const QString &tag) {
+        if (rect.isEmpty()) return;
+        p.fillRect(rect, color);
+        text(rect, Qt::black, tag, Qt::AlignCenter);
+    };
+    const auto tagA = marker ? QString("A %1").arg(a) : QString::number(a);
+    const auto tagB = QString("B %1").arg(b);
+    auto boxB = cursor(bx, cursorBColor, tagB);
+    auto boxA = cursor(ax, cursorAColor, tagA);
+    if (boxA.intersects(boxB)) {
+        const int x = qMax(split+2, qMin(qMin(ax, bx), width-boxA.width()-boxB.width()));
+        boxA.moveLeft(a <= b ? x : x + boxB.width());
+        boxB.moveLeft(a <= b ? x + boxA.width() : x);
+    }
+    flag(boxB, cursorBColor, tagB);
+    flag(boxA, cursorAColor, tagA);
+}
+
+void PlotWidget::paintEvent(QPaintEvent *)
+{
+    QPainter p(viewport());
+    draw(p, viewport()->size(), verticalScrollBar()->value(), false);
+}
+
+bool PlotWidget::exportTo(const QString &path) const
+{
+    if (!visibleTraceCount()) return false;
+    const QSize size(qMax(800, viewport()->width()), ruler + contentHeight);
+    const auto suffix = QFileInfo(path).suffix().toLower();
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) return false;
+    if (suffix == "svg") {
+        QSvgGenerator svg;
+        svg.setOutputDevice(&out);
+        svg.setSize(size);
+        svg.setViewBox(QRect(QPoint(), size));
+        QPainter painter(&svg);
+        draw(painter, size, 0, true);
+        if (!painter.end()) return false;
+    } else if (suffix == "png") {
+        if (qint64(size.width()) * size.height() > 64000000) return false;
+        QImage image(size, QImage::Format_RGB32);
+        if (image.isNull()) return false;
+        QPainter painter(&image);
+        draw(painter, size, 0, true);
+        painter.end();
+        if (!image.save(&out, "PNG")) return false;
+    } else return false;
+    return out.commit();
+}
+
+void PlotWidget::mousePressEvent(QMouseEvent *event)
+{
+    if (!capture.samples) return;
+    setFocus();
+    press = event->pos();
+    mouseX = press.x();
+    const int width = viewport()->width();
+    if (event->button() == Qt::MiddleButton) {
+        panStart = first;
+        drag = Drag::Pan;
+        viewport()->setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+    if (event->button() != Qt::LeftButton) return;
+    if (std::abs(mouseX - divider(width)) <= 4) {
+        drag = Drag::Divider;
+        return;
+    }
+    const Row *row = rowAt(press.y());
+    if (row && row->trace < 0 && mouseX < divider(width)) {
+        auto &fold = collapsed[int(row->kind)];
+        fold = !fold;
+        rebuild();
+        return;
+    }
+    if (row && row->trace >= 0) select(row->trace);
+    if (mouseX < divider(width)) {
+        if (row && row->trace >= 0) drag = Drag::Reorder;
+    } else if (event->modifiers().testFlag(Qt::ShiftModifier) ||
+               (marker && std::abs(mouseX-xFor(b,width)) < 5 && a != b)) {
+        drag = Drag::B;
+        setCursorB(sampleAt(mouseX));
+    } else if (press.y() < ruler || std::abs(mouseX-xFor(a,width)) < 5) {
+        drag = Drag::A;
+        setCursorA(sampleAt(mouseX));
+    } else drag = Drag::Range;
+}
+
+void PlotWidget::mouseMoveEvent(QMouseEvent *event)
+{
+    const int width = viewport()->width();
+    mouseX = qBound(divider(width), event->pos().x(), width);
+    switch (drag) {
+    case Drag::A: setCursorA(sampleAt(mouseX)); break;
+    case Drag::B: setCursorB(sampleAt(mouseX)); break;
+    case Drag::Pan:
+        setRange(panStart + qRound(double(press.x()-mouseX)*(last-first) /
+                                   qMax(1, width-divider(width)-rightInset-leftInset)), last-first);
+        break;
+    case Drag::Divider:
+        labelWidth = qBound(190, event->pos().x(), qMax(190, width*2/5));
+        viewport()->update();
+        break;
+    case Drag::Range: viewport()->update(); break;
+    case Drag::Reorder:
+        if ((event->pos()-press).manhattanLength() >= QApplication::startDragDistance())
+            viewport()->setCursor(Qt::ClosedHandCursor);
+        break;
+    case Drag::None:
+        if (std::abs(event->x()-divider(width)) <= 4) viewport()->setCursor(Qt::SplitHCursor);
+        else if (event->x() < divider(width)) viewport()->setCursor(Qt::ArrowCursor);
+        else viewport()->setCursor(Qt::CrossCursor);
+    }
+}
+
+void PlotWidget::mouseReleaseEvent(QMouseEvent *event)
+{
+    const auto mode = drag;
+    drag = Drag::None;
+    viewport()->unsetCursor();
+    if (mode == Drag::Range) {
+        const int start = sampleAt(press.x()), end = sampleAt(event->x());
+        if (std::abs(event->x()-press.x()) < 5 || start == end) setCursorA(end);
+        else setRange(qMin(start, end), std::abs(start-end));
+    } else if (mode == Drag::Reorder && current >= 0) {
+        const auto *target = rowAt(event->y());
+        if (target && target->trace >= 0 && target->kind == capture.traces[current].kind) {
+            capture.traces.move(current, target->trace);
+            current = target->trace;
+            rebuild();
+        }
+    }
+}
+
+void PlotWidget::wheelEvent(QWheelEvent *event)
+{
+    const auto steps = event->angleDelta();
+    if (steps.isNull()) return QAbstractScrollArea::wheelEvent(event);
+    if (event->modifiers().testFlag(Qt::ShiftModifier) || steps.x()) {
+        pan((steps.x() ? steps.x() : steps.y()) < 0 ? 1 : -1);
+    } else if (event->modifiers().testFlag(Qt::ControlModifier) ||
+               (event->pos().x() > divider(viewport()->width()) && !verticalScrollBar()->isVisible())) {
+        zoom(steps.y() > 0 ? 0.5 : 2.0, sampleAt(event->pos().x()));
+    } else return QAbstractScrollArea::wheelEvent(event);
+    event->accept();
+}
+
+void PlotWidget::keyPressEvent(QKeyEvent *event)
+{
+    switch (event->key()) {
+    case Qt::Key_Left:
+    case Qt::Key_Right: {
+        const int dir = event->key() == Qt::Key_Left ? -1 : 1;
+        if (event->modifiers() & Qt::ShiftModifier) jumpEdge(dir);
+        else if (event->modifiers() & Qt::ControlModifier) pan(dir);
+        else setCursorA(a + dir);
+        break;
+    }
+    case Qt::Key_Up:
+    case Qt::Key_Down: {
+        const int dir = event->key() == Qt::Key_Up ? -1 : 1;
+        bool found = false;
+        for (int i = dir > 0 ? 0 : rows.size()-1; i >= 0 && i < rows.size(); i += dir) {
+            if (rows[i].trace < 0) continue;
+            if (found) { select(rows[i].trace); break; }
+            found = rows[i].trace == current;
+        }
+        break;
+    }
+    case Qt::Key_Home: setCursorA(0); break;
+    case Qt::Key_End: setCursorA(capture.samples-1); break;
+    case Qt::Key_Plus:
+    case Qt::Key_Equal: zoom(0.5); break;
+    case Qt::Key_Minus: zoom(2.0); break;
+    case Qt::Key_Escape: drag = Drag::None; viewport()->unsetCursor(); viewport()->update(); break;
+    default: QAbstractScrollArea::keyPressEvent(event);
+    }
+}
+
+void PlotWidget::contextMenuEvent(QContextMenuEvent *event)
+{
+    const auto *row = rowAt(event->y());
+    if (row && row->trace >= 0) select(row->trace);
+    QMenu menu(this);
+    if (event->x() >= divider(viewport()->width())) {
+        const int position = sampleAt(event->x());
+        menu.addAction(tr("Set cursor A here"), this, [this, position] { setCursorA(position); });
+        menu.addAction(tr("Set marker B here"), this, [this, position] { setCursorB(position); });
+        menu.addSeparator();
+    }
+    if (current >= 0) {
+        menu.addAction(tr("Hide selected signal"), this, [this] { setTraceVisible(current, false); });
+        menu.addAction(tr("Show only this signal"), this, [this] {
+            for (int i = 0; i < capture.traces.size(); ++i) capture.traces[i].visible = i == current;
+            rebuild();
+        });
+    }
+    menu.addAction(tr("Show all signals"), this, [this] { setAllVisible(true); });
+    menu.exec(event->globalPos());
+}
+
+bool PlotWidget::viewportEvent(QEvent *event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        auto *help = static_cast<QHelpEvent *>(event);
+        const auto *row = rowAt(help->y());
+        if (row && row->trace >= 0) {
+            const auto &trace = capture.traces.at(row->trace);
+            const int index = help->x() > divider(viewport()->width()) ? sampleAt(help->x()) : a;
+            const auto unit = trace.kind == Kind::Clock ? QStringLiteral(" J") : QString();
+            QToolTip::showText(help->globalPos(), tr("%1  ·  Sample %2\n%3%4")
+                .arg(trace.name).arg(index).arg(QString::number(trace.values[index], 'g', 10), unit), viewport());
+        } else QToolTip::hideText();
+        return true;
+    }
+    return QAbstractScrollArea::viewportEvent(event);
 }

@@ -411,22 +411,17 @@ void QCADScene::placeClockScheme( const int _clock_scheme [4][4] ) {
 
     //坐标起点(40,40)是校准过的，更换会无法正常识别相位
     QPoint startPoint(40,40);
-    uint8_t i = 0,j =0;
-    for(int xs = startPoint.x(); xs <= SCENE_WIDTH/2; xs+= CLOCK_SCHEME_SIZE_5){
-        if(i==4)
-            i = 0;
-        for(int ys = startPoint.y(); ys <= SCENE_HEIGHT/2; ys+= CLOCK_SCHEME_SIZE_5){
-            if(j == 4)
-                j=0;
-            int _phase = _clock_scheme[j][i];
+    for (int xs = startPoint.x(); xs <= SCENE_WIDTH / 2; xs += CLOCK_SCHEME_SIZE_5) {
+        const int column = (xs - startPoint.x()) / CLOCK_SCHEME_SIZE_5;
+        for (int ys = startPoint.y(); ys <= SCENE_HEIGHT / 2; ys += CLOCK_SCHEME_SIZE_5) {
+            const int row = (ys - startPoint.y()) / CLOCK_SCHEME_SIZE_5;
+            const int _phase = _clock_scheme[row % 4][column % 4];
             QCADClockScheme *item = new QCADClockScheme( _phase);
             item->setPos(xs, ys);
             item->setZValue(-1);
             item->setVisible(clockGridVisible);
             addItem(item);
-            j++;
         }
-        i++;
     }
     notifyClockRegionsChanged();
 }
@@ -533,6 +528,39 @@ void QCADScene::addFastClock(int x, int y, int phase)
     fastBounds = fastBounds.isValid() ? fastBounds.united(clockRectForPosition(x, y)) : clockRectForPosition(x, y);
 }
 
+void QCADScene::placeCellLabels(QCADCellItem *inserted)
+{
+    // Scan just the affected labels on a single edit. Bulk imports call this
+    // once after rebuilding the scene index. Keep user-moved labels in place.
+    const auto candidates = inserted ? items(inserted->sceneBoundingRect()) : items();
+    for (auto *item : candidates) {
+        auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
+        if (!cell && item->parentItem())
+            cell = qgraphicsitem_cast<QCADCellItem *>(item->parentItem());
+        auto *label = cell ? cell->nameLabel : nullptr;
+        if (!label || label->pos() != QPointF(kCellLabelOffsetX, kCellLabelOffsetY)) continue;
+        const auto bounds = label->boundingRect();
+        const auto freeAt = [&](QPointF position) {
+            const auto rect = cell->mapRectToScene(bounds.translated(position));
+            for (auto *other : items(rect, Qt::IntersectsItemBoundingRect)) {
+                if (other == label || other == cell) continue;
+                if (other->type() == QCADCellItem::Type ||
+                    other->type() == QGraphicsSimpleTextItem::Type) return false;
+            }
+            return true;
+        };
+        if (freeAt(label->pos())) continue;
+        for (const auto &position : {QPointF(-kCellLabelOffsetX - bounds.width(), kCellLabelOffsetY),
+                                     QPointF(-bounds.width() / 2, -12 - bounds.height()),
+                                     QPointF(-bounds.width() / 2, 12)}) {
+            if (freeAt(position)) {
+                label->setPos(position);
+                break;
+            }
+        }
+    }
+}
+
 void QCADScene::finalizeFastRenderBuild()
 {
     rebuildFastClockOverlay();
@@ -603,7 +631,9 @@ QRectF QCADScene::exportContentBounds() const
         }
         for (QGraphicsItem *child : item->childItems()) {
             auto *label = qgraphicsitem_cast<QGraphicsSimpleTextItem *>(child);
-            if (label != nullptr && label->isVisible()) {
+            // Cell labels hidden at low screen zoom are drawn at export scale.
+            // Include their actual positions even before the export paint pass.
+            if (label != nullptr) {
                 includeRect(bounds, tightSimpleTextSceneRect(label));
             }
         }

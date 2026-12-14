@@ -1,5 +1,5 @@
 #include "catch.hpp"
-#include <simon/simon.hpp>
+#include <simulation/simon.hpp>
 using namespace simon;
 
 TEST_CASE( "QCADot Test Suite" ){

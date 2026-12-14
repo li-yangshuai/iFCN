@@ -1,4 +1,6 @@
 #include "typewindow.h"
+#include "simulation/IO.hpp"
+#include <QSaveFile>
 #include <QVBoxLayout>
 #include <QToolBar>
 #include <QHeaderView>
@@ -27,7 +29,7 @@ Typewindow::Typewindow(QWidget *parent, const QVector<QString>& lablename)
     createCentralWidget();
     this->inputname = lablename;
     // 设置表头
-    model->setHorizontalHeaderLabels({"LableName", "Active"});
+    model->setHorizontalHeaderLabels({"Input", "Active"});
     model->setRowCount(lablename.size());
 
     for (int i = 0; i < lablename.size(); ++i) {
@@ -44,7 +46,7 @@ Typewindow::Typewindow(QWidget *parent, const QVector<QString>& lablename)
     tableView->setItemDelegate(new NoEditDelegate(this));
 
     // 设置列宽和居中对齐
-    tableView->setColumnWidth(0, 90);  // 设置LableName列宽度
+    tableView->setColumnWidth(0, 90);  // 设置Input列宽度
     tableView->setColumnWidth(1, 50);   // 设置Active列宽度
     tableView->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
 
@@ -108,49 +110,41 @@ void Typewindow::createToolBar()
 }
 void Typewindow::loadDataFromFile(const QString &filePath)
 {
+    if (filePath.isEmpty()) return;
     QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        qWarning() << "Cannot open file for reading:" << file.errorString();
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("Input Vectors"), file.errorString());
         return;
     }
-
-    QTextStream in(&file);
-    QString line;
-    QStringList headerLabels;
-    //model->clear();
-    // 读取并跳过第一行（列标签）
-    if (!in.atEnd()) {
-        line = in.readLine();
-        headerLabels = line.split(", ");
-    }
-
-    // 将 QVector<QString> 转换为 QStringList 进行比较
-   QStringList expectedLabels = QStringList::fromVector(inputname);
-
-
-    // 检查文件头与预期标签是否一致
-    if (headerLabels != expectedLabels) {
-        qWarning() << "File header does not match expected labels.";
+    simon::VectorTable table;
+    std::istringstream source(file.readAll().toStdString());
+    if (!simon::parse_vector_table(source, table)) {
+        QMessageBox::warning(this, tr("Input Vectors"), tr("Invalid vector table. Check the header and binary rows."));
         return;
     }
-
-    // 逐行读取并设置到模型中
-    int col = 0;
-    while (!in.atEnd()) {
-        line = in.readLine();
-        QStringList values = line.split(", ");
-        
-        for (int row = 0; row < values.size(); ++row) {
-            bool isChecked = (values[row].trimmed() == "1");
-            QStandardItem *item = new QStandardItem();
-            item->setCheckState(isChecked ? Qt::Checked : Qt::Unchecked);
-            model->setItem(row, col+2,item);
+    std::vector<std::string> inputs;
+    for (const auto &label : inputname) inputs.push_back(label.toStdString());
+    try {
+        table.reset_names_order(inputs);
+    } catch (const std::invalid_argument &error) {
+        QMessageBox::warning(this, tr("Input Vectors"), QString::fromStdString(error.what()));
+        return;
+    }
+    model->setColumnCount(2);
+    for (const auto &bits : table.test_vectors) {
+        const int col = model->columnCount();
+        model->insertColumn(col);
+        for (int row = 0; row < inputname.size(); ++row) {
+            auto *item = new QStandardItem();
+            item->setCheckable(true);
+            item->setCheckState(bits[row] ? Qt::Checked : Qt::Unchecked);
+            item->setEnabled(model->item(row, 1)->checkState() == Qt::Checked);
+            model->setItem(row, col, item);
         }
-        col++;
     }
-
-    file.close();
+    updateHeaderLabels();
+    slotVectortable();
+    emit sendvtnames(filePath);
 }
 
 void Typewindow::slotOpenFile()
@@ -161,13 +155,13 @@ void Typewindow::slotOpenFile()
 
 void Typewindow::slotSaveFile()
 {
-    QString fileName = QFileDialog::getSaveFileName(this, tr("保存文件"), "", tr("vt 文件 (*.vt);;所有文件 (*.*)"));
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Save File"), "", tr("VT files (*.vt);;All files (*.*)"));
 
     if (!fileName.isEmpty()) {
         if (!saveFile(fileName)) {
-            QMessageBox::warning(this, tr("保存失败"), tr("文件保存失败，请重试。"));
+            QMessageBox::warning(this, tr("Save Failed"), tr("Could not save the file. Please try again."));
         } else {
-            QMessageBox::information(this, tr("保存成功"), tr("文件已成功保存。"));
+            QMessageBox::information(this, tr("Save Complete"), tr("The file was saved."));
         }
     }
 }
@@ -233,16 +227,17 @@ void Typewindow::updateHeaderLabels()
 
 bool Typewindow::saveFile(const QString &fileName)
 {
-    QFile file(fileName);
+    if (model->columnCount() <= 2 || inputname.isEmpty()) return false;
+    QSaveFile file(fileName);
     if (!file.open(QFile::WriteOnly | QFile::Text)) {
-        QMessageBox::warning(this, tr("警告！"), tr("不能写入文件 %1:\n%2.")
+        QMessageBox::warning(this, tr("Save Failed"), tr("Could not write to %1.\n%2")
                              .arg(QDir::toNativeSeparators(fileName), file.errorString()));
         return false;
     }
 
     QTextStream out(&file);
 
-    // 获取总列数（包括LableName、Active以及其他插入的列）
+    // 获取总列数（包括Input、Active以及其他插入的列）
     int columnCount = model->columnCount();
 
     QStringList inputlable = QStringList::fromVector(this->inputname);
@@ -264,7 +259,8 @@ bool Typewindow::saveFile(const QString &fileName)
         out << colValues.join(", ") << "\n";
     }
 
-    file.close();
+    out.flush();
+    if (out.status() != QTextStream::Ok || !file.commit()) return false;
     emit sendvtnames(fileName);
     return true;
 }
@@ -280,10 +276,11 @@ void Typewindow::onItemChanged(QStandardItem *item)
 
         // 更新这一行的背景颜色
         for (int col = 0; col < model->columnCount(); ++col) {
+            if (!model->item(row, col)) continue;
             model->item(row, col)->setBackground(bgColor);
 
             // 使CheckBox可用或不可用
-            if (col > 1) {  // 跳过LableName和Active列
+            if (col > 1) {  // 跳过Input和Active列
                 model->item(row, col)->setEnabled(isActive);
             }
         }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14.0)
-project(FCNX VERSION 1.0.0 LANGUAGES CXX)
+project(FCNX VERSION 0.10.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,21 +49,9 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
-# Sub directories
-add_subdirectory(include/autopr)  # Add autopr subdirectory
-add_subdirectory(include/simon)
-target_link_libraries(autopr PUBLIC Boost::boost PkgConfig::IFCN_GRAPHVIZ)
-target_include_directories(autopr PUBLIC "${IFCN_GRAPHVIZ_HEADER_ROOT}")
-target_link_libraries(simon INTERFACE Boost::boost)
-if(IFCN_BUILD_LAYOUT_BINDINGS)
-    add_subdirectory(include/layout_backend)
-endif()
-if(IFCN_BUILD_OGDF_ORDERER)
-    add_subdirectory(include/layout_backend/ogdf)
-endif()
 add_subdirectory(src)
 if(IFCN_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-include(cmake/Release.cmake)
+include(src/packaging/Release.cmake)

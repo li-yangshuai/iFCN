@@ -1,0 +1,108 @@
+#circuit name: majority.v
+
+#designed by 2DDWave Max Compaction with aligned initial placement and relaxed input launch cycles during row, column and layer contraction.
+
+#algorithm: 2ddwave_max_compaction
+#mapping mode: combinational
+#source sha256: e1811248d74191cfa1b456703f118efca16d5a3f0bdcc05d6cf58db3c93afbab
+#primary output nodes: 5
+#input sync: Misaligned
+#input cycle conflicts: 1
+#mapped qca cells: 796
+#physical output check: not_run
+#area reduction: 53.8%
+#gate level placement and routing infomation
+#gates number: 22
+#input/output: 5 / 1
+#edges number: 25
+#total layers: 10
+#layout area: width: 13, height: 18, area: 234
+#mapped unique xy sites: 748
+#cross count: 12
+#critical path: 26
+#clocks: 6.5
+#run time: 0.208342 s
+#phase count: 4
+#clock scheme: 2DDWave
+#clock scheme consistency: failed
+#clock scheme conflicts: 1
+#random phase scheme consistency: failed
+#random phase scheme conflicts: 1
+
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, pi0, input, (0,8);
+1, pi1, input, (2,4);
+2, pi2, input, (4,0);
+3, pi3, input, (5,0);
+4, pi4, input, (4,2);
+5, po0, or, (12,17);
+6, new_n7_, and, (9,10);
+7, new_n8_, and, (10,11);
+8, ~pi0, not, (4,10);
+9, ~new_n8_, not, (12,12);
+10, new_n9_, and, (12,13);
+11, ~pi2, not, (7,10);
+12, ~pi4, not, (5,10);
+13, new_n10_, and, (7,12);
+14, ~new_n10_, not, (7,13);
+15, new_n11_, and, (7,14);
+16, ~new_n7_, not, (9,12);
+17, ~new_n11_, not, (7,15);
+18, new_n12_, and, (9,15);
+19, ~new_n9_, not, (12,15);
+20, ~new_n12_, not, (9,16);
+21, new_n13_, and, (12,16);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+(16,18): (9,12),(9,13),(9,14),(9,15);
+(1,15): (2,4),(2,5),(2,6),(2,7),(2,8),(2,9),(2,10),(2,11),(3,11),(3,12),(4,12),(4,13),(5,13),(5,14),(6,14),(7,14);
+(21,5): (12,16),(12,17);
+(20,21): (9,16),(10,16),(11,16),(12,16);
+(17,18): (7,15),(8,15),(9,15);
+(1,7): (2,4),(2,5),(3,5),(4,5),(5,5),(6,5),(7,5),(7,6),(8,6),(9,6),(10,6),(10,7),(10,8),(10,9),(10,10),(10,11);
+(10,19): (12,13),(12,14),(12,15);
+(18,20): (9,15),(9,16);
+(9,10): (12,12),(12,13);
+(7,9): (10,11),(10,12),(11,12),(12,12);
+(3,5): (5,0),(6,0),(7,0),(8,0),(9,0),(10,0),(10,1),(10,2),(10,3),(10,4),(11,4),(11,5),(11,6),(11,7),(11,8),(11,9),(11,10),(11,11),(11,12),(11,13),(11,14),(11,15),(11,16),(11,17),(12,17);
+(6,16): (9,10),(9,11),(9,12);
+(12,13): (5,10),(5,11),(5,12),(6,12),(7,12);
+(13,14): (7,12),(7,13);
+(11,13): (7,10),(7,11),(7,12);
+(2,11): (4,0),(4,1),(5,1),(5,2),(5,3),(5,4),(5,5),(5,6),(5,7),(6,7),(6,8),(7,8),(7,9),(7,10);
+(8,10): (4,10),(4,11),(5,11),(6,11),(7,11),(8,11),(8,12),(8,13),(9,13),(10,13),(11,13),(12,13);
+(19,21): (12,15),(12,16);
+(4,12): (4,2),(4,3),(4,4),(4,5),(4,6),(4,7),(4,8),(5,8),(5,9),(5,10);
+(15,17): (7,14),(7,15);
+(14,15): (7,13),(7,14);
+(0,8): (0,8),(0,9),(1,9),(2,9),(3,9),(4,9),(4,10);
+(2,6): (4,0),(4,1),(5,1),(6,1),(7,1),(8,1),(9,1),(9,2),(9,3),(9,4),(9,5),(9,6),(9,7),(9,8),(9,9),(9,10);
+(6,7): (9,10),(9,11),(10,11);
+(4,6): (4,2),(4,3),(5,3),(6,3),(7,3),(8,3),(8,4),(8,5),(8,6),(8,7),(8,8),(8,9),(8,10),(9,10);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x93e4394e;
+tile(1,0):0x93e4394e;
+tile(2,0):0x93e4394e;
+tile(3,0):0x03000102;
+tile(0,1):0x93e4394e;
+tile(1,1):0x93e4394e;
+tile(2,1):0x93e4394e;
+tile(3,1):0x03000102;
+tile(0,2):0x93e4394e;
+tile(1,2):0x93e4394e;
+tile(2,2):0x93e4394e;
+tile(3,2):0x03000102;
+tile(0,3):0x93e4394e;
+tile(1,3):0x93e4394e;
+tile(2,3):0x93e4394e;
+tile(3,3):0x03000102;
+tile(0,4):0x93e40000;
+tile(1,4):0x93e40000;
+tile(2,4):0x93e40000;
+tile(3,4):0x03000000;
+#phase map

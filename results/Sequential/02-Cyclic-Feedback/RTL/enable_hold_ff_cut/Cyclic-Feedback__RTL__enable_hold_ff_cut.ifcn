@@ -1,0 +1,83 @@
+#circuit name: ifcn_cut_enable_hold_ff
+#mapping mode: sequential
+#clocking mode: layout_driven_post_route
+#geometry objective: area
+#primary output nodes: 4
+#sequential output aliases fused: 0
+#flow: sampled-state physical-feedback P&R experiment v0
+#status: physical feedback retained; state device uncharacterized
+#phase validation: passed
+#state boundaries: 1
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#minimum gate advance epochs: 0
+#state outputs aligned: false
+#state output alignment arcs: 0
+#observed max same phase tile run: 4
+#initiation interval epochs: 4
+#mapped unique xy sites: 167
+#mapped qca cells: 177
+#mapped layer cell records: 177
+#mapped signal-cell footprint: 22x33 sites, 0.288204 um^2
+#physical feedback route: d0(t) -> n2(t+1), distance=1
+
+#source sha256: ff5ddd29a0c65fa37c76be741e9d15a79474c9e03cf2d63b44094ed41c54ebb7
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, i0, input, (6,4);
+1, i1, input, (4,4);
+2, i2, input, (8,4);
+4, d0, and, (6,10);
+5, ~i1, not, (4,5);
+6, n0, wire, (5,7);
+7, ~i2, not, (8,5);
+8, n1, wire, (7,7);
+9, n2, and, (6,8);
+10, n3, and, (6,5);
+11, n4, or, (6,9);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=0
+(0,10): (6,4),(6,5);
+#iteration_distance=0
+(1,5): (4,4),(4,5);
+#iteration_distance=0
+(1,10): (4,4),(5,4),(5,5),(6,5);
+#iteration_distance=0
+(2,7): (8,4),(8,5);
+#iteration_distance=1
+(4,9): (6,10),(5,10),(5,9),(5,8),(6,8);
+#iteration_distance=0
+(5,6): (4,5),(4,6),(4,7),(5,7);
+#iteration_distance=0
+(6,9): (5,7),(6,7),(6,8);
+#iteration_distance=0
+(7,8): (8,5),(7,5),(7,6),(7,7);
+#iteration_distance=0
+(8,4): (7,7),(7,8),(7,9),(7,10),(6,10);
+#iteration_distance=0
+(9,11): (6,8),(6,9);
+#iteration_distance=0
+(10,11): (6,5),(6,6),(7,6),(8,6),(8,7),(8,8),(8,9),(7,9),(6,9);
+#iteration_distance=0
+(11,4): (6,9),(6,10);
+#paths info
+
+#phase map
+### authoritative clock tile (x,y) : zero-based phase ###
+### every mapped QCA cell in this tile inherits the same phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000000;
+tile(2,0):0x00000000;
+tile(0,1):0x00000000;
+tile(1,1):0x0041526a;
+tile(2,1):0x00010101;
+tile(0,2):0x00000000;
+tile(1,2):0xa4a0ac00;
+tile(2,2):0x02020000;
+#phase map

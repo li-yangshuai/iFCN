@@ -1,80 +1,52 @@
-#ifndef WAVEFORMWINDOW_H
-#define WAVEFORMWINDOW_H
+#pragma once
 
-#include "waveformwindow.h"
-#include <QFileDialog>
-#include <QHBoxLayout>
-#include <QVBoxLayout>
-#include <QSplitter>
-#include <QCheckBox>
-#include <QLabel>
-#include <QSvgGenerator>
-#include "plotWidget.h"
-#include <QSvgGenerator>
+#include <QMainWindow>
 
-class WaveformWindow : public QMainWindow
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QSpinBox;
+class QMenu;
+class QToolButton;
+class PlotWidget;
+
+class WaveformWindow final : public QMainWindow
 {
     Q_OBJECT
-
 public:
-    WaveformWindow(QWidget *parent, QString filePath);
-    ~WaveformWindow() {}
-
-    void addTreeItem();
-
-private slots:
-    void loadDataFromFile(const QString &filePath);
-    void slotTreeItemChanged(QTreeWidgetItem *item, int column);
-    void slotUpdatePlotOrder();
-
-    void slotOpenFile();
-    void slotSaveFile();
-    void slotShootScreen();
-    void slotZoomIn();
-    void slotZoomOut();
-    void slotZoomReset();
-    void slotMoveLeft();
-    void slotMoveRight();
-
-    void customPlot_changed(double lower, double upper);
-    void tracer_changed(double x);
-    void widgetDoubleClicked(PlotWidget* widget);
-    void mouseDoubleClickEvent(QMouseEvent* event) override;;
+    explicit WaveformWindow(QWidget *parent, const QString &filePath);
+    bool loadFile(const QString &path, QString *error = nullptr);
+    int traceCount() const;
+    int visibleTraceCount() const;
+    bool exportWaveform(const QString &path) const;
 
 private:
-    void createToolBar();
-    void createCentralWidget();
-    // void drawWaveform();
+    void createTools();
+    void resizeEvent(QResizeEvent *event) override;
+    void updateReadouts();
+    void populateSignalMenu(QMenu *menu);
+    void chooseExport(bool snapshot);
 
-    QAction *openAction;
-    QAction *saveAction;
-    QAction *shootScreenAction;
-
-    QAction *zoomInAction;
-    QAction *zoomOutAction;
-    QAction *zoomResetAction;
-    QAction *moveLeft;
-    QAction *moveRight;
-
-private:
-    QGraphicsScene * scene;
-    QGraphicsView * view;
-    QToolBar *toolBar;
-    QTreeWidget *treeWidget;
-    QWidget *plotWidgetContainer;
-    QVBoxLayout *plotLayout;
-    QVector<PlotWidget *> plotWidgets;
-
-    // QVector<QCustomPlot*> vecSimPlots;
-
-    // QCustomPlot *customPlot;
-
-    QString simWindowTitleName; // 界面标题
-    int numberSamples = 0;
-    int numberOfTraces = 0;
-    QMap<QString, QVector<double>> traceInputDataMap;
-    QMap<QString, QVector<double>> traceOutputDataMap;
-    QMap<QString, QVector<double>> traceClockDataMap;
-    PlotWidget* selectedWidget = nullptr;
+    PlotWidget *plot;
+    QLineEdit *search;
+    QComboBox *format;
+    QSpinBox *cursorA;
+    QSpinBox *cursorB;
+    QLabel *fileLabel;
+    QLabel *delta;
+    QLabel *selection;
+    QLabel *count;
+    QToolButton *picker;
+    QAction *panSeparator;
+    QAction *marker;
+    QAction *hideTrace;
+    QAction *showAll;
+    QAction *prevEdge;
+    QAction *nextEdge;
+    QAction *zoomIn;
+    QAction *zoomOut;
+    QAction *fit;
+    QAction *back;
+    QAction *forward;
+    QString source;
 };
-#endif // WAVEFORMWINDOW_H

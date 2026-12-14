@@ -1,6 +1,6 @@
-#include "autopr/graph/legacyGraphvizRenderer.h"
-#include "autopr/graph/circuitGraph.h"
-#include "autopr/graph/parse.h"
+#include "parsing/legacyGraphvizRenderer.h"
+#include "parsing/circuitGraph.h"
+#include "parsing/parse.h"
 
 #include <cassert>
 #include <cmath>
@@ -87,9 +87,9 @@ int main()
     assert(!emptyResult.error.empty());
 
     const std::string toyPath = std::string(IFCN_TEST_SOURCE_DIR) +
-        "/tests/benchmarks_f/TOY/xor2.v";
+        "/benchmarks/TOY/xor2.v";
     const std::string majPath = std::string(IFCN_TEST_SOURCE_DIR) +
-        "/tests/benchmarks_f/MAJ/1bitAdderMaj.v";
+        "/benchmarks/MAJ/1bitAdderMaj.v";
 
     const fcngraph::LegacyGraphvizResult toy = renderCircuit(toyPath);
     const fcngraph::LegacyGraphvizResult maj = renderCircuit(majPath);

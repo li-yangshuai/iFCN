@@ -70,6 +70,7 @@ public:
     void addFastCell(int x, int y, int layer, int phase, CellType type, const QString &name = QString());
     void addFastClock(int x, int y, int phase);
     void finalizeFastRenderBuild();
+    void placeCellLabels(QCADCellItem *inserted = nullptr);
     void clearFastRender();
     bool hasFastRender() const;
     QRectF fastRenderBounds() const;

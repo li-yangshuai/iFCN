@@ -1,7 +1,10 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/DesignFile.h"
 #include "ui/mainwindow/MainWindow.Constants.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/widgets/CircuitSchematicView.h"
+#include "ui/widgets/EnergySettingsDialog.h"
+#include "ui/widgets/EnergyResultsDialog.h"
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QDialog>
@@ -11,11 +14,16 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QSettings>
 #include <QStatusBar>
+#include <QStandardPaths>
+#include <QCryptographicHash>
 #include <QTextStream>
+#include <QSaveFile>
+#include <QTemporaryFile>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -221,17 +229,8 @@ void MainWindow::writeClockRegions(QTextStream &out) const
     out << "#IFCN_CLOCK_SCHEME_END\n";
 }
 
-bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool showStatus)
+void MainWindow::writeQcaDesign(QTextStream &out) const
 {
-    QFile file(fileName);
-    if(!file.open(QFile::WriteOnly))
-    {
-        QMessageBox::warning( this, tr("警告！"), tr("不能写入文件 %1:\n%2.")
-                .arg( QDir::toNativeSeparators(fileName), file.errorString() ) );
-        return false;
-    }
-
-    QTextStream out(&file);
     /*********文本保存************/
     //version信息
     out << "[VERSION]\n";
@@ -421,7 +420,8 @@ bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool 
         out << "[TYPE:QCADLayer]\n";
         out << "type=1\n";
         out << "status=0\n";
-        out << "pszDescription=" << layerComboBox->GetItem(i)->text() << "\n";
+        const auto *layer = layerComboBox->GetItem(i);
+        out << "pszDescription=" << (layer ? layer->text() : QStringLiteral("Layer %1").arg(i)) << "\n";
 
         if (useFastCells && i < fastCellsByLayer.size())
         {
@@ -457,7 +457,7 @@ bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool 
         }
         else
         {
-            auto itemGroup = layers[i];
+            const auto &itemGroup = layers[i];
             for(QGraphicsItem *item: itemGroup)
             {
                 const QCADCellItem *cell = static_cast<QCADCellItem *>(item);
@@ -480,11 +480,26 @@ bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool 
 
     out << "[#TYPE:DESIGN]\n";
     writeClockRegions(out);
+}
 
+bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool showStatus)
+{
+    QSaveFile file(fileName);
+    const QFileInfo target(fileName);
+    if ((target.exists() && !target.isFile()) || !file.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, tr("Save Failed"), tr("Could not write to %1.\n%2")
+            .arg(QDir::toNativeSeparators(fileName), file.errorString()));
+        return false;
+    }
 
-    /*********文本保存结束********/
-
-    file.close();
+    QTextStream out(&file);
+    writeQcaDesign(out);
+    out.flush();
+    if (out.status() != QTextStream::Ok || !file.commit()) {
+        QMessageBox::warning(this, tr("Save Failed"), tr("Could not finish writing %1.\n%2")
+            .arg(QDir::toNativeSeparators(fileName), file.errorString()));
+        return false;
+    }
     if (updateCurrentFile) {
         const bool preserveIoPreview = ioContractionPreviewActive;
         preserveIoContractionPreviewOnSetCurrentFile = preserveIoPreview;
@@ -516,10 +531,28 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 }
 bool MainWindow::maybeSave()
 {
-    if(!isWindowModified())
-        return true; 
+    if (verilogSourceEditor && verilogSourceEditor->document()->isModified()) {
+        const auto choice = QMessageBox::warning(this, tr("Unsaved Verilog"),
+            tr("Save changes to the Verilog source?"),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+        if (choice == QMessageBox::Cancel) return false;
+        if (choice == QMessageBox::Save) {
+            const auto path = QFileDialog::getSaveFileName(this, tr("Save Verilog Source"),
+                verilogSourceFilePath, tr("Verilog files (*.v *.sv);;All files (*)"));
+            if (path.isEmpty()) return false;
+            const auto content = verilogSourceContent().toUtf8();
+            QSaveFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(content) != content.size() || !file.commit()) {
+                QMessageBox::warning(this, tr("Save Failed"), file.errorString());
+                return false;
+            }
+            verilogSourceFilePath = path;
+            verilogSourceEditor->document()->setModified(false);
+        }
+    }
+    if (!isWindowModified()) return true;
     const QMessageBox::StandardButton ret 
-        = QMessageBox::warning(this, tr("警告！"), tr("文档有更改\n""是否保存？"),
+        = QMessageBox::warning(this, tr("Unsaved Changes"), tr("Save changes to this design?"),
                 QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     switch (ret) {
         case QMessageBox::Save :
@@ -583,6 +616,19 @@ void MainWindow::openLayoutFilePath(const QString &fileName)
         return;
     }
 
+    if (DesignFile::isVerilog(fileName)) {
+        const auto source = DesignFile::readVerilog(this, fileName);
+        if (!source) {
+            return;
+        }
+        auto *editor = new MainWindow;
+        editor->setAttribute(Qt::WA_DeleteOnClose);
+        editor->disableStartupRestore();
+        editor->setVerilogSourceContent(*source, QFileInfo(fileName).absoluteFilePath());
+        editor->show();
+        return;
+    }
+
     if ((layers.size() == 0) || (layers.size() == 1 && layers[0].isEmpty())) {
         loadFile(fileName);
         return;
@@ -605,8 +651,9 @@ void MainWindow::slotNew()
 
 void MainWindow::slotOpen()
 {
-    QString fileName = QFileDialog::getOpenFileName(this, tr("打开文件"), QDir::currentPath(),
-                                                    tr("QCA/iFCN files (*.qca *.ifcn);;All file (*)"));
+    const QString fileName = QFileDialog::getOpenFileName(
+        this, tr("Open Design"), QDir::currentPath(),
+        tr("Design files (*.ifcn *.qca *.v);;Verilog source (*.v);;Layouts (*.ifcn *.qca);;All files (*)"));
     if (fileName.isEmpty()) {
         return;
     }
@@ -629,7 +676,7 @@ bool MainWindow::slotSaveAs()
     QString fileName;
     while (true) {
         fileName = QFileDialog::getSaveFileName(
-            this, tr("文件另存为"), defaultQcaSavePath(),
+            this, tr("Save As"), defaultQcaSavePath(),
             tr("QCA files (*.qca);;All file (*)"));
         if(fileName.isEmpty())
             return false;
@@ -648,10 +695,9 @@ bool MainWindow::slotSaveAs()
             tr("The IO-optimized layout must be saved as a new .qca file; the source layout will not be overwritten."));
     }
     
+    if (!saveFile(fileName)) return false;
     emit savedname(fileName);
-    qDebug() << "fileName:" << fileName;
-    // simfileName = fileName;//for 仿真文件名
-    return saveFile(fileName);
+    return true;
 }
         
 void MainWindow::slotAddLayer()
@@ -690,7 +736,7 @@ void MainWindow::slotDeleteLayer()
     int idx = layerComboBox->currentIndex();
     if(idx == -1)
     {
-        QMessageBox::information(this, tr("Information消息框"), tr("There have no any cell layers!"));
+        QMessageBox::information(this, tr("Delete Layer"), tr("There are no cell layers to delete."));
         return;
     }
     layerComboBox->RemoveItem(idx); 
@@ -733,11 +779,11 @@ void MainWindow::slotCaptureFullWindow()
     }
 }
 
-void MainWindow::onSimulationFinished(const QString &outputFileName) {
-        // 在主线程中更新UI
-    WaveformWindow* waveWindow = new WaveformWindow(nullptr, outputFileName);
-    waveWindow->show();
-    // QMessageBox::information(this, tr("Simulation Complete"), tr("The simulation result has been saved to %1").arg(resultFile));
+void MainWindow::onSimulationFinished(const QString &outputFileName)
+{
+    auto *viewer = new WaveformWindow(nullptr, outputFileName);
+    viewer->setAttribute(Qt::WA_DeleteOnClose);
+    viewer->show();
 }
 
 void MainWindow::onSimulationFailed(const QString &message)
@@ -746,84 +792,69 @@ void MainWindow::onSimulationFailed(const QString &message)
     QMessageBox::warning(this, tr("Simulation"), message);
 }
 
-void MainWindow::slotEnergyAnalysis()
+QString MainWindow::createAnalysisSnapshot(QString &sourceFileName)
 {
-    QString sourceFileName = curFile;
-    if (sourceFileName.isEmpty() || sourceFileName == tr("Unnamed")) {
-        sourceFileName = QFileDialog::getOpenFileName(
-            this,
-            tr("Open File"),
-            ".",
-            tr("QCA/iFCN files (*.qca *.ifcn);;All file (*)"));
-        if (sourceFileName.isEmpty()) {
-            return;
-        }
-        loadFile(sourceFileName);
+    QTemporaryFile snapshot(QDir::temp().filePath(QStringLiteral("ifcn_simulation_XXXXXX.qca")));
+    if (!snapshot.open()) {
+        QMessageBox::warning(this, tr("Analysis"), tr("Cannot create a temporary QCA file.\n%1")
+                             .arg(snapshot.errorString()));
+        return {};
     }
-
-    QFileInfo sourceInfo(sourceFileName);
-    QString analysisFileName = sourceFileName;
-    const QString suffix = sourceInfo.suffix().toLower();
-
-    if (suffix == QStringLiteral("ifcn")) {
-        const QString qcaFileName = sourceInfo.absolutePath() + "/" +
-                                    sourceInfo.completeBaseName() + "_energy_input.qca";
-        if (!saveFile(qcaFileName, false, false)) {
-            QString message = tr("Energy analysis failed: cannot write %1").arg(qcaFileName);
-            printToStatusBar(message);
-            return;
-        }
-        analysisFileName = qcaFileName;
-        QString message = tr("Energy analysis input generated: %1").arg(qcaFileName);
-        printToStatusBar(message);
-    } else if (suffix != QStringLiteral("qca")) {
-        QString message = tr("Energy analysis supports .qca and mapped .ifcn files only: %1").arg(sourceFileName);
-        printToStatusBar(message);
-        QMessageBox::warning(this, tr("Energy Analysis"), message);
-        return;
+    QTextStream out(&snapshot);
+    writeQcaDesign(out);
+    out.flush();
+    if (out.status() != QTextStream::Ok || !snapshot.flush()) {
+        QMessageBox::warning(this, tr("Analysis"), tr("Cannot write the current layout.\n%1")
+                             .arg(snapshot.errorString()));
+        return {};
     }
-
-    QString message = tr("Energy analysis running: %1").arg(QFileInfo(sourceFileName).fileName());
-    printToStatusBar(message);
-    simulationManager->runEnergyAnalysisForFile(analysisFileName, sourceFileName);
+    const QString path = snapshot.fileName();
+    sourceFileName = curFile;
+    if (curFile.isEmpty() || curFile == tr("Unnamed")) {
+        const QFileInfo info(path);
+        sourceFileName = info.dir().filePath(QStringLiteral("untitled_") + info.fileName());
+    } else if (!QFileInfo(QFileInfo(curFile).absolutePath()).isWritable()) {
+        // Installed examples may live in a read-only application directory.
+        const auto id = QCryptographicHash::hash(QFileInfo(curFile).absoluteFilePath().toUtf8(),
+                                                  QCryptographicHash::Sha256).toHex().left(12);
+        const QDir runs(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                        + "/runs/" + QString::fromLatin1(id));
+        if (!QDir().mkpath(runs.absolutePath())) {
+            QMessageBox::warning(this, tr("Analysis"), tr("Cannot create %1").arg(runs.absolutePath()));
+            return {};
+        }
+        sourceFileName = runs.filePath(QFileInfo(curFile).fileName());
+        printToStatusBar(tr("Saving results in %1").arg(runs.absolutePath()));
+    }
+    // The worker takes ownership only after the entire snapshot was written.
+    snapshot.setAutoRemove(false);
+    return path;
 }
 
-void MainWindow::onEnergyAnalysisFinished(const QString &message,
-                                          const QString &waveformFile,
-                                          const QString &reportFile,
-                                          const QString &distributionImage)
+void MainWindow::slotEnergyAnalysis()
 {
-    Q_UNUSED(waveformFile);
-    Q_UNUSED(reportFile);
-
-    QString statusMessage = message;
-    printToStatusBar(statusMessage);
-
-    if (distributionImage.isEmpty()) {
+    const auto cells = currentSceneCellCount();
+    if (!cells) {
+        QMessageBox::warning(this, tr("Energy Analysis"), tr("Place QCA cells or map a layout first."));
         return;
     }
+    const QString displayName = curFile.isEmpty() || curFile == tr("Unnamed") ? tr("Untitled") : curFile;
+    EnergySettingsDialog settings(displayName, int(cells), energySettings, this);
+    if (settings.exec() != QDialog::Accepted) return;
+    energySettings = settings.settings();
 
-    QPixmap pixmap(distributionImage);
-    if (pixmap.isNull()) {
-        return;
-    }
+    QString sourceFileName;
+    const QString snapshot = createAnalysisSnapshot(sourceFileName);
+    if (!snapshot.isEmpty())
+        simulationManager->runEnergyAnalysisForFile(snapshot, sourceFileName, energySettings, snapshot);
+}
 
-    QDialog *dialog = new QDialog(this);
+void MainWindow::onEnergyAnalysisFinished(const EnergyReport &report)
+{
+    printToStatusBar(report.message);
+    auto *dialog = new EnergyResultsDialog(report, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(tr("Energy Distribution"));
-
-    QLabel *imageLabel = new QLabel(dialog);
-    imageLabel->setPixmap(pixmap);
-    imageLabel->setAlignment(Qt::AlignCenter);
-
-    QScrollArea *scrollArea = new QScrollArea(dialog);
-    scrollArea->setWidget(imageLabel);
-    scrollArea->setWidgetResizable(false);
-
-    QVBoxLayout *layout = new QVBoxLayout(dialog);
-    layout->addWidget(scrollArea);
-    dialog->setLayout(layout);
-    dialog->resize(std::min(pixmap.width() + 48, 1100), std::min(pixmap.height() + 64, 820));
+    connect(dialog, &EnergyResultsDialog::waveformRequested, this, &MainWindow::onSimulationFinished);
     dialog->show();
 }
 

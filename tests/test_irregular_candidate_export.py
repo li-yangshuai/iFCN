@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/python'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/layout/python'))
 from ifcn.layout_validation import dag_from_candidate, validate_candidate
 from ifcn.verify_logic import verify_bytes
 

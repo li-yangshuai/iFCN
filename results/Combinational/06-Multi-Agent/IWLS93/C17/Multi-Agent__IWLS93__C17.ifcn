@@ -1,0 +1,52 @@
+#circuit name: C17
+#algorithm: multi_agent
+#mapping mode: combinational
+#primary output nodes: 5,6
+#phase count: 4
+#clock scheme: irregular
+#clock scheme consistency: success
+#layout area: width: 10, height: 6, area: 60
+#physical output check: passed_exhaustive
+#source sha256: 4f5f6228cec73d1810da47ac3efe9c538f294c1c849516727b5f9b5c6e8e3bb9
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, p_1gat_0_, input, (1,1);
+1, p_2gat_1_, input, (1,2);
+2, p_3gat_2_, input, (1,3);
+3, p_6gat_3_, input, (1,4);
+4, p_7gat_4_, input, (1,5);
+5, p_22gat_10_, or, (9,2);
+6, p_23gat_9_, or, (9,3);
+7, new_n8, and, (4,3);
+8, new_n10, and, (3,2);
+9, ~new_n8, not, (5,3);
+10, ifcn_tmp_0, wire, (6,3);
+11, new_n9, and, (7,2);
+12, new_n12, and, (8,4);
+#nodes info
+#paths info
+### {node1, node2} : path ###
+(0,8): (1,1),(2,1),(2,2),(3,2);
+(1,11): (1,2),(0,2),(0,1),(0,0),(1,0),(2,0),(3,0),(4,0),(5,0),(6,0),(7,0),(7,1),(7,2);
+(2,7): (1,3),(2,3),(3,3),(4,3);
+(2,8): (1,3),(2,3),(3,3),(3,2);
+(3,7): (1,4),(2,4),(3,4),(4,4),(4,3);
+(4,12): (1,5),(2,5),(3,5),(4,5),(5,5),(6,5),(7,5),(8,5),(8,4);
+(7,9): (4,3),(5,3);
+(8,5): (3,2),(4,2),(5,2),(6,2),(6,1),(7,1),(8,1),(9,1),(9,2);
+(9,10): (5,3),(6,3);
+(10,11): (6,3),(6,4),(7,4),(7,3),(7,2);
+(10,12): (6,3),(6,4),(7,4),(8,4);
+(11,5): (7,2),(8,2),(9,2);
+(11,6): (7,2),(8,2),(8,3),(9,3);
+(12,6): (8,4),(9,4),(9,3);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0xfe024100;
+tile(1,0):0x03004e39;
+tile(2,0):0x00090e0e;
+tile(0,1):0x00900000;
+tile(1,1):0x00030000;
+tile(2,1):0x09000000;
+#phase map

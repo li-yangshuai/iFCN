@@ -1,0 +1,365 @@
+#include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/widgets/LayoutDialog.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QDir>
+#include <QFileInfo>
+#include <QUrl>
+#include <QFile>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMimeData>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSpinBox>
+#include <QTabBar>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
+#include <cassert>
+
+namespace {
+QPushButton *methodButton(QWidget *parent, LayoutMethod method)
+{
+    for (auto *button : parent->findChildren<QPushButton *>())
+        if (button->accessibleName() == LayoutMethods::title(method)) return button;
+    return nullptr;
+}
+
+void checkFamily(QWidget *parent, QTabBar *family, bool sequential)
+{
+    assert(family && family->count() == 2 && family->isVisible());
+    assert(family->parentWidget()->height() > 0 && !family->visibleRegion().isEmpty());
+    assert(family->tabText(0) == "Combinational" && family->tabText(1) == "Sequential");
+    assert(family->currentIndex() == (sequential ? 1 : 0));
+    assert(LayoutMethods::combinational.size() == 5 && LayoutMethods::sequential.size() == 2);
+    const std::array<LayoutMethod, 5> publicationOrder = {
+        LayoutMethod::Heuristic, LayoutMethod::Irregular, LayoutMethod::Fixed2DDWave,
+        LayoutMethod::MaxCompaction2DDWave, LayoutMethod::MultiAgent
+    };
+    assert(LayoutMethods::combinational == publicationOrder);
+    for (auto method : LayoutMethods::combinational) {
+        auto *choice = methodButton(parent, method);
+        assert(choice && choice->isVisible() == !sequential);
+    }
+    for (auto method : LayoutMethods::sequential) {
+        auto *choice = methodButton(parent, method);
+        assert(choice && choice->isVisible() == sequential);
+    }
+}
+
+void checkOptions()
+{
+    LayoutDialog dialog({}, true, "source.v");
+    dialog.show();
+    QApplication::processEvents();
+    auto *run = dialog.findChild<QPushButton *>("runLayout");
+    assert(run && run->isEnabled());
+    assert(dialog.selectedFile().isEmpty());
+    checkFamily(&dialog, dialog.findChild<QTabBar *>("circuitFamily"), false);
+    const auto randomClock = QStringLiteral("Circuit Placement and Routing Algorithm Design for Random Clocking");
+    assert(LayoutMethods::title(LayoutMethod::Irregular) == randomClock);
+    assert(dialog.findChild<QLabel *>("heading")->text() == randomClock);
+    auto *randomButton = methodButton(&dialog, LayoutMethod::Irregular);
+    assert(randomButton->findChild<QLabel *>("methodTitle")->text() == "Random Clocking");
+    assert(randomButton->toolTip().contains(randomClock));
+    methodButton(&dialog, LayoutMethod::Heuristic)->click();
+    assert(dialog.options().clockScheme == "USE");
+    auto *shortcut = dialog.findChild<QLabel *>("lgdShortcut");
+    assert(shortcut && !shortcut->isVisible());
+    assert(LayoutMethods::title(LayoutMethod::Heuristic).contains("GA+A*"));
+    for (auto *button : dialog.findChildren<QToolButton *>())
+        if (button->text() == "2DDWave") button->click();
+    assert(dialog.options().clockScheme == "2DDWave");
+    assert(dialog.options().method == LayoutMethod::Heuristic);
+    assert(shortcut->isVisible() && shortcut->text().contains("2DDWave-LGD"));
+    shortcut->linkActivated("lgd");
+    auto *fixedButton = methodButton(&dialog, LayoutMethod::Fixed2DDWave);
+    assert(fixedButton->isChecked() && dialog.options().method == LayoutMethod::Fixed2DDWave);
+    assert(dialog.findChild<QLabel *>("heading")->text() == "2DDWave-LGD");
+    assert(dialog.findChild<QLabel *>("description")->text().contains("Layered Graph Drawing"));
+    methodButton(&dialog, LayoutMethod::Heuristic)->click();
+    assert(dialog.options().clockScheme == "2DDWave" && shortcut->isVisible());
+    for (auto *button : dialog.findChildren<QToolButton *>())
+        if (button->text() == "RES") button->click();
+    assert(!shortcut->isVisible() && dialog.options().method == LayoutMethod::Heuristic);
+    auto *automatic = dialog.findChild<QRadioButton *>("automaticGrid");
+    auto *manual = dialog.findChild<QRadioButton *>("manualGrid");
+    auto *goal = dialog.findChild<QComboBox *>("gridGoal");
+    auto *budget = dialog.findChild<QSpinBox *>("gridBudgetSeconds");
+    auto *width = dialog.findChild<QSpinBox *>("gridWidth");
+    auto *height = dialog.findChild<QSpinBox *>("gridHeight");
+    assert(automatic && manual && automatic->isChecked() && dialog.options().automaticGrid);
+    assert(goal && goal->isVisible() && !dialog.options().firstFeasible);
+    assert(budget && budget->isVisible() && budget->value() == 60);
+    assert(width && height && !width->isVisible() && !height->isVisible());
+    goal->setCurrentIndex(goal->findData(true));
+    budget->setValue(12);
+    assert(dialog.options().firstFeasible && dialog.options().gridBudgetSeconds == 12);
+    assert(dialog.options().timeBudgetSeconds == 120.0);
+    manual->click();
+    assert(!dialog.options().automaticGrid && !goal->isVisible() && !budget->isVisible());
+    assert(width->isVisible() && height->isVisible() && width->value() == 20 && height->value() == 20);
+    for (auto *spin : dialog.findChildren<QSpinBox *>())
+        if (spin->isVisible()) spin->setValue(0);
+    const auto ga = dialog.options();
+    assert(ga.width == 1 && ga.height == 1 && ga.population == 2 && ga.generations == 1);
+    automatic->click();
+    assert(dialog.options().automaticGrid && goal->isVisible() && budget->value() == 12);
+    assert(!width->isVisible() && !height->isVisible() && dialog.options().firstFeasible);
+    LayoutDialog restored(ga, true, "source.v");
+    assert(restored.findChild<QRadioButton *>("manualGrid")->isChecked());
+    assert(restored.findChild<QComboBox *>("gridGoal")->currentData().toBool());
+    assert(restored.findChild<QSpinBox *>("gridBudgetSeconds")->value() == 12);
+
+    methodButton(&dialog, LayoutMethod::Fixed2DDWave)->click();
+    assert(dialog.options().method == LayoutMethod::Fixed2DDWave);
+    assert(!run->isEnabled()); // No backend in this test.
+    QList<QCheckBox *> exports;
+    for (auto *box : dialog.findChildren<QCheckBox *>())
+        if (box->isVisible()) exports.append(box);
+    assert(exports.size() == 3);
+    for (auto *box : exports) {
+        if (box->text().contains("LaTeX")) box->click();
+    }
+    const auto fixed = dialog.options();
+    assert(fixed.generateLatex && !fixed.generateVisualizations && !fixed.generateStageSnapshots);
+    methodButton(&dialog, LayoutMethod::MaxCompaction2DDWave)->click();
+    assert(dialog.options().method == LayoutMethod::MaxCompaction2DDWave);
+    assert(dialog.findChild<QLabel *>("heading")->text() == "2DDWave-LGD Max");
+    assert(dialog.findChild<QLabel *>("description")->text().contains("No physical simulation"));
+    assert(dialog.findChild<QLabel *>("backendStatus")->isVisible() && !run->isEnabled());
+    for (auto *box : exports) assert(box->isVisible());
+    assert(dialog.options().generateLatex);
+    auto *family = dialog.findChild<QTabBar *>("circuitFamily");
+    family->setCurrentIndex(1);
+    family->setCurrentIndex(0);
+    assert(dialog.options().method == LayoutMethod::MaxCompaction2DDWave && !run->isEnabled());
+    methodButton(&dialog, LayoutMethod::MultiAgent)->click();
+    assert(dialog.options().method == LayoutMethod::MultiAgent);
+    assert(run->isEnabled());
+    for (auto *box : exports) assert(!box->isVisible());
+    assert(dialog.options().phaseCount == 4 && dialog.options().maxAttempts == 320);
+}
+
+void checkSequentialOptions()
+{
+    LayoutDialog dialog({}, true, "source.v");
+    dialog.resize(800, 600);
+    dialog.show();
+    QApplication::processEvents();
+    auto *family = dialog.findChild<QTabBar *>("circuitFamily");
+    auto *run = dialog.findChild<QPushButton *>("runLayout");
+    auto *error = dialog.findChild<QLabel *>("layoutValidationError");
+    auto *states = dialog.findChild<QLineEdit *>("statePairs");
+    auto *intervals = dialog.findChild<QLineEdit *>("iiCandidates");
+    auto *limit = dialog.findChild<QSpinBox *>("maxSamePhase");
+    auto *spacing = dialog.findChild<QSpinBox *>("sequentialSpacing");
+    auto *clock = dialog.findChild<QComboBox *>("sequentialClock");
+    auto *seeds = dialog.findChild<QCheckBox *>("feedbackPlacementSeeds");
+    auto *align = dialog.findChild<QCheckBox *>("alignStateOutputs");
+    assert(family && run && error && states && intervals && limit && spacing && clock && seeds && align);
+    methodButton(&dialog, LayoutMethod::MultiAgent)->click();
+    family->setCurrentIndex(1);
+    checkFamily(&dialog, family, true);
+    assert(dialog.options().method == LayoutMethod::RegisterCut && run->isEnabled());
+    assert(states->isVisible() && states->text().isEmpty() && dialog.options().statePairs.isEmpty());
+    assert(intervals->isVisible() && intervals->text() == "4,8,12,16");
+    assert(limit->minimum() == 1 && limit->maximum() == 4 && limit->value() == 4);
+    assert(spacing->minimum() == 2 && spacing->value() == 5);
+    assert(!clock->isVisible() && !seeds->isVisible() && !align->isVisible());
+
+    states->setText("d,q");
+    assert(!run->isEnabled() && !error->text().isEmpty());
+    states->setText("d:q, d1:q1");
+    assert(run->isEnabled() && error->text().isEmpty());
+    for (auto invalid : {"", "0", "-4", "6", "4,4", "4,,8", "4,x"}) {
+        intervals->setText(invalid);
+        assert(!run->isEnabled() && !error->text().isEmpty());
+    }
+    QStringList candidates;
+    for (int i = 1; i <= 16; ++i) candidates << QString::number(i * 4);
+    intervals->setText(candidates.join(','));
+    assert(run->isEnabled());
+    intervals->setText(candidates.join(',') + ",68");
+    assert(!run->isEnabled() && !error->text().isEmpty());
+    family->setCurrentIndex(0);
+    checkFamily(&dialog, family, false);
+    assert(dialog.options().method == LayoutMethod::MultiAgent && run->isEnabled());
+    assert(error->text().isEmpty() && !states->isVisible());
+    family->setCurrentIndex(1);
+    assert(!run->isEnabled());
+    intervals->setText("8,12");
+    limit->setValue(3);
+    spacing->setValue(7);
+    const auto cut = dialog.options();
+    assert(run->isEnabled() && cut.statePairs == "d:q, d1:q1" && cut.iiCandidates == "8,12");
+    assert(cut.maxSamePhase == 3 && cut.cutSpacing == 7 && cut.phaseCount == 4);
+
+    methodButton(&dialog, LayoutMethod::CyclicFeedback)->click();
+    assert(clock->isVisible() && seeds->isVisible() && align->isVisible());
+    assert(clock->count() == 2 && clock->currentText().contains("Free") && !dialog.options().useFixedClock);
+    assert(spacing->value() == 2 && limit->value() == 3);
+    spacing->setValue(4);
+    clock->setCurrentIndex(clock->findData(true));
+    seeds->click();
+    align->click();
+    const auto feedback = dialog.options();
+    assert(feedback.method == LayoutMethod::CyclicFeedback && run->isEnabled());
+    assert(clock->currentText().contains("USE") && feedback.useFixedClock);
+    assert(feedback.feedbackPlacementSeeds && feedback.alignStateOutputs);
+    assert(feedback.feedbackSpacing == 4 && feedback.cutSpacing == 7);
+    methodButton(&dialog, LayoutMethod::RegisterCut)->click();
+    assert(spacing->value() == 7 && !clock->isVisible() && !seeds->isVisible() && !align->isVisible());
+    methodButton(&dialog, LayoutMethod::CyclicFeedback)->click();
+    family->setCurrentIndex(0);
+    family->setCurrentIndex(1);
+    assert(dialog.options().method == LayoutMethod::CyclicFeedback && spacing->value() == 4);
+    assert(seeds->isChecked() && align->isChecked() && clock->currentData().toBool());
+    assert(states->text() == cut.statePairs && intervals->text() == cut.iiCandidates);
+    states->clear();
+    assert(dialog.options().statePairs.isEmpty() && run->isEnabled());
+}
+
+template<typename Launch>
+void checkLaunch(LayoutMethod method, bool canRun, Launch launch)
+{
+    bool opened = false;
+    QTimer::singleShot(0, [&] {
+        auto *dlg = qobject_cast<LayoutDialog *>(QApplication::activeModalWidget());
+        assert(dlg && dlg->options().method == method);
+        const bool sequential = method == LayoutMethod::RegisterCut || method == LayoutMethod::CyclicFeedback;
+        checkFamily(dlg, dlg->findChild<QTabBar *>("circuitFamily"), sequential);
+        assert(methodButton(dlg, method)->isChecked());
+        assert(dlg->findChild<QPushButton *>("runLayout")->isEnabled() == canRun);
+        if (sequential) dlg->findChild<QLineEdit *>("statePairs")->setText("d:q");
+        opened = true;
+        dlg->reject();
+    });
+    launch();
+    assert(opened);
+}
+
+void checkSourceAndLauncher(const QString &path)
+{
+    TabbedMainWindow window;
+    window.resize(1500, 900);
+    window.show();
+    QApplication::processEvents();
+    auto *tabs = window.findChild<QTabWidget *>();
+    auto *editor = qobject_cast<MainWindow *>(tabs->currentWidget());
+    auto *family = editor->view->findChild<QTabBar *>("startCircuitFamily");
+    checkFamily(editor->view, family, false);
+    const auto checkOrder = [&] {
+        QPoint previous(-1, -1);
+        for (const auto method : LayoutMethods::combinational) {
+            const auto top = methodButton(editor->view, method)->geometry().topLeft();
+            assert(top.y() > previous.y() || (top.y() == previous.y() && top.x() > previous.x()));
+            previous = top;
+        }
+    };
+    checkOrder();
+    auto *fixed = methodButton(editor->view, LayoutMethod::Fixed2DDWave);
+    auto *compact = methodButton(editor->view, LayoutMethod::MaxCompaction2DDWave);
+    auto *title = compact->findChild<QLabel *>("methodTitle");
+    for (QSize size : {QSize(1366, 768), QSize(1100, 720)}) {
+        window.resize(size);
+        QApplication::processEvents();
+        checkFamily(editor->view, family, false);
+        checkOrder();
+        assert(title->width() >= title->sizeHint().width());
+    }
+    checkLaunch(LayoutMethod::MaxCompaction2DDWave, false, [&] { compact->click(); });
+    family->setCurrentIndex(1);
+    QApplication::processEvents();
+    checkFamily(editor->view, family, true);
+    for (auto method : LayoutMethods::sequential)
+        checkLaunch(method, false, [&] { methodButton(editor->view, method)->click(); });
+    window.resize(1500, 900);
+    QApplication::processEvents();
+    checkFamily(editor->view, family, true);
+    family->setCurrentIndex(0);
+    checkFamily(editor->view, family, false);
+    checkLaunch(LayoutMethod::Fixed2DDWave, false, [&] { fixed->click(); });
+    assert(editor->verilogSourceContent().isEmpty());
+    assert(!window.openFileInNewTab(path)); // No such file yet.
+    QFile file(path);
+    assert(file.open(QIODevice::WriteOnly));
+    file.write("module foo(a,b,y); input a,b; output y; assign y=a&b; endmodule\n");
+    file.close();
+
+    editor->verilogSourceEditor->setPlainText("// unsaved");
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(path)});
+    QWidget *viewport = editor->verilogSourceEditor->viewport();
+    QDragEnterEvent enter(QPoint(5, 5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &enter);
+    assert(enter.isAccepted());
+    QDropEvent drop(QPointF(5, 5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &drop);
+    assert(drop.isAccepted() && tabs->count() == 2);
+    assert(editor->verilogSourceContent() == "// unsaved");
+    auto *next = qobject_cast<MainWindow *>(tabs->currentWidget());
+    assert(next->verilogSourcePath() == path && next->verilogSourceContent().contains("module foo"));
+    next->verilogSourceEditor->appendPlainText("// changed");
+    const QString edited = next->verilogSourceContent();
+    auto *primary = next->findChild<QToolButton *>("primaryAlgorithmButton");
+    assert(primary && primary->menu());
+    const auto actions = primary->menu()->actions();
+    assert(actions.size() == LayoutMethods::all.size() + 2);
+    assert(actions[0]->isSeparator() && actions[0]->text() == "Combinational");
+    int index = 1;
+    for (auto method : LayoutMethods::combinational) {
+        auto *action = actions[index++];
+        assert(action->text() == LayoutMethods::title(method));
+        if (method == LayoutMethod::MaxCompaction2DDWave)
+            checkLaunch(method, false, [&] { action->trigger(); });
+    }
+    assert(actions[index]->isSeparator() && actions[index]->text() == "Sequential");
+    ++index;
+    for (auto method : LayoutMethods::sequential) {
+        auto *action = actions[index++];
+        assert(action->text() == LayoutMethods::title(method));
+        checkLaunch(method, true, [&] { action->trigger(); });
+    }
+    // Canceling a method change keeps the editor buffer and the last accepted method.
+    checkLaunch(LayoutMethod::Irregular, true, [&] {
+        next->findChild<QToolButton *>("verilogGenerateButton")->click();
+    });
+    assert(tabs->count() == 2 && tabs->currentWidget() == next);
+    assert(next->verilogSourcePath() == path && next->verilogSourceContent() == edited);
+    assert(next->verilogSourceEditor->document()->isModified());
+    assert(!QDir(QFileInfo(path).absoluteDir().filePath("design_source_generate")).exists());
+
+    // Closing the entire host must give the source editor a chance to cancel.
+    QTimer::singleShot(0, [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        assert(box && box->windowTitle() == "Unsaved Verilog");
+        box->button(QMessageBox::Cancel)->click();
+    });
+    assert(!window.close());
+    assert(window.isVisible() && next->verilogSourceContent() == edited);
+    assert(next->verilogSourceEditor->document()->isModified());
+}
+}
+
+int main(int argc, char **argv)
+{
+    QTemporaryDir dir;
+    assert(dir.isValid());
+    qputenv("IFCN_NONINTERACTIVE", "1");
+    qputenv("IFCN_LAYOUT_PYTHON", dir.filePath("missing-python").toUtf8());
+    QApplication app(argc, argv);
+    app.setApplicationName("iFCN-layout-dialog-test");
+    checkOptions();
+    checkSequentialOptions();
+    checkSourceAndLauncher(dir.filePath("design.v"));
+}

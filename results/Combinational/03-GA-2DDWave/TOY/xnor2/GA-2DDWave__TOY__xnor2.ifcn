@@ -1,0 +1,52 @@
+#circuit name: xnor2
+#algorithm: regular_heuristic_2DDWave
+#mapping mode: combinational
+#primary output nodes: 2
+#phase count: 4
+#clock scheme: 2DDWave
+#clock scheme consistency: success
+#layout area: width: 5, height: 5, area: 25
+#source sha256: a3d96c67b447e43a703871aff932b89d9f08699b5b7e50d4360b9cf64c085464
+#physical output check: not_run
+#grid mode: Automatic
+#search grid: 5 x 5
+#pattern offset: 2,0
+#fixed clock template original origin: (2,0)
+#grid trials: 8
+#gates number: 8
+#edges number: 9
+#input/output: 2 / 1
+#run time: 0.011644 s
+#mapped qca cells: 100
+#mapped unique xy sites: 95
+#cross count: 1
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, a, input, (2,0);
+1, b, input, (0,2);
+2, out, not, (4,4);
+3, ~b, not, (1,2);
+5, ~a, not, (3,0);
+7, w2, and, (2,2);
+8, w4, and, (3,3);
+9, w5, or, (4,3);
+#nodes info
+#paths info
+### {node1, node2} : path ###
+(0,5): (2,0),(3,0);
+(0,7): (2,0),(2,1),(2,2);
+(1,3): (0,2),(1,2);
+(1,8): (0,2),(0,3),(1,3),(2,3),(3,3);
+(3,7): (1,2),(2,2);
+(5,8): (3,0),(3,1),(3,2),(3,3);
+(7,9): (2,2),(3,2),(4,2),(4,3);
+(8,9): (3,3),(4,3);
+(9,2): (4,3),(4,4);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x4e93e439;
+tile(1,0):0x02030001;
+tile(0,1):0x4e000000;
+tile(1,1):0x02000000;
+#phase map

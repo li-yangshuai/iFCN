@@ -4,7 +4,7 @@
     "toggle_ff": {
       "attributes": {
         "top": "00000000000000000000000000000001",
-        "src": "tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff.v:3.1-14.10"
+        "src": "benchmarks/SEQUENTIAL/rtl_v/toggle_ff.v:3.1-14.10"
       },
       "ports": {
         "clk": {
@@ -72,7 +72,7 @@
           "type": "$_DFF_P_",
           "parameters": {},
           "attributes": {
-            "src": "tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff.v:8.5-13.8"
+            "src": "benchmarks/SEQUENTIAL/rtl_v/toggle_ff.v:8.5-13.8"
           },
           "port_directions": {
             "C": "input",
@@ -113,7 +113,7 @@
             2
           ],
           "attributes": {
-            "src": "tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff.v:4.17-4.20"
+            "src": "benchmarks/SEQUENTIAL/rtl_v/toggle_ff.v:4.17-4.20"
           }
         },
         "q": {
@@ -122,7 +122,7 @@
             4
           ],
           "attributes": {
-            "src": "tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff.v:6.17-6.18"
+            "src": "benchmarks/SEQUENTIAL/rtl_v/toggle_ff.v:6.17-6.18"
           }
         },
         "rst": {
@@ -131,7 +131,7 @@
             3
           ],
           "attributes": {
-            "src": "tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff.v:5.17-5.20"
+            "src": "benchmarks/SEQUENTIAL/rtl_v/toggle_ff.v:5.17-5.20"
           }
         }
       }

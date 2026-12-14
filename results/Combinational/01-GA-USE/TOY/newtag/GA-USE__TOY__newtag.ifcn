@@ -1,0 +1,102 @@
+#circuit name: newtag
+#algorithm: regular_heuristic_USE
+#mapping mode: combinational
+#primary output nodes: 8
+#phase count: 4
+#clock scheme: USE
+#clock scheme consistency: success
+#layout area: width: 17, height: 15, area: 255
+#source sha256: a14bc5854351fe03b12f3e0975cb426e6a843ac263bf47073df2f89fe749c754
+#physical output check: not_run
+#grid mode: Automatic
+#search grid: 17 x 15
+#pattern offset: 0,0
+#fixed clock template original origin: (0,0)
+#grid trials: 22
+#gates number: 25
+#edges number: 26
+#input/output: 8 / 1
+#run time: 0.432657 s
+#mapped qca cells: 465
+#mapped unique xy sites: 455
+#cross count: 2
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, pi0, input, (8,8);
+1, pi1, input, (12,12);
+2, pi2, input, (10,10);
+3, pi3, input, (14,14);
+4, pi4, input, (6,6);
+5, pi5, input, (4,4);
+6, pi6, input, (2,2);
+7, pi7, input, (0,0);
+8, po0, or, (16,0);
+9, n11, and, (2,0);
+10, ~pi4, not, (7,6);
+11, ifcn_tmp_0, wire, (8,6);
+12, ~pi5, not, (5,4);
+13, ifcn_tmp_1, wire, (6,4);
+14, n121, and, (10,2);
+15, n123, or, (12,4);
+16, ~pi2, not, (11,10);
+18, n14, and, (12,10);
+19, ~n11, not, (3,0);
+21, n122, or, (10,0);
+22, ~pi0, not, (9,8);
+24, n15, and, (12,8);
+25, n12, and, (12,0);
+26, n13, and, (14,0);
+27, ~n15, not, (15,8);
+#nodes info
+#paths info
+### {node1, node2} : path ###
+(0,22): (8,8),(9,8);
+(1,18): (12,12),(12,11),(12,10);
+(2,16): (10,10),(11,10);
+(3,26): (14,14),(14,13),(14,12),(14,11),(14,10),(14,9),(14,8),(14,7),(14,6),(14,5),(14,4),(14,3),(14,2),(14,1),(14,0);
+(4,10): (6,6),(7,6);
+(5,12): (4,4),(5,4);
+(6,9): (2,2),(2,1),(2,0);
+(7,9): (0,0),(1,0),(2,0);
+(9,19): (2,0),(3,0);
+(10,11): (7,6),(8,6);
+(11,14): (8,6),(9,6),(10,6),(10,5),(10,4),(10,3),(10,2);
+(11,15): (8,6),(9,6),(10,6),(11,6),(12,6),(12,5),(12,4);
+(12,13): (5,4),(6,4);
+(13,14): (6,4),(7,4),(8,4),(8,3),(8,2),(9,2),(10,2);
+(13,15): (6,4),(7,4),(8,4),(9,4),(10,4),(11,4),(12,4);
+(14,21): (10,2),(10,1),(10,0);
+(15,25): (12,4),(12,3),(12,2),(12,1),(12,0);
+(16,18): (11,10),(12,10);
+(18,24): (12,10),(12,9),(12,8);
+(19,21): (3,0),(4,0),(5,0),(6,0),(7,0),(8,0),(9,0),(10,0);
+(21,25): (10,0),(11,0),(12,0);
+(22,24): (9,8),(10,8),(11,8),(12,8);
+(24,27): (12,8),(13,8),(14,8),(15,8);
+(25,26): (12,0),(13,0),(14,0);
+(26,8): (14,0),(15,0),(16,0);
+(27,8): (15,8),(16,8),(16,7),(16,6),(16,5),(16,4),(16,3),(16,2),(16,1),(16,0);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0xe41b4eb1;
+tile(1,0):0xe41b4eb1;
+tile(2,0):0xe41b4eb1;
+tile(3,0):0xe41b4eb1;
+tile(4,0):0x00030201;
+tile(0,1):0xe41b4eb1;
+tile(1,1):0xe41b4eb1;
+tile(2,1):0xe41b4eb1;
+tile(3,1):0xe41b4eb1;
+tile(4,1):0x00030201;
+tile(0,2):0xe41b4eb1;
+tile(1,2):0xe41b4eb1;
+tile(2,2):0xe41b4eb1;
+tile(3,2):0xe41b4eb1;
+tile(4,2):0x00030201;
+tile(0,3):0xe41b4e00;
+tile(1,3):0xe41b4e00;
+tile(2,3):0xe41b4e00;
+tile(3,3):0xe41b4e00;
+tile(4,3):0x00030200;
+#phase map

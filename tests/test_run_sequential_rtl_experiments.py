@@ -14,6 +14,24 @@ sys.path.insert(0, str(ROOT / "tests/benchmarks"))
 import run_sequential_rtl_experiments as runner  # noqa: E402
 
 
+class ReportTest(unittest.TestCase):
+    def test_summary_keeps_early_failures_and_all_variants(self):
+        records = [
+            {"design": "a", "status": "semantic_mismatch", "variants": []},
+            {"design": "b", "state_bits": 2, "variants": [
+                {"name": "cut", "status": "success", "duration_seconds": 0.5,
+                 "metrics": {"nodes": 6, "bbox_area": 12, "mapped_qca_cells": 110}},
+                {"name": "cyclic", "status": "timeout", "duration_seconds": 20}]}]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "README.md"
+            runner.write_report(path, records)
+            report = path.read_text(encoding="utf-8")
+            self.assertIn("| a | — | semantic_mismatch |", report)
+            self.assertIn("| b | cut | success | 2 | 6 | — | 12 | 110 | 0.5 |", report)
+            self.assertIn("| b | cyclic | timeout | 2 | — |", report)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+
 class GeometryFallbackStatusTest(unittest.TestCase):
     def test_sat_has_highest_precedence(self) -> None:
         self.assertEqual(
@@ -228,7 +246,7 @@ class SampledStateBenchmarkOracleTest(unittest.TestCase):
         )
 
     def test_all_three_rtl_sources_are_runner_eligible(self) -> None:
-        rtl_root = ROOT / "tests" / "benchmarks_f" / "SEQUENTIAL" / "rtl_v"
+        rtl_root = ROOT / "benchmarks" / "SEQUENTIAL" / "rtl_v"
         references = runner.reference_functions()
         for design in (
             "tff_sampled",

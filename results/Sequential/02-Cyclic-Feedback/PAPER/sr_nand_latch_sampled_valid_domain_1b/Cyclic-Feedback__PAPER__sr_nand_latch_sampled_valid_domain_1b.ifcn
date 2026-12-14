@@ -1,0 +1,61 @@
+#circuit name: ifcn_cut_sr_nand_latch_sampled_valid_domain_1b
+#mapping mode: sequential
+#clocking mode: layout_driven_post_route
+#geometry objective: area
+#primary output nodes: 3
+#sequential output aliases fused: 0
+#flow: sampled-state physical-feedback P&R experiment v0
+#status: physical feedback retained; state device uncharacterized
+#phase validation: passed
+#state boundaries: 1
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#minimum gate advance epochs: 0
+#state outputs aligned: false
+#state output alignment arcs: 0
+#observed max same phase tile run: 4
+#initiation interval epochs: 4
+#mapped unique xy sites: 76
+#mapped qca cells: 86
+#mapped layer cell records: 86
+#mapped signal-cell footprint: 16x18 sites, 0.113844 um^2
+#physical feedback route: d0(t) -> n1(t+1), distance=1
+
+#source sha256: 60352401e8ccaede2f47c82c46e68852e7642c69465f1c2c8dc1800514b72d27
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, i0, input, (4,4);
+1, i1, input, (6,4);
+3, d0, or, (5,7);
+4, ~i1, not, (6,5);
+5, n0, wire, (5,5);
+6, n1, and, (4,5);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=0
+(0,6): (4,4),(4,5);
+#iteration_distance=0
+(1,4): (6,4),(6,5);
+#iteration_distance=1
+(3,6): (5,7),(4,7),(4,6),(4,5);
+#iteration_distance=0
+(4,5): (6,5),(5,5);
+#iteration_distance=0
+(5,3): (5,5),(5,6),(5,7);
+#iteration_distance=0
+(6,3): (4,5),(3,5),(3,6),(4,6),(5,6),(6,6),(6,7),(5,7);
+#paths info
+
+#phase map
+### authoritative clock tile (x,y) : zero-based phase ###
+### every mapped QCA cell in this tile inherits the same phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000000;
+tile(0,1):0x00404000;
+tile(1,1):0x0019393c;
+#phase map

@@ -1,0 +1,170 @@
+#circuit name: ifcn_cut_ring16_revision
+#mapping mode: sequential
+#flow: sequential register-cut P&R v0
+#status: sequential-aware abstract state boundary
+#phase validation: passed
+#state boundaries: 16
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#observed max same phase tile run: 2
+#initiation interval epochs: 4
+#mapped unique xy sites: 416
+#mapped qca cells: 416
+#mapped layer cell records: 416
+#state arc: d00(t) -> q00(t+1), distance=1, latency=0
+#state arc: d01(t) -> q01(t+1), distance=1, latency=0
+#state arc: d02(t) -> q02(t+1), distance=1, latency=0
+#state arc: d03(t) -> q03(t+1), distance=1, latency=0
+#state arc: d04(t) -> q04(t+1), distance=1, latency=0
+#state arc: d05(t) -> q05(t+1), distance=1, latency=0
+#state arc: d06(t) -> q06(t+1), distance=1, latency=0
+#state arc: d07(t) -> q07(t+1), distance=1, latency=0
+#state arc: d08(t) -> q08(t+1), distance=1, latency=0
+#state arc: d09(t) -> q09(t+1), distance=1, latency=0
+#state arc: d10(t) -> q10(t+1), distance=1, latency=0
+#state arc: d11(t) -> q11(t+1), distance=1, latency=0
+#state arc: d12(t) -> q12(t+1), distance=1, latency=0
+#state arc: d13(t) -> q13(t+1), distance=1, latency=0
+#state arc: d14(t) -> q14(t+1), distance=1, latency=0
+#state arc: d15(t) -> Q15(t+1), distance=1, latency=0
+
+#source sha256: aed3bcdd7a21b39fe10a80d5a0fe1aab7d49a86aa846a7b8074f78a3c0bc2a53
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, Q15, input, (4,4);
+1, q00, input, (9,4);
+2, q01, input, (14,4);
+3, q02, input, (19,4);
+4, q03, input, (24,4);
+5, q04, input, (29,4);
+6, q05, input, (34,4);
+7, q06, input, (39,4);
+8, q07, input, (44,4);
+9, q08, input, (49,4);
+10, q09, input, (54,4);
+11, q10, input, (59,4);
+12, q11, input, (64,4);
+13, q12, input, (69,4);
+14, q13, input, (74,4);
+15, q14, input, (79,4);
+16, d00, output, (4,9);
+17, d01, output, (9,9);
+18, d02, output, (14,9);
+19, d03, output, (19,9);
+20, d04, output, (24,9);
+21, d05, output, (29,9);
+22, d06, output, (34,9);
+23, d07, output, (39,9);
+24, d08, output, (44,9);
+25, d09, output, (49,9);
+26, d10, output, (54,9);
+27, d11, output, (59,9);
+28, d12, output, (64,9);
+29, d13, output, (69,9);
+30, d14, output, (74,9);
+31, d15, output, (79,9);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=0
+(0,16): (4,4),(4,5),(4,6),(4,7),(4,8),(4,9);
+#iteration_distance=0
+(1,17): (9,4),(9,5),(9,6),(9,7),(9,8),(9,9);
+#iteration_distance=0
+(2,18): (14,4),(14,5),(14,6),(14,7),(14,8),(14,9);
+#iteration_distance=0
+(3,19): (19,4),(19,5),(19,6),(19,7),(19,8),(19,9);
+#iteration_distance=0
+(4,20): (24,4),(24,5),(24,6),(24,7),(24,8),(24,9);
+#iteration_distance=0
+(5,21): (29,4),(29,5),(29,6),(29,7),(29,8),(29,9);
+#iteration_distance=0
+(6,22): (34,4),(34,5),(34,6),(34,7),(34,8),(34,9);
+#iteration_distance=0
+(7,23): (39,4),(39,5),(39,6),(39,7),(39,8),(39,9);
+#iteration_distance=0
+(8,24): (44,4),(44,5),(44,6),(44,7),(44,8),(44,9);
+#iteration_distance=0
+(9,25): (49,4),(49,5),(49,6),(49,7),(49,8),(49,9);
+#iteration_distance=0
+(10,26): (54,4),(54,5),(54,6),(54,7),(54,8),(54,9);
+#iteration_distance=0
+(11,27): (59,4),(59,5),(59,6),(59,7),(59,8),(59,9);
+#iteration_distance=0
+(12,28): (64,4),(64,5),(64,6),(64,7),(64,8),(64,9);
+#iteration_distance=0
+(13,29): (69,4),(69,5),(69,6),(69,7),(69,8),(69,9);
+#iteration_distance=0
+(14,30): (74,4),(74,5),(74,6),(74,7),(74,8),(74,9);
+#iteration_distance=0
+(15,31): (79,4),(79,5),(79,6),(79,7),(79,8),(79,9);
+#paths info
+
+#phase map
+### authoritative tile clock map; every mapped QCA cell inherits its tile phase ###
+### tile clock resource (x,y) : zero-based phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000000;
+tile(2,0):0x00000000;
+tile(3,0):0x00000000;
+tile(4,0):0x00000000;
+tile(5,0):0x00000000;
+tile(6,0):0x00000000;
+tile(7,0):0x00000000;
+tile(8,0):0x00000000;
+tile(9,0):0x00000000;
+tile(10,0):0x00000000;
+tile(11,0):0x00000000;
+tile(12,0):0x00000000;
+tile(13,0):0x00000000;
+tile(14,0):0x00000000;
+tile(15,0):0x00000000;
+tile(16,0):0x00000000;
+tile(17,0):0x00000000;
+tile(18,0):0x00000000;
+tile(19,0):0x00000000;
+tile(0,1):0x00000000;
+tile(1,1):0x00010203;
+tile(2,1):0x0004080c;
+tile(3,1):0x00102030;
+tile(4,1):0x004080c0;
+tile(5,1):0x00000000;
+tile(6,1):0x00010203;
+tile(7,1):0x0004080c;
+tile(8,1):0x00102030;
+tile(9,1):0x004080c0;
+tile(10,1):0x00000000;
+tile(11,1):0x00010203;
+tile(12,1):0x0004080c;
+tile(13,1):0x00102030;
+tile(14,1):0x004080c0;
+tile(15,1):0x00000000;
+tile(16,1):0x00010203;
+tile(17,1):0x0004080c;
+tile(18,1):0x00102030;
+tile(19,1):0x004080c0;
+tile(0,2):0x00000000;
+tile(1,2):0x00000000;
+tile(2,2):0x00000000;
+tile(3,2):0x00000000;
+tile(4,2):0x00000000;
+tile(5,2):0x00000000;
+tile(6,2):0x00000000;
+tile(7,2):0x00000000;
+tile(8,2):0x00000000;
+tile(9,2):0x00000000;
+tile(10,2):0x00000000;
+tile(11,2):0x00000000;
+tile(12,2):0x00000000;
+tile(13,2):0x00000000;
+tile(14,2):0x00000000;
+tile(15,2):0x00000000;
+tile(16,2):0x00000000;
+tile(17,2):0x00000000;
+tile(18,2):0x00000000;
+tile(19,2):0x00000000;
+#phase map

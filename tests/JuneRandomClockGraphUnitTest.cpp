@@ -1,8 +1,8 @@
-#include "autopr/algorithms/astar.h"
-#include "autopr/algorithms/mapping.h"
-#include "autopr/graph/circuitGraph.h"
-#include "autopr/graph/parse.h"
-#include "autopr/grid/grid.h"
+#include "layout/algorithms/astar.h"
+#include "mapping/mapping.h"
+#include "parsing/circuitGraph.h"
+#include "parsing/parse.h"
+#include "layout/grid/grid.h"
 
 #include <algorithm>
 #include <iostream>
@@ -114,7 +114,7 @@ int main(int argc, char **argv)
 {
     const std::string source = argc > 1
         ? std::string(argv[1])
-        : std::string(IFCN_TEST_SOURCE_DIR) + "/tests/benchmarks_f/TOY/xor2.v";
+        : std::string(IFCN_TEST_SOURCE_DIR) + "/benchmarks/TOY/xor2.v";
     const double gridSize = argc > 2 ? std::stod(argv[2]) : 40.0;
     const double searchCost = argc > 3 ? std::stod(argv[3]) : 40.0;
     const int routeOrderRetries = argc > 4 ? std::stoi(argv[4]) : 24;

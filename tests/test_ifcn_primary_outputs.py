@@ -86,8 +86,8 @@ TAP_LAYOUT = """#circuit name: observe_tap
 
 ROOT = Path(__file__).resolve().parents[1]
 MAJORITY_CASES = (
-    ('majority_leaf', ROOT/'tests/benchmarks_f/TOY/paper_2ddwave_crossing_demo.v', {'carry'}, 28),
-    ('majority_parity', ROOT/'tests/benchmarks_f/TOY/1bitAdderMaj.v', {'M3'}, 227),
+    ('majority_leaf', ROOT/'benchmarks/TOY/paper_2ddwave_crossing_demo.v', {'carry'}, 28),
+    ('majority_parity', ROOT/'benchmarks/TOY/1bitAdderMaj.v', {'M3'}, 227),
 )
 
 

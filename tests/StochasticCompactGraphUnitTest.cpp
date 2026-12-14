@@ -1,7 +1,7 @@
-#include "autopr/algorithms/astar.h"
-#include "autopr/graph/circuitGraph.h"
-#include "autopr/graph/parse.h"
-#include "autopr/grid/grid.h"
+#include "layout/algorithms/astar.h"
+#include "parsing/circuitGraph.h"
+#include "parsing/parse.h"
+#include "layout/grid/grid.h"
 
 #include <algorithm>
 #include <cassert>
@@ -366,7 +366,7 @@ int main(int argc, char **argv)
 {
     const std::string source = argc > 1
         ? std::string(argv[1])
-        : std::string(IFCN_TEST_SOURCE_DIR) + "/tests/benchmarks_f/TOY/xor2.v";
+        : std::string(IFCN_TEST_SOURCE_DIR) + "/benchmarks/TOY/xor2.v";
     fcngraph::Parse parse;
     parse.parseVerilog(source);
     if (source.find("1bitAdderMaj.v") != std::string::npos &&

@@ -2,18 +2,20 @@
 #include "ui/items/QCADCellItem.h"
 
 #include "ui/mainwindow/MainWindow.h"
-#include <QStandardItem>
-
-#include <QDebug>
-#include <QPaintEvent>
+#include "ui/widgets/LayoutDialog.h"
+#include <QGridLayout>
+#include <QTabBar>
+#include <QPushButton>
+#include <QLabel>
+#include <QResizeEvent>
+#include <QStyle>
 #include <QPainter>
-#include <QPainterPath>
 #include <algorithm>
 #include <cmath>
 QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
 {
     setDragMode(RubberBandDrag);
-    setStyleSheet("padding: 0px; border: none; background: #ffffff;");
+    setStyleSheet("QCADView { padding: 0px; border: none; background: #ffffff; }");
     setMouseTracking(true);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
@@ -27,6 +29,57 @@ QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
 
     parentWindow = parent;
     setHighQualityMode(false);
+
+    startPanel = new QWidget(viewport());
+    startPanel->setObjectName("startPanel");
+    startPanel->setStyleSheet("QWidget#startPanel, QLabel { background: white; }");
+    auto *layout = new QVBoxLayout(startPanel);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(10);
+    auto *title = new QLabel(tr("Place & route"), startPanel);
+    title->setStyleSheet("font-size: 24px; font-weight: 600; color: #142b49;");
+    layout->addWidget(title, 0, Qt::AlignHCenter);
+    auto *family = new QTabBar(startPanel);
+    family->setObjectName("startCircuitFamily");
+    family->setDrawBase(false);
+    family->setExpanding(true);
+    family->setUsesScrollButtons(false);
+    family->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    family->setStyleSheet(QStringLiteral(
+        "QTabBar { font-size: 13px; }"
+        "QTabBar::tab { min-width: 88px; padding: 7px 4px; background: #f1f5f9; color: #52647a;"
+        " border: 1px solid #d4dfeb; }"
+        "QTabBar::tab:selected { background: #eaf2ff; border-color: #6695e5; color: #1d4ed8; }"));
+    family->addTab(tr("Combinational"));
+    family->addTab(tr("Sequential"));
+    layout->addWidget(family);
+    methodGrid = new QGridLayout;
+    methodGrid->setSpacing(12);
+    methodGrid->setContentsMargins(0, 12, 0, 12);
+    layout->addLayout(methodGrid);
+    for (const auto method : LayoutMethods::all) {
+        auto *choice = LayoutMethods::button(method, startPanel);
+        const bool sequential = method == LayoutMethod::RegisterCut || method == LayoutMethod::CyclicFeedback;
+        choice->setVisible(!sequential);
+        connect(family, &QTabBar::currentChanged, choice, [choice, sequential](int index) {
+            choice->setVisible(sequential == (index == 1));
+        });
+        methodGrid->addWidget(choice);
+        connect(choice, &QPushButton::clicked, this, [this, method] { emit layoutRequested(method); });
+    }
+    connect(family, &QTabBar::currentChanged, this, [this] {
+        methodGrid->invalidate();
+        startPanel->layout()->invalidate();
+        startPanel->layout()->activate();
+        updateStartPanel();
+    });
+    auto *open = new QPushButton(tr("Open design…"), startPanel);
+    open->setToolTip(tr("Open or drop a .v, .ifcn or .qca file"));
+    open->setCursor(Qt::PointingHandCursor);
+    open->setStyleSheet("QPushButton { color: #1d4ed8; font-weight: 600; }");
+    connect(open, &QPushButton::clicked, this, &QCADView::openRequested);
+    layout->addWidget(open, 0, Qt::AlignHCenter);
+    updateStartPanel();
 }
 
 void QCADView::setHighQualityMode(bool enabled)
@@ -53,7 +106,7 @@ void QCADView::setEmptyStateVisible(bool visible)
         return;
     }
     emptyStateVisible = visible;
-    viewport()->update();
+    updateStartPanel();
 }
 
 bool QCADView::isEmptyStateVisible() const
@@ -61,67 +114,79 @@ bool QCADView::isEmptyStateVisible() const
     return emptyStateVisible;
 }
 
-void QCADView::paintEvent(QPaintEvent *event)
+void QCADView::setStartPanelEnabled(bool enabled)
 {
-    QGraphicsView::paintEvent(event);
-    if (!emptyStateVisible || viewport() == nullptr || viewport()->width() < 320 || viewport()->height() < 180) {
+    startPanelEnabled = enabled;
+    updateStartPanel();
+}
+
+void QCADView::resizeEvent(QResizeEvent *event)
+{
+    QGraphicsView::resizeEvent(event);
+    updateStartPanel();
+}
+
+void QCADView::updateStartPanel()
+{
+    if (!startPanel) return;
+    if (!emptyStateVisible || !startPanelEnabled) {
+        startPanel->hide();
         return;
     }
-
-    QPainter painter(viewport());
-    painter.setRenderHint(QPainter::Antialiasing, true);
-
-    const int cardWidth = qMin(470, viewport()->width() - 48);
-    const int cardHeight = 164;
-    QRectF card((viewport()->width() - cardWidth) / 2.0,
-                (viewport()->height() - cardHeight) / 2.0,
-                cardWidth,
-                cardHeight);
-
-    painter.setPen(QPen(QColor("#d6dde8"), 1.0));
-    painter.setBrush(QColor(250, 252, 255, 245));
-    painter.drawRoundedRect(card, 12.0, 12.0);
-
-    const QPointF iconCenter(card.left() + 48.0, card.top() + 48.0);
-    painter.setPen(QPen(QColor("#2563eb"), 2.2));
-    painter.setBrush(QColor("#eff6ff"));
-    painter.drawRoundedRect(QRectF(iconCenter.x() - 20.0,
-                                   iconCenter.y() - 20.0,
-                                   40.0,
-                                   40.0),
-                            9.0,
-                            9.0);
-    painter.drawLine(iconCenter + QPointF(-10.0, 0.0), iconCenter + QPointF(10.0, 0.0));
-    painter.drawLine(iconCenter + QPointF(0.0, -10.0), iconCenter + QPointF(0.0, 10.0));
-    painter.setBrush(QColor("#2563eb"));
-    painter.drawEllipse(iconCenter + QPointF(-10.0, 0.0), 3.2, 3.2);
-    painter.drawEllipse(iconCenter + QPointF(10.0, 0.0), 3.2, 3.2);
-    painter.drawEllipse(iconCenter + QPointF(0.0, -10.0), 3.2, 3.2);
-    painter.drawEllipse(iconCenter + QPointF(0.0, 10.0), 3.2, 3.2);
-
-    QRectF titleRect(card.left() + 82.0, card.top() + 25.0, card.width() - 108.0, 30.0);
-    QFont titleFont = painter.font();
-    titleFont.setPointSizeF(titleFont.pointSizeF() + 2.0);
-    titleFont.setBold(true);
-    painter.setFont(titleFont);
-    painter.setPen(QColor("#172033"));
-    painter.drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter, tr("Start a layout"));
-
-    QFont bodyFont = painter.font();
-    bodyFont.setPointSizeF(qMax(8.0, bodyFont.pointSizeF() - 1.5));
-    bodyFont.setBold(false);
-    painter.setFont(bodyFont);
-    painter.setPen(QColor("#5b6474"));
-    painter.drawText(QRectF(card.left() + 82.0, card.top() + 55.0,
-                            card.width() - 108.0, 42.0),
-                     Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
-                     tr("Open or drop an .ifcn/.qca layout, or choose a layout algorithm from the toolbar."));
-
-    painter.setPen(QColor("#7b8493"));
-    painter.drawText(QRectF(card.left() + 24.0, card.bottom() - 44.0,
-                            card.width() - 48.0, 24.0),
-                     Qt::AlignCenter,
-                     tr("Tip: choose a cell on the left to enter Insert mode."));
+    const int available = viewport()->width() - 16;
+    const int count = available >= 640 ? 2 : 1;
+    if (columns != count) {
+        columns = count;
+        QList<QWidget *> buttons;
+        while (auto *item = methodGrid->takeAt(0)) {
+            buttons.append(item->widget());
+            delete item;
+        }
+        // Read left to right in publication order. Start each family on a
+        // fresh row and let its last button fill any unoccupied columns.
+        int index = 0, row = 0;
+        const auto addFamily = [&](int size) {
+            for (int i = 0; i < size; ++i) {
+                const int col = i % columns;
+                const int span = i + 1 == size ? columns - col : 1;
+                methodGrid->addWidget(buttons.at(index++), row + i / columns, col, 1, span);
+            }
+            row += (size + columns - 1) / columns;
+        };
+        addFamily(LayoutMethods::combinational.size());
+        addFamily(LayoutMethods::sequential.size());
+        const int spacing = columns == 1 ? 6 : 12;
+        methodGrid->setVerticalSpacing(spacing);
+        methodGrid->setContentsMargins(0, spacing, 0, spacing);
+    }
+    const bool compact = columns == 1 && (available < 316 || viewport()->height() < 536);
+    if (startPanel->property("compact").toBool() != compact) {
+        startPanel->setProperty("compact", compact);
+        for (int i = 0; i < methodGrid->count(); ++i) {
+            auto *button = methodGrid->itemAt(i)->widget();
+            button->findChild<QLabel *>("methodIcon")->setVisible(!compact);
+            button->layout()->setContentsMargins(compact ? QMargins(10, 6, 10, 6) : QMargins(14, 12, 14, 12));
+            button->setProperty("compact", compact);
+            button->style()->unpolish(button);
+            button->style()->polish(button);
+            auto *label = button->findChild<QLabel *>("methodTitle");
+            label->style()->unpolish(label);
+            label->style()->polish(label);
+            button->updateGeometry();
+        }
+        methodGrid->invalidate();
+        startPanel->layout()->invalidate();
+        startPanel->layout()->activate();
+    }
+    const int width = qMin(available, columns == 2 ? 664 : 326);
+    const int height = startPanel->minimumSizeHint().height();
+    if (width < startPanel->minimumSizeHint().width() || height > viewport()->height() - 8) {
+        startPanel->hide();
+        return;
+    }
+    startPanel->setGeometry((viewport()->width() - width) / 2,
+                            (viewport()->height() - height) / 2, width, height);
+    startPanel->show();
 }
 
 void QCADView::ensurePanTargetVisible(const QPointF &targetCenter)

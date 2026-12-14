@@ -1,0 +1,61 @@
+#circuit name: HA.v
+
+#designed by 2DDWave Max Compaction with aligned initial placement and relaxed input launch cycles during row, column and layer contraction.
+
+#algorithm: 2ddwave_max_compaction
+#mapping mode: combinational
+#source sha256: d676aa941ed1323c2876d78aff728fd83c0d4915388bbe80cab09f92367511ee
+#primary output nodes: 3,2
+#input sync: Aligned
+#input cycle conflicts: 0
+#mapped qca cells: 177
+#physical output check: not_run
+#area reduction: 85.3%
+#gate level placement and routing infomation
+#gates number: 7
+#input/output: 2 / 2
+#edges number: 9
+#total layers: 4
+#layout area: width: 7, height: 5, area: 35
+#mapped unique xy sites: 166
+#cross count: 5
+#critical path: 10
+#clocks: 2.5
+#run time: 0.065249 s
+#phase count: 4
+#clock scheme: 2DDWave
+#clock scheme consistency: success
+#clock scheme conflicts: 0
+#random phase scheme consistency: success
+#random phase scheme conflicts: 0
+
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, x, input, (0,1);
+1, y, input, (2,0);
+2, cout, and, (6,2);
+3, s, and, (6,4);
+4, s_expr_0, or, (2,2);
+5, s_expr_1, and, (4,2);
+6, ~s_expr_1, not, (6,3);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+(0,2): (0,1),(1,1),(2,1),(3,1),(4,1),(5,1),(6,1),(6,2);
+(4,3): (2,2),(2,3),(2,4),(3,4),(4,4),(5,4),(6,4);
+(1,2): (2,0),(3,0),(4,0),(5,0),(5,1),(5,2),(6,2);
+(1,5): (2,0),(3,0),(3,1),(3,2),(4,2);
+(0,4): (0,1),(0,2),(1,2),(2,2);
+(6,3): (6,3),(6,4);
+(1,4): (2,0),(2,1),(2,2);
+(5,6): (4,2),(4,3),(5,3),(6,3);
+(0,5): (0,1),(1,1),(2,1),(3,1),(4,1),(4,2);
+#paths info
+#phase map
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0xe4394e93;
+tile(1,0):0x24390e13;
+tile(0,1):0xe4000000;
+tile(1,1):0x24000000;
+#phase map

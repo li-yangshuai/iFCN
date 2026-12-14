@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "src/python"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "src/layout/python"))
 from ifcn.verify_logic import verify_bytes
 
 SOURCE=b'module top(a,b,z); input a,b; output z; wire n; assign n=a & b; assign z=n; endmodule\n'
@@ -50,6 +50,17 @@ class RoutedLogicAuditTests(unittest.TestCase):
         self.assertEqual(result['input_ports'],['a','b'])
         self.assertEqual(result['output_ports'],['z'])
 
+    def test_named_numeric_interface_is_audited_without_boolean_rewriting(self):
+        source=b'module top(1,2,22); input 1,2; output 22; wire 22; assign 22=1 & 2; endmodule'
+        dag=copy.deepcopy(DAG)
+        for node,name in zip(dag['nodes'],('ifcn_name_31','ifcn_name_32','ifcn_name_3232')):
+            node['name']=name
+        result=self.audit(dag,source)
+        self.assertEqual(result['status'],'equivalent',result)
+        self.assertEqual(result['source_identifier_map'],{'1':'ifcn_name_31','2':'ifcn_name_32','22':'ifcn_name_3232'})
+        dag['nodes'][-1]['type']='or'
+        self.assertEqual(self.audit(dag,source)['status'],'not_equivalent')
+
     def test_input_order_cannot_substitute_for_input_names(self):
         dag=copy.deepcopy(DAG);dag['nodes'][0]['name']='renamed'
         self.assertEqual(self.audit(dag)['status'],'unsupported')
@@ -91,14 +102,14 @@ class RoutedLogicAuditTests(unittest.TestCase):
             source, dag, output = base / 'source.v', base / 'dag.json', base / 'report.json'
             source.write_bytes(SOURCE)
             dag.write_text(json.dumps(DAG))
-            run = subprocess.run([sys.executable, str(root / 'src/python/ifcn/verify_logic.py'),
+            run = subprocess.run([sys.executable, str(root / 'src/layout/python/ifcn/verify_logic.py'),
                                   '--source', str(source), '--dag', str(dag), '--output', str(output)],
                                  capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stderr)
             report = json.loads(output.read_text())
             self.assertEqual(report['status'], 'equivalent')
             self.assertEqual(report['source_oracle_sha256'],
-                             hashlib.sha256((root / 'src/python/ifcn/logic.py').read_bytes()).hexdigest())
+                             hashlib.sha256((root / 'src/layout/python/ifcn/logic.py').read_bytes()).hexdigest())
 
     def test_standalone_cli_rejects_mismatch_and_unsupported_graph(self):
         root = Path(__file__).resolve().parents[1]
@@ -113,7 +124,7 @@ class RoutedLogicAuditTests(unittest.TestCase):
                 changed['nodes'][2]['type'] = kind
                 dag.write_text(json.dumps(changed))
                 output = base / f'{kind}.json'
-                run = subprocess.run([sys.executable, str(root / 'src/python/ifcn/verify_logic.py'),
+                run = subprocess.run([sys.executable, str(root / 'src/layout/python/ifcn/verify_logic.py'),
                                       '--source', str(source), '--dag', str(dag), '--output', str(output)],
                                      capture_output=True, text=True, timeout=10)
                 self.assertEqual(run.returncode, expected_code, run.stderr)

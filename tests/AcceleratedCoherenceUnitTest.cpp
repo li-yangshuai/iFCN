@@ -1,4 +1,4 @@
-#include <simon/AcceleratedCoherence.hpp>
+#include <simulation/AcceleratedCoherence.hpp>
 
 #include <algorithm>
 #include <chrono>

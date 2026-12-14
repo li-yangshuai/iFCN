@@ -1,0 +1,83 @@
+#circuit name: ifcn_cut_d_latch_sampled_state_equation_1b
+#mapping mode: sequential
+#flow: sequential register-cut P&R v0
+#status: sequential-aware abstract state boundary
+#phase validation: passed
+#state boundaries: 1
+#phase count: 4
+#phase granularity: tile
+#tile phase drc scope: ordered_route_tiles
+#max same phase tiles: 4
+#observed max same phase tile run: 4
+#initiation interval epochs: 8
+#mapped unique xy sites: 429
+#mapped qca cells: 429
+#mapped layer cell records: 444
+#state arc: d0(t) -> q0(t+1), distance=1, latency=0
+
+#source sha256: ea8f776f1321ca91b9227e8af920438eaffe6875717d15b3082ef6af79b4f448
+#nodes info
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, i0, input, (4,4);
+1, i1, input, (9,4);
+2, q0, input, (14,4);
+3, d0, or, (9,24);
+4, ~i0, not, (6,9);
+5, n0, wire, (9,14);
+6, n1, and, (9,19);
+7, n2, and, (11,9);
+#nodes info
+
+#paths info
+### {node1, node2} : path ###
+#iteration_distance=0
+(0,4): (4,4),(4,5),(4,6),(4,7),(4,8),(4,9),(5,9),(6,9);
+#iteration_distance=0
+(0,7): (4,4),(4,5),(4,6),(4,7),(4,8),(5,8),(6,8),(7,8),(7,9),(8,9),(9,9),(10,9),(11,9);
+#iteration_distance=0
+(1,7): (9,4),(9,5),(9,6),(9,7),(9,8),(10,8),(11,8),(11,9);
+#iteration_distance=0
+(2,6): (14,4),(13,4),(12,4),(12,5),(12,6),(12,7),(12,8),(12,9),(12,10),(11,10),(10,10),(10,11),(10,12),(10,13),(10,14),(10,15),(9,15),(9,16),(9,17),(9,18),(9,19);
+#iteration_distance=0
+(4,5): (6,9),(6,10),(6,11),(6,12),(6,13),(6,14),(7,14),(8,14),(9,14);
+#iteration_distance=0
+(5,6): (9,14),(9,13),(8,13),(8,14),(8,15),(8,16),(8,17),(8,18),(8,19),(9,19);
+#iteration_distance=0
+(6,3): (9,19),(10,19),(11,19),(11,20),(11,21),(10,21),(10,22),(10,23),(10,24),(9,24);
+#iteration_distance=0
+(7,3): (11,9),(11,10),(11,11),(11,12),(11,13),(11,14),(11,15),(11,16),(10,16),(10,17),(10,18),(10,19),(10,20),(9,20),(9,21),(9,22),(9,23),(9,24);
+#paths info
+
+#phase map
+### authoritative tile clock map; every mapped QCA cell inherits its tile phase ###
+### tile clock resource (x,y) : zero-based phase ###
+#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
+tile(0,0):0x00000000;
+tile(1,0):0x00000000;
+tile(2,0):0x00000000;
+tile(3,0):0x00000000;
+tile(0,1):0x00000000;
+tile(1,1):0x00010101;
+tile(2,1):0x0004080c;
+tile(3,1):0x06020203;
+tile(0,2):0x00000000;
+tile(1,2):0xfeea3030;
+tile(2,2):0x00000000;
+tile(3,2):0x03030300;
+tile(0,3):0x00000000;
+tile(1,3):0x30300000;
+tile(2,3):0x00505055;
+tile(3,3):0x00000000;
+tile(0,4):0x00000000;
+tile(1,4):0x00000000;
+tile(2,4):0x692a2aea;
+tile(3,4):0x00000000;
+tile(0,5):0x00000000;
+tile(1,5):0x00000000;
+tile(2,5):0xfcf00000;
+tile(3,5):0x00000000;
+tile(0,6):0x00000000;
+tile(1,6):0x00000000;
+tile(2,6):0x00000000;
+tile(3,6):0x00000000;
+#phase map

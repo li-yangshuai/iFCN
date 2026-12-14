@@ -1,6 +1,9 @@
 option(IFCN_BUILD_LEGACY_SIMON_TESTS "Build the original long-running simon tests" OFF)
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME counter2_sync_reference
+    COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/benchmarks/SEQUENTIAL/counter2_sync/verify_expected_trace.py")
 
 # These tests use assert as an executable invariant, including Release builds.
 if(MSVC)
@@ -27,7 +30,7 @@ set(IFCN_Z3_ROOT "" CACHE PATH "Optional extracted Z3 package root")
 execute_process(
     COMMAND "${Python3_EXECUTABLE}" -c
             "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from ifcn.sequential import solve_global_clock_z3 as backend; backend.load_z3(Path(sys.argv[2]))"
-            "${PROJECT_SOURCE_DIR}/src/python" "${IFCN_Z3_ROOT}"
+            "${PROJECT_SOURCE_DIR}/src/layout/python" "${IFCN_Z3_ROOT}"
     RESULT_VARIABLE IFCN_Z3_IMPORT_RESULT
     OUTPUT_QUIET ERROR_QUIET)
 if(IFCN_Z3_IMPORT_RESULT EQUAL 0)
@@ -39,28 +42,28 @@ endif()
 add_test(
     NAME negotiated_router_regression
     COMMAND ${Python3_EXECUTABLE}
-            "${PROJECT_SOURCE_DIR}/include/layout_backend/tests/test_negotiated_router.py")
+            "${PROJECT_SOURCE_DIR}/src/layout/backend/tests/test_negotiated_router.py")
 
 add_executable(simulation_metrics_tests SimulationMetricsUnitTest.cpp)
 target_link_libraries(simulation_metrics_tests PRIVATE simon)
 add_test(NAME simulation_metrics_regression COMMAND simulation_metrics_tests)
 
 add_executable(mapping_io_contraction_tests MappingIoContractionUnitTest.cpp)
-target_include_directories(mapping_io_contraction_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_include_directories(mapping_io_contraction_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(mapping_io_contraction_tests PRIVATE autopr)
 add_test(NAME mapping_io_contraction_regression COMMAND mapping_io_contraction_tests)
 
 add_executable(mapping_crossover_tests MappingCrossoverUnitTest.cpp)
-target_include_directories(mapping_crossover_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_include_directories(mapping_crossover_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(mapping_crossover_tests PRIVATE autopr)
 add_test(NAME mapping_crossover_regression COMMAND mapping_crossover_tests)
 
 add_executable(verilog_expression_tests VerilogExpressionUnitTest.cpp
-    ${PROJECT_SOURCE_DIR}/include/layout_backend/src/parse/Parse.cpp)
+    ${PROJECT_SOURCE_DIR}/src/layout/backend/src/parse/Parse.cpp)
 target_include_directories(verilog_expression_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include
-    ${PROJECT_SOURCE_DIR}/include/layout_backend/src/parse
-    ${PROJECT_SOURCE_DIR}/include/layout_backend/src/chessboard)
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/layout/backend/src/parse
+    ${PROJECT_SOURCE_DIR}/src/layout/backend/src/chessboard)
 target_compile_definitions(verilog_expression_tests PRIVATE
     IFCN_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(verilog_expression_tests PRIVATE autopr)
@@ -68,7 +71,7 @@ add_test(NAME verilog_expression_semantics_regression COMMAND verilog_expression
 set_tests_properties(verilog_expression_semantics_regression PROPERTIES TIMEOUT 30)
 
 add_executable(irregular_layout_tests IrregularLayoutUnitTest.cpp)
-target_include_directories(irregular_layout_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_include_directories(irregular_layout_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(irregular_layout_tests PRIVATE autopr PkgConfig::IFCN_GRAPHVIZ)
 add_test(NAME irregular_layout_incumbent_regression COMMAND irregular_layout_tests)
 set_tests_properties(irregular_layout_incumbent_regression PROPERTIES TIMEOUT 15)
@@ -77,11 +80,51 @@ add_test(NAME irregular_candidate_export_regression
             "${PROJECT_SOURCE_DIR}/tests/test_irregular_candidate_export.py"
             --binary $<TARGET_FILE:ifcn_combinational_pnr>)
 set_tests_properties(irregular_candidate_export_regression PROPERTIES TIMEOUT 45)
+add_executable(multi_agent_layout_tests MultiAgentLayoutUnitTest.cpp)
+target_include_directories(multi_agent_layout_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(multi_agent_layout_tests PRIVATE autopr PkgConfig::IFCN_GRAPHVIZ)
+add_test(NAME multi_agent_layout_regression COMMAND multi_agent_layout_tests)
+set_tests_properties(multi_agent_layout_regression PROPERTIES TIMEOUT 45)
+add_test(NAME multi_agent_candidate_export_regression
+    COMMAND ${Python3_EXECUTABLE}
+            "${PROJECT_SOURCE_DIR}/tests/test_multi_agent_candidate_export.py"
+            --binary $<TARGET_FILE:ifcn_combinational_pnr>)
+set_tests_properties(multi_agent_candidate_export_regression PROPERTIES TIMEOUT 60)
+add_test(NAME multi_agent_workflow_regression
+    COMMAND ${Python3_EXECUTABLE}
+            "${PROJECT_SOURCE_DIR}/tests/test_multi_agent_workflow.py")
+set_tests_properties(multi_agent_workflow_regression PROPERTIES TIMEOUT 30)
+add_test(NAME multi_agent_control_regression
+    COMMAND ${Python3_EXECUTABLE}
+            "${PROJECT_SOURCE_DIR}/tests/test_multi_agent_control.py"
+            --binary $<TARGET_FILE:ifcn_combinational_pnr>)
+set_tests_properties(multi_agent_control_regression PROPERTIES TIMEOUT 15)
+add_test(NAME multi_agent_llm_regression
+    COMMAND ${Python3_EXECUTABLE}
+            "${PROJECT_SOURCE_DIR}/tests/test_multi_agent_llm.py")
+set_tests_properties(multi_agent_llm_regression PROPERTIES TIMEOUT 30)
+find_program(IFCN_NODE_EXECUTABLE node)
+if(IFCN_NODE_EXECUTABLE)
+    add_test(NAME multi_agent_model_adapter_regression
+        COMMAND ${IFCN_NODE_EXECUTABLE} --test
+                "${PROJECT_SOURCE_DIR}/tests/test_multi_agent_model.mjs")
+    set_tests_properties(multi_agent_model_adapter_regression PROPERTIES TIMEOUT 30)
+endif()
 add_executable(heuristic_layout_tests HeuristicLayoutUnitTest.cpp)
-target_include_directories(heuristic_layout_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_include_directories(heuristic_layout_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(heuristic_layout_tests PRIVATE autopr PkgConfig::IFCN_GRAPHVIZ)
 add_test(NAME heuristic_layout_validation_regression COMMAND heuristic_layout_tests)
 set_tests_properties(heuristic_layout_validation_regression PROPERTIES TIMEOUT 30)
+
+add_test(NAME cooperation_exact_evaluator_regression
+    COMMAND ${Python3_EXECUTABLE}
+            "${PROJECT_SOURCE_DIR}/tests/test_cooperation_evaluator.py"
+            --binary $<TARGET_FILE:ifcn_combinational_pnr>)
+set_tests_properties(cooperation_exact_evaluator_regression PROPERTIES TIMEOUT 30)
+add_test(NAME cooperation_protocol_regression
+    COMMAND ${Python3_EXECUTABLE}
+            "${PROJECT_SOURCE_DIR}/tests/test_cooperation.py")
+set_tests_properties(cooperation_protocol_regression PROPERTIES TIMEOUT 30)
 
 add_test(
     NAME sequential_ifcn_mapping_metadata_regression
@@ -153,9 +196,9 @@ set_tests_properties(sequential_energy_waveform_validation_regression
 # source so it stays independent of the legacy CircuitGraph integration seam.
 add_executable(sequential_global_phase_solver_tests
     SequentialGlobalPhaseSolverUnitTest.cpp
-    ${PROJECT_SOURCE_DIR}/include/autopr/sequential/globalPhaseSolver.cpp)
+    ${PROJECT_SOURCE_DIR}/src/layout/sequential/globalPhaseSolver.cpp)
 target_include_directories(sequential_global_phase_solver_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include)
+    ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(sequential_global_phase_solver_tests PRIVATE cxx_std_17)
 add_test(NAME sequential_global_phase_solver_regression
          COMMAND sequential_global_phase_solver_tests)
@@ -179,7 +222,7 @@ set_tests_properties(sequential_rtl_runner_regression PROPERTIES TIMEOUT 15)
 
 add_executable(physical_state_macro_tests PhysicalStateMacroUnitTest.cpp)
 target_include_directories(physical_state_macro_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include)
+    ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(physical_state_macro_tests PRIVATE cxx_std_17)
 target_link_libraries(physical_state_macro_tests PRIVATE autopr)
 add_test(NAME physical_state_macro_regression
@@ -189,11 +232,18 @@ set_tests_properties(physical_state_macro_regression PROPERTIES TIMEOUT 10)
 
 add_executable(sequential_ir_tests
     SequentialIrUnitTest.cpp
-    ${PROJECT_SOURCE_DIR}/include/autopr/sequential/sequentialIr.cpp)
+    ${PROJECT_SOURCE_DIR}/src/layout/sequential/sequentialIr.cpp)
 target_include_directories(sequential_ir_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include)
+    ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(sequential_ir_tests PRIVATE cxx_std_17)
 add_test(NAME sequential_ir_regression COMMAND sequential_ir_tests)
+add_test(
+    NAME sequential_postroute_audit_regression
+    COMMAND "${CMAKE_COMMAND}" -E env
+            "IFCN_CYCLIC_PNR=$<TARGET_FILE:ifcn_paper_cyclic_pnr>"
+            "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/revision/test_revision_validation.py")
+set_tests_properties(sequential_postroute_audit_regression PROPERTIES TIMEOUT 180)
 set_tests_properties(sequential_ir_regression PROPERTIES TIMEOUT 10)
 
 set(SEQUENTIAL_PIPELINE_DIR
@@ -208,7 +258,7 @@ set(SEQUENTIAL_TOGGLE_SIM_PREFIX
 add_test(
     NAME sequential_pnr_toggle_regression
     COMMAND $<TARGET_FILE:ifcn_sequential_pnr>
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff_cut.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/SEQUENTIAL/rtl_v/toggle_ff_cut.v"
             "${SEQUENTIAL_TOGGLE_IFCN}"
             --state d:q
             --ii 4,8,12,16
@@ -222,7 +272,7 @@ set(SEQUENTIAL_CYCLIC_TOGGLE_TEX
 add_test(
     NAME sequential_cyclic_feedback_regression
     COMMAND $<TARGET_FILE:ifcn_paper_cyclic_pnr>
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/SEQUENTIAL/rtl_v/toggle_ff_cut.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/SEQUENTIAL/rtl_v/toggle_ff_cut.v"
             "${SEQUENTIAL_CYCLIC_TOGGLE_IFCN}"
             --state d:q
             --ii 4,8
@@ -256,7 +306,7 @@ set(SEQUENTIAL_COMPACT_ENABLE_Z3_SUMMARY
 add_test(
     NAME sequential_cyclic_compact_area_geometry_rank0
     COMMAND $<TARGET_FILE:ifcn_paper_cyclic_pnr>
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/SEQUENTIAL/rtl_v/enable_hold_ff_cut.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/SEQUENTIAL/rtl_v/enable_hold_ff_cut.v"
             "${SEQUENTIAL_COMPACT_ENABLE_IFCN}"
             --state d0:q0
             --ii 4,8
@@ -274,7 +324,7 @@ set_tests_properties(
 add_test(
     NAME sequential_cyclic_compact_area_z3_rank0
     COMMAND ${Python3_EXECUTABLE}
-            "${PROJECT_SOURCE_DIR}/src/python/ifcn/sequential/solve_global_clock_z3.py"
+            "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/sequential/solve_global_clock_z3.py"
             "${SEQUENTIAL_COMPACT_ENABLE_CLOCK_PROBLEM}"
             "${SEQUENTIAL_COMPACT_ENABLE_PHASE_SOLUTION}"
             --summary "${SEQUENTIAL_COMPACT_ENABLE_Z3_SUMMARY}"
@@ -291,7 +341,7 @@ set_tests_properties(
 add_test(
     NAME sequential_cyclic_compact_area_generation
     COMMAND $<TARGET_FILE:ifcn_paper_cyclic_pnr>
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/SEQUENTIAL/rtl_v/enable_hold_ff_cut.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/SEQUENTIAL/rtl_v/enable_hold_ff_cut.v"
             "${SEQUENTIAL_COMPACT_ENABLE_IFCN}"
             --state d0:q0
             --ii 4,8
@@ -350,7 +400,7 @@ set_tests_properties(
 add_test(
     NAME sequential_waveform_toggle_regression
     COMMAND ${Python3_EXECUTABLE}
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/SEQUENTIAL/rtl_v/verify_toggle_cut_waveform.py"
+            "${PROJECT_SOURCE_DIR}/benchmarks/SEQUENTIAL/rtl_v/verify_toggle_cut_waveform.py"
             "${SEQUENTIAL_TOGGLE_SIM_PREFIX}_bistable_baseline.rst"
             "${IFCN_RUNTIME_FIXTURE_DIR}/toggle_ff_cut.vt"
             --layout-report "${SEQUENTIAL_TOGGLE_IFCN}.json"
@@ -359,10 +409,15 @@ set_tests_properties(
     sequential_waveform_toggle_regression
     PROPERTIES DEPENDS sequential_simon_toggle_regression TIMEOUT 10)
 
-find_package(Qt5 REQUIRED COMPONENTS Core)
+find_package(Qt5 REQUIRED COMPONENTS Core Widgets PrintSupport Svg)
+add_executable(layout_dialog_tests LayoutDialogUnitTest.cpp)
+target_include_directories(layout_dialog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(layout_dialog_tests PRIVATE ifcn_ui)
+add_test(NAME layout_dialog_regression COMMAND layout_dialog_tests)
+set_tests_properties(layout_dialog_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
 add_executable(cell_level_io_contraction_tests
     CellLevelIoContractionUnitTest.cpp
-    ${PROJECT_SOURCE_DIR}/src/controllers/CellLevelIoContraction.cpp)
+    ${PROJECT_SOURCE_DIR}/src/mapping/CellLevelIoContraction.cpp)
 target_include_directories(cell_level_io_contraction_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(cell_level_io_contraction_tests PRIVATE Qt5::Core)
@@ -379,7 +434,7 @@ set_tests_properties(io_contraction_control_no_change_regression
                      PROPERTIES TIMEOUT 30)
 
 add_executable(phase_aware_routing_tests PhaseAwareRoutingUnitTest.cpp)
-target_include_directories(phase_aware_routing_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_include_directories(phase_aware_routing_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(phase_aware_routing_tests PRIVATE autopr)
 add_test(NAME phase_aware_routing_regression COMMAND phase_aware_routing_tests)
 
@@ -387,7 +442,7 @@ set(IFCN_OGDF_TEST_ORDERER "" CACHE FILEPATH
     "Optional OGDF executable for fixed-layer ordering regression tests")
 add_executable(stochastic_compact_graph_tests StochasticCompactGraphUnitTest.cpp)
 target_include_directories(stochastic_compact_graph_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include)
+    ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(stochastic_compact_graph_tests PRIVATE
     IFCN_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
     IFCN_TEST_OGDF_ORDERER="${IFCN_OGDF_TEST_ORDERER}")
@@ -398,32 +453,32 @@ add_test(NAME stochastic_compact_graph_regression COMMAND stochastic_compact_gra
 add_test(
     NAME stochastic_compact_graph_fallback_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/clpl.v")
+            "${PROJECT_SOURCE_DIR}/benchmarks/MAJ/clpl.v")
 set_tests_properties(stochastic_compact_graph_fallback_regression
                      PROPERTIES TIMEOUT 30)
 add_test(
     NAME stochastic_compact_graph_buffered_fallback_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/xor5R.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/MAJ/xor5R.v"
             --keep-buffers)
 set_tests_properties(stochastic_compact_graph_buffered_fallback_regression
                      PROPERTIES TIMEOUT 45)
 add_test(
     NAME stochastic_compact_graph_anisotropic_clock_rejection_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/RCA2.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/MAJ/RCA2.v"
             --graphviz-xy-failure 35 36 420 0 3000)
 set_tests_properties(stochastic_compact_graph_anisotropic_clock_rejection_regression
                      PROPERTIES TIMEOUT 90)
 add_test(
     NAME stochastic_compact_graph_adaptive_compact_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/TOY/paper_2ddwave_crossing_demo.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/TOY/paper_2ddwave_crossing_demo.v"
             --adaptive-compact 2 8 120)
 add_test(
     NAME stochastic_compact_graph_adaptive_maj_adder_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/1bitAdderMaj.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/MAJ/1bitAdderMaj.v"
             --adaptive-compact 2 8 120)
 set_tests_properties(
     stochastic_compact_graph_adaptive_compact_regression
@@ -439,34 +494,34 @@ endif()
 add_test(
     NAME stochastic_compact_graph_small_maj_xor_clock_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/xor2.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/MAJ/xor2.v"
             --graphviz-xy 52 72 480 10 96)
 add_test(
     NAME stochastic_compact_graph_small_maj_xnor_clock_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/xnor2.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/MAJ/xnor2.v"
             --graphviz-xy 56 72 420 8 84)
 add_test(
     NAME stochastic_compact_graph_small_mux_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/TOY/mux21.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/TOY/mux21.v"
             --graphviz-xy 96 96 240 8 20)
 add_test(
     NAME stochastic_compact_graph_small_maj_adder_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/1bitAdderMaj.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/MAJ/1bitAdderMaj.v"
             --graphviz-xy-fallback 88 88 300 12 128)
 add_test(
     NAME stochastic_compact_graph_small_toy_xnor_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/TOY/xnor2.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/TOY/xnor2.v"
             --adaptive-compact 12 8 240)
 # The old quantized seed cannot isolate both sides of each driven gate.
 # Keep its rejection covered alongside the legal bounded expansion above.
 add_test(
     NAME stochastic_compact_graph_small_toy_xnor_clock_rejection_regression
     COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/TOY/xnor2.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/TOY/xnor2.v"
             --graphviz-xy-failure 40 68 420 8 64)
 set_tests_properties(
     stochastic_compact_graph_small_maj_xor_clock_regression
@@ -497,7 +552,7 @@ set_tests_properties(stochastic_compact_graph_gate_port_expansion_regression
 foreach(IFCN_BUFFERED_CLOCK_CASE IN ITEMS xor2 xnor2)
     add_test(NAME june_buffered_${IFCN_BUFFERED_CLOCK_CASE}_clock_regression
         COMMAND stochastic_compact_graph_tests
-            "${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/${IFCN_BUFFERED_CLOCK_CASE}.v"
+            "${PROJECT_SOURCE_DIR}/benchmarks/MAJ/${IFCN_BUFFERED_CLOCK_CASE}.v"
             --keep-buffers 40 40 24)
     set_tests_properties(june_buffered_${IFCN_BUFFERED_CLOCK_CASE}_clock_regression
         PROPERTIES TIMEOUT 30)
@@ -505,7 +560,7 @@ endforeach()
 
 add_executable(legacy_graphviz_renderer_tests LegacyGraphvizRendererUnitTest.cpp)
 target_include_directories(legacy_graphviz_renderer_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include)
+    ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(legacy_graphviz_renderer_tests PRIVATE
     IFCN_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(legacy_graphviz_renderer_tests PRIVATE
@@ -515,7 +570,7 @@ add_test(NAME legacy_graphviz_renderer_regression COMMAND legacy_graphviz_render
 
 add_executable(june_random_clock_graph_tests JuneRandomClockGraphUnitTest.cpp)
 target_include_directories(june_random_clock_graph_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include)
+    ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(june_random_clock_graph_tests PRIVATE
     IFCN_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(june_random_clock_graph_tests PRIVATE
@@ -526,7 +581,7 @@ add_test(
     NAME june_random_clock_graph_fallback_regression
     COMMAND ${CMAKE_COMMAND}
             "-DIFCN_TEST_EXECUTABLE=$<TARGET_FILE:june_random_clock_graph_tests>"
-            "-DIFCN_INPUT=${PROJECT_SOURCE_DIR}/tests/benchmarks_f/MAJ/xor5R.v"
+            "-DIFCN_INPUT=${PROJECT_SOURCE_DIR}/benchmarks/MAJ/xor5R.v"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/JuneRandomClockFallbackTest.cmake")
 
 set(IFCN_PHYSICAL_SMOKE_PREFIX "${IFCN_RUNTIME_FIXTURE_DIR}/xor2")
@@ -617,12 +672,8 @@ if(IFCN_BUILD_LEGACY_SIMON_TESTS)
     set(FILENAMES test_main.cpp EnergyAnalysisUnitTest.cpp)
     add_executable(run_tests ${FILENAMES})
     target_link_libraries(run_tests simon)
-    target_compile_definitions(run_tests PUBLIC "TESTCASE=\"${CMAKE_CURRENT_SOURCE_DIR}/benchmark\"")
+    target_compile_definitions(run_tests PRIVATE "TESTCASE=\"${IFCN_HFUT_SIM_BENCHMARK_DIR}\"")
 endif()
-
-#add_executable(energy EnergyAnalysisUnitTest.cpp)
-#target_link_libraries(energy simon)
-#target_compile_definitions(energy PUBLIC "TESTCASE=\"${CMAKE_CURRENT_SOURCE_DIR}/benchmark\"")
 
 add_test(NAME layout_artifact_validation_regression
     COMMAND ${Python3_EXECUTABLE}
@@ -633,7 +684,11 @@ foreach(IFCN_PYTHON_TEST IN ITEMS
         test_yosys_json_to_seqir
         test_workflow
         test_benchmark_irregular_layout
+        test_benchmark_multi_agent_scaling
+        test_clock_repair
+        test_clock_repair_policy
         test_verify_routed_logic
+        test_verify_sat
         test_scalar_logic)
     add_test(NAME ${IFCN_PYTHON_TEST}
         COMMAND "${Python3_EXECUTABLE}"
@@ -641,14 +696,111 @@ foreach(IFCN_PYTHON_TEST IN ITEMS
     set_tests_properties(${IFCN_PYTHON_TEST} PROPERTIES TIMEOUT 60)
 endforeach()
 
-foreach(IFCN_LAYOUT_TEST IN ITEMS stochastic_clock)
+foreach(IFCN_LAYOUT_TEST IN ITEMS stochastic_clock batch_resume)
     add_test(NAME ${IFCN_LAYOUT_TEST}_regression
         COMMAND "${Python3_EXECUTABLE}"
-                "${PROJECT_SOURCE_DIR}/include/layout_backend/tests/test_${IFCN_LAYOUT_TEST}.py")
+                "${PROJECT_SOURCE_DIR}/src/layout/backend/tests/test_${IFCN_LAYOUT_TEST}.py")
     set_tests_properties(${IFCN_LAYOUT_TEST}_regression PROPERTIES TIMEOUT 30)
 endforeach()
 
 # Reproducible benchmark adapter; this invokes the production GUI heuristic.
 add_executable(heuristic_layout_driver HeuristicLayoutDriver.cpp)
-target_include_directories(heuristic_layout_driver PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_include_directories(heuristic_layout_driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(heuristic_layout_driver PRIVATE autopr Qt5::Core PkgConfig::IFCN_GRAPHVIZ)
+
+add_test(NAME adaptive_grid_regression
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_adaptive_grid.py"
+            "$<TARGET_FILE:heuristic_layout_driver>")
+set_tests_properties(adaptive_grid_regression PROPERTIES TIMEOUT 30)
+
+set(IFCN_XOR2_USE "${PROJECT_SOURCE_DIR}/results/Combinational/01-GA-USE/TOY/xor2/GA-USE__TOY__xor2.ifcn")
+set(IFCN_XOR2_RES "${PROJECT_SOURCE_DIR}/results/Combinational/02-GA-RES/TOY/xor2/GA-RES__TOY__xor2.ifcn")
+set(IFCN_XOR2_2DDWAVE "${PROJECT_SOURCE_DIR}/results/Combinational/03-GA-2DDWave/TOY/xor2/GA-2DDWave__TOY__xor2.ifcn")
+
+add_executable(clock_background_tests ClockBackgroundUnitTest.cpp)
+target_include_directories(clock_background_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(clock_background_tests PRIVATE ifcn_ui)
+add_test(NAME clock_background_regression COMMAND clock_background_tests
+         "${PROJECT_SOURCE_DIR}/benchmarks/TOY/xor2.v"
+         "${IFCN_XOR2_USE}" "${IFCN_XOR2_RES}" "${IFCN_XOR2_2DDWAVE}")
+set_tests_properties(clock_background_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 40)
+
+if(IFCN_BUILD_LAYOUT_BINDINGS)
+    find_program(IFCN_GRAPHVIZ_DOT dot)
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" -c "import matplotlib, networkx, numpy"
+        RESULT_VARIABLE IFCN_LAYOUT_IMPORT_RESULT
+        OUTPUT_QUIET ERROR_QUIET)
+    if(IFCN_GRAPHVIZ_DOT AND IFCN_LAYOUT_IMPORT_RESULT EQUAL 0)
+        add_executable(max_compaction_ui_tests MaxCompactionUiTest.cpp)
+        target_include_directories(max_compaction_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(max_compaction_ui_tests PRIVATE ifcn_ui)
+        add_dependencies(max_compaction_ui_tests iFCN_Lab ifcn_mapping_metrics)
+        add_test(NAME max_compaction_ui_regression COMMAND max_compaction_ui_tests
+                 "${PROJECT_SOURCE_DIR}/benchmarks/TOY/xor2_demo.v"
+                 "${PROJECT_SOURCE_DIR}/benchmarks/TOY/FA.v")
+        set_tests_properties(max_compaction_ui_regression PROPERTIES TIMEOUT 90)
+        set_property(TEST max_compaction_ui_regression PROPERTY ENVIRONMENT
+            "QT_QPA_PLATFORM=offscreen"
+            "IFCN_LAYOUT_ROOT=${PROJECT_SOURCE_DIR}/src/layout/backend"
+            "IFCN_LAYOUT_PYTHON=${Python3_EXECUTABLE}"
+            "IFCN_LAYOUT_BINDINGS_DIR=$<TARGET_FILE_DIR:iFCN_Lab>"
+            "IFCN_GRAPHVIZ_DOT=${IFCN_GRAPHVIZ_DOT}")
+    else()
+        message(STATUS "Max compaction UI regression disabled: requires dot and Python matplotlib, networkx, numpy")
+    endif()
+endif()
+
+add_executable(energy_analysis_ui_tests EnergyAnalysisUiUnitTest.cpp)
+target_include_directories(energy_analysis_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(energy_analysis_ui_tests PRIVATE ifcn_ui)
+add_test(NAME energy_analysis_ui_regression COMMAND energy_analysis_ui_tests "${IFCN_XOR2_USE}")
+set_tests_properties(energy_analysis_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 100)
+
+add_executable(sequential_layout_ui_tests SequentialLayoutUiUnitTest.cpp)
+target_include_directories(sequential_layout_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(sequential_layout_ui_tests PRIVATE ifcn_ui)
+add_dependencies(sequential_layout_ui_tests ifcn_sequential_pnr ifcn_paper_cyclic_pnr)
+add_test(NAME sequential_layout_ui_regression COMMAND sequential_layout_ui_tests
+         "${PROJECT_SOURCE_DIR}/benchmarks/SEQUENTIAL/rtl_v")
+set_tests_properties(sequential_layout_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 100)
+
+add_executable(waveform_ui_tests WaveformUiUnitTest.cpp)
+target_link_libraries(waveform_ui_tests PRIVATE ifcn_ui)
+target_include_directories(waveform_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME waveform_ui_regression COMMAND waveform_ui_tests)
+set_tests_properties(waveform_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
+
+add_executable(update_dialog_tests UpdateDialogUnitTest.cpp)
+target_link_libraries(update_dialog_tests PRIVATE ifcn_ui)
+target_include_directories(update_dialog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME update_dialog_regression COMMAND update_dialog_tests)
+set_tests_properties(update_dialog_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
+
+add_executable(algorithm_references_ui_tests AlgorithmReferencesUiUnitTest.cpp)
+set_target_properties(algorithm_references_ui_tests PROPERTIES AUTOMOC ON)
+target_link_libraries(algorithm_references_ui_tests PRIVATE ifcn_ui)
+target_include_directories(algorithm_references_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME algorithm_references_ui_regression COMMAND algorithm_references_ui_tests)
+set_tests_properties(algorithm_references_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
+
+add_executable(manual_design_flow_ui_tests ManualDesignFlowUiTest.cpp)
+target_include_directories(manual_design_flow_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(manual_design_flow_ui_tests PRIVATE ifcn_ui)
+add_test(NAME manual_design_flow_ui_regression COMMAND manual_design_flow_ui_tests)
+
+add_executable(automatic_design_flow_ui_tests AutomaticDesignFlowUiTest.cpp)
+target_include_directories(automatic_design_flow_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(automatic_design_flow_ui_tests PRIVATE ifcn_ui)
+add_test(NAME automatic_design_flow_ui_regression COMMAND automatic_design_flow_ui_tests
+         "${PROJECT_SOURCE_DIR}/benchmarks/TOY/xor2_demo.v")
+set_tests_properties(manual_design_flow_ui_regression automatic_design_flow_ui_regression
+    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 100)
+
+add_executable(simulation_input_tests SimulationInputUnitTest.cpp)
+target_link_libraries(simulation_input_tests PRIVATE simon)
+add_test(NAME simulation_input_regression COMMAND simulation_input_tests)
+
+add_executable(energy_cycle_tests EnergyCycleUnitTest.cpp)
+target_link_libraries(energy_cycle_tests PRIVATE simon)
+add_test(NAME energy_cycle_regression COMMAND energy_cycle_tests)

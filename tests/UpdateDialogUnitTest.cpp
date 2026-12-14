@@ -1,13 +1,17 @@
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/widgets/UpdateDialog.h"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
+#include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <cassert>
 
 namespace {
@@ -117,7 +121,7 @@ void checkDownloadUrls()
         assert(!validDownloadUrl(QUrl(url)));
 }
 
-void checkHelpMenu()
+void checkHelpAndRestart()
 {
     TabbedMainWindow window;
     window.show();
@@ -130,6 +134,29 @@ void checkHelpMenu()
     assert(action && help->actions().contains(action));
     assert(action->isVisible() && action->isEnabled());
     assert(action->text().remove('&').startsWith("Check for Updates"));
+
+    // Restart uses the host window's close event. Either tab must be able to veto it.
+    auto *design = tabs->currentWidget();
+    design->setWindowModified(true);
+    window.openNewTab();
+    auto *editor = tabs->currentWidget();
+    auto *source = editor->findChild<QPlainTextEdit *>("verilogSourceEditor");
+    assert(source && editor != design);
+    source->insertPlainText("module demo; endmodule");
+    const auto cancelRestart = [&](QWidget *expectedTab) {
+        QTimer::singleShot(0, &window, [] {
+            auto *prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            assert(prompt && prompt->button(QMessageBox::Cancel));
+            prompt->button(QMessageBox::Cancel)->click();
+        });
+        assert(!window.close());
+        assert(window.isVisible() && tabs->currentWidget() == expectedTab);
+    };
+    cancelRestart(design);
+    assert(design->isWindowModified());
+    design->setWindowModified(false);
+    cancelRestart(editor);
+    assert(source->document()->isModified() && source->toPlainText() == "module demo; endmodule");
 }
 }
 
@@ -144,5 +171,5 @@ int main(int argc, char **argv)
     checkVersions();
     checkInvalidReleases();
     checkDownloadUrls();
-    checkHelpMenu();
+    checkHelpAndRestart();
 }

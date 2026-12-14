@@ -1,7 +1,11 @@
 #!/bin/sh
 set -eu
 # Use the Python ABI and packages supplied by Ubuntu, even in an active venv.
-: "${IFCN_LAYOUT_PYTHON:=/usr/bin/python3}"
+if [ -z "${IFCN_LAYOUT_PYTHON:-}" ]; then
+    IFCN_LAYOUT_PYTHON=/usr/bin/python3
+    unset PYTHONHOME PYTHONPATH
+    export PYTHONNOUSERSITE=1
+fi
 export IFCN_LAYOUT_PYTHON
 export PYTHONDONTWRITEBYTECODE=1
 exec "$(dirname -- "$0")/../lib/ifcn/ifcn" "$@"

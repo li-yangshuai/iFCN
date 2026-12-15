@@ -9,18 +9,18 @@
 #include <QImage>
 #include <QPainter>
 #include <QPointer>
-#include <QTemporaryFile>
 #include <QSaveFile>
 #include <QThread>
 
 #include <algorithm>
 #include <cmath>
 #include <exception>
-#include <filesystem>
 #include <initializer_list>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <streambuf>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -30,7 +30,7 @@ QString simulationResultBase(const QString &inputFile, const QString &configured
         return configuredBase;
     }
     const QFileInfo fileInfo(inputFile);
-    return fileInfo.absolutePath() + "/" + fileInfo.baseName();
+    return fileInfo.absolutePath() + "/" + fileInfo.completeBaseName();
 }
 
 void removeTemporarySimulationInput(const QString &fileName)
@@ -85,36 +85,55 @@ void validateEnergySummary(const EnergyAnalysisSummary &summary)
         check({cell.x, cell.y, cell.bath_eV, cell.clock_eV, cell.io_eV, cell.error_eV, cell.bath_clock_eV});
 }
 
-// Simon's filename-based writers report neither open failures nor partial writes.
-// Verify the end marker on a fresh file before publishing it over a previous run.
-template<typename Writer>
-bool writeAnalysisOutput(const QString &path, const QByteArray &endMarker, Writer write,
-                       const QByteArray &metadata = {})
+// Stream the numeric traces into a single Qt-owned file. In particular, a
+// QTemporaryFile still holds a Windows handle after close(), so an external
+// rename of that file can fail even in a writable directory.
+class AnalysisBuffer final : public std::streambuf
 {
-    QTemporaryFile temporary(path + ".XXXXXX");
-    if (!temporary.open()) return false;
-    const auto temporaryPath = temporary.fileName();
-    temporary.close();
-    write(temporaryPath.toStdString());
-    QFile check(temporaryPath);
-    if (!check.open(QIODevice::ReadOnly) || !check.seek(std::max<qint64>(0, check.size() - 64))
-        || !check.readAll().trimmed().endsWith(endMarker)) return false;
-    check.close();
-    if (!metadata.isEmpty()) {
-        if (!check.open(QIODevice::WriteOnly | QIODevice::Append) ||
-            check.write(metadata) != metadata.size() || !check.flush()) return false;
-        check.close();
+public:
+    explicit AnalysisBuffer(QSaveFile &file) : file_(file) { setp(data_, data_ + sizeof data_); }
+
+private:
+    int sync() override
+    {
+        const auto count = pptr() - pbase();
+        if (count && file_.write(pbase(), count) != count) return -1;
+        setp(data_, data_ + sizeof data_);
+        return 0;
     }
-    std::error_code error;
-    std::filesystem::rename(temporaryPath.toStdString(), path.toStdString(), error);
-    return !error;
+
+    int_type overflow(int_type ch) override
+    {
+        if (sync() != 0) return traits_type::eof();
+        if (!traits_type::eq_int_type(ch, traits_type::eof())) {
+            *pptr() = traits_type::to_char_type(ch);
+            pbump(1);
+        }
+        return traits_type::not_eof(ch);
+    }
+
+    QSaveFile &file_;
+    char data_[32768];
+};
+
+template<typename Writer>
+void writeAnalysisOutput(const QString &path, Writer write)
+{
+    QSaveFile file(path);
+    const auto failure = [&] {
+        return std::runtime_error(QObject::tr("Cannot write %1\n\n%2")
+                                      .arg(path, file.errorString()).toStdString());
+    };
+    if (!file.open(QIODevice::WriteOnly)) throw failure();
+    AnalysisBuffer buffer(file);
+    std::ostream stream(&buffer);
+    write(stream);
+    if (!stream.flush() || !file.commit()) throw failure();
 }
 
 void writeWaveform(const Result &result, const QString &path)
 {
-    if (!writeAnalysisOutput(path, "[#SIMULATION_OUTPUT]",
-            [&](const std::string &file) { result.write_text_file(file); }))
-        throw std::runtime_error(QObject::tr("Cannot write %1").arg(path).toStdString());
+    writeAnalysisOutput(path, [&](std::ostream &stream) { result.write_waveform(stream); });
 }
 
 void loadSimulationDesign(const std::string &path, QCADesign &design)
@@ -125,6 +144,36 @@ void loadSimulationDesign(const std::string &path, QCADesign &design)
         for (const auto &cell : layer)
             if (simon::function(cell) == FCNCellFunction::OUTPUT) return;
     throw std::runtime_error("Place an output cell before starting a simulation.");
+}
+
+QCABistableOption bistableOptions(const SimulationSettings &settings)
+{
+    QCABistableOption option;
+    option.number_of_samples = static_cast<std::size_t>(settings.samples);
+    option.max_iteration_per_sample = static_cast<std::size_t>(settings.maxIterations);
+    option.convergence_tolerance = settings.tolerance;
+    return option;
+}
+
+QCACoherenceOption coherenceOptions(const SimulationSettings &settings)
+{
+    QCACoherenceOption option;
+    option.T = settings.temperatureK;
+    option.relaxation = settings.relaxationFs * 1e-15;
+    return option;
+}
+
+template<typename Algorithm, typename Options>
+auto runExhaustive(const std::string &path, Result &result, Options options)
+{
+    QCADesign design;
+    loadSimulationDesign(path, design);
+    VectorTable vectors;
+    Algorithm algorithm(options);
+    algorithm.run(design, vectors, result, SimulationMode::Exhaustive);
+    if constexpr (std::is_same_v<Algorithm, AcceleratedBistableAlgorithm> ||
+                  std::is_same_v<Algorithm, AcceleratedCoherenceAlgorithm>)
+        return algorithm.statistics();
 }
 
 // startWorkerOperation connects its idle-state update first. Deliver results on
@@ -165,6 +214,26 @@ QColor energyHeatColor(double normalized)
 
 SimulationManager::SimulationManager(QObject *parent) : QObject(parent) {
     qRegisterMetaType<EnergyReport>();
+}
+
+void SimulationManager::setSimulationSettings(const SimulationSettings &settings)
+{
+    if (!std::isfinite(settings.temperatureK) || settings.temperatureK < 0.01 ||
+        !std::isfinite(settings.relaxationFs) || settings.relaxationFs < 0.25)
+        throw std::invalid_argument("Coherence simulation requires at least 0.01 K and 0.25 fs.");
+    if (settings.samples < 1 || settings.samples > 1000000 ||
+        settings.maxIterations < 1 || settings.maxIterations > 100000 ||
+        !std::isfinite(settings.tolerance) || settings.tolerance < 1e-8 || settings.tolerance > 0.1)
+        throw std::invalid_argument("Invalid bistable sample count, iteration limit or convergence tolerance.");
+
+    std::lock_guard<std::mutex> lock(settingsMutex);
+    settings_ = settings;
+}
+
+SimulationSettings SimulationManager::simulationSettings() const
+{
+    std::lock_guard<std::mutex> lock(settingsMutex);
+    return settings_;
 }
 
 void SimulationManager::disposeWhenIdle()
@@ -217,91 +286,26 @@ void SimulationManager::startWorkerOperation(const QString &title,
     thread->start();
 }
 
-void SimulationManager::bistableSim(const std::string &fname, Result &result) {
-    QCADesign design;
-    VectorTable vector_table;
-    // Result result;
-    QVector<std::string> inames;
-    QVector<std::string> onames;
-    loadSimulationDesign(fname, design);
-    QCABistableOption option;
-
-    BistableAlgorithm algorithm(option);
-    algorithm.run(design, vector_table, result, SimulationMode::Exhaustive, inames.toStdVector(), onames.toStdVector());
+void SimulationManager::bistableSim(const std::string &fname, Result &result)
+{
+    runExhaustive<BistableAlgorithm>(fname, result, bistableOptions(simulationSettings()));
 }
 
 AcceleratedBistableStatistics SimulationManager::acceleratedBistableSim(
-        const std::string &fname, Result &result) {
-    QCADesign design;
-    VectorTable vector_table;
-    QVector<std::string> inames;
-    QVector<std::string> onames;
-    loadSimulationDesign(fname, design);
-
-    QCABistableOption option;
-    AcceleratedBistableAlgorithm algorithm(option);
-    algorithm.run(design, vector_table, result, SimulationMode::Exhaustive,
-                  inames.toStdVector(), onames.toStdVector());
-    return algorithm.statistics();
+        const std::string &fname, Result &result)
+{
+    return runExhaustive<AcceleratedBistableAlgorithm>(fname, result, bistableOptions(simulationSettings()));
 }
 
-void SimulationManager::bistableSimWithSelective(const std::string &fname, const std::string &vfname, Result &result) {
-    
-    QCADesign design;
-    loadSimulationDesign(fname, design);
-
-    QCABistableOption option;
-    VectorTable vector_table;
-
-    if (!parse_vector_table(vfname, vector_table)) {
-        throw std::runtime_error("Unable to parse vector table file");
-    }
-
-    BistableAlgorithm algo(option);
-    algo.run(design, vector_table, result, SimulationMode::Selective);
-}
-
-void SimulationManager::coherenceSim(const std::string &fname, Result &result) {
-    QCADesign design;
-    VectorTable vector_table;
-    // Result result;
-    QVector<std::string> inames;
-    QVector<std::string> onames;
-    loadSimulationDesign(fname, design);
-    QCACoherenceOption option;
-
-    CoherenceAlgorithm algorithm(option);
-    algorithm.run(design, vector_table, result, SimulationMode::Exhaustive, inames.toStdVector(), onames.toStdVector());
+void SimulationManager::coherenceSim(const std::string &fname, Result &result)
+{
+    runExhaustive<CoherenceAlgorithm>(fname, result, coherenceOptions(simulationSettings()));
 }
 
 AcceleratedCoherenceStatistics SimulationManager::acceleratedCoherenceSim(
-        const std::string &fname, Result &result) {
-    QCADesign design;
-    VectorTable vector_table;
-    QVector<std::string> inames;
-    QVector<std::string> onames;
-    loadSimulationDesign(fname, design);
-
-    QCACoherenceOption option;
-    AcceleratedCoherenceAlgorithm algorithm(option);
-    algorithm.run(design, vector_table, result, SimulationMode::Exhaustive,
-                  inames.toStdVector(), onames.toStdVector());
-    return algorithm.statistics();
-}
-
-void SimulationManager::coherenceSimWithSelective(const std::string &fname, const std::string &vfname, Result &result) {
-    QCADesign design;
-    loadSimulationDesign(fname, design);
-
-    QCACoherenceOption option;
-    VectorTable vector_table;
-
-    if (!parse_vector_table(vfname, vector_table)) {
-        throw std::runtime_error("Unable to parse vector table file");
-    }
-
-    CoherenceAlgorithm algo(option);
-    algo.run(design, vector_table, result, SimulationMode::Selective);
+        const std::string &fname, Result &result)
+{
+    return runExhaustive<AcceleratedCoherenceAlgorithm>(fname, result, coherenceOptions(simulationSettings()));
 }
 
 EnergyRunInfo SimulationManager::energyAnalysis(const std::string &fname, Result &result,
@@ -315,6 +319,8 @@ EnergyRunInfo SimulationManager::energyAnalysis(const std::string &fname, Result
 
     const auto info = previewEnergyRun(settings, cellCount);
     EnergyAnalysisOption option;
+    option.T = info.temperatureK;
+    option.relaxation = info.relaxationFs * 1e-15;
     option.time_step = info.timeStep;
     option.duration = info.duration;
     option.clock_period = info.clockPeriod;
@@ -364,18 +370,19 @@ void SimulationManager::runEnergyAnalysisForFile(const QString &fileName, const 
                 // Use the same run-options section as the command-line energy report.
                 const auto options = QStringLiteral(
                     "[ENERGY_RUN_OPTIONS]\ntime_step_s=%1\nduration_s=%2\nclock_period_s=%3\n"
-                    "input_period_s=%3\nsimulation_mode=EXHAUSTIVE\n[#ENERGY_RUN_OPTIONS]\n")
+                    "input_period_s=%3\nsimulation_mode=EXHAUSTIVE\n"
+                    "temperature_k=%4\nrelaxation_s=%5\n[#ENERGY_RUN_OPTIONS]\n")
                     .arg(report.info.timeStep, 0, 'g', 12).arg(report.info.duration, 0, 'g', 12)
-                    .arg(report.info.clockPeriod, 0, 'g', 12).toUtf8();
-                if (!writeAnalysisOutput(report.reportFile, "[#ENERGY_ANALYSIS]",
-                         [&](const std::string &path) { result.write_energy_analysis_file(path); }, options)) {
-                    throw std::runtime_error(QObject::tr("Cannot write %1").arg(report.reportFile).toStdString());
-                }
+                    .arg(report.info.clockPeriod, 0, 'g', 12).arg(report.info.temperatureK, 0, 'g', 12)
+                    .arg(report.info.relaxationFs * 1e-15, 0, 'g', 12).toUtf8();
+                writeAnalysisOutput(report.reportFile, [&](std::ostream &stream) {
+                    result.write_energy_analysis(stream);
+                    stream.write(options.constData(), options.size());
+                });
                 if (!result.outputs.empty() && result.clocks.size() == 4 && !result.clocks.front().data.empty()) {
                     const QString waveform = outputBase + "_energy.rst";
-                    if (writeAnalysisOutput(waveform, "[#SIMULATION_OUTPUT]",
-                            [&](const std::string &path) { result.write_text_file(path); }))
-                        report.waveformFile = waveform;
+                    writeWaveform(result, waveform);
+                    report.waveformFile = waveform;
                 }
 
                 if (!self) return;
@@ -510,7 +517,7 @@ void SimulationManager::slotBistableSim() {
     startWorkerOperation(
         tr("Bistable simulation"),
         tr("Running %1").arg(QFileInfo(curFile).fileName()),
-        [self, curFile, resultBasePath, temporaryInputFile]() {
+        [self, curFile, resultBasePath, temporaryInputFile, settings = simulationSettings()]() {
             const TemporarySimulationInputGuard snapshotGuard(temporaryInputFile);
             if (!self) {
                 return;
@@ -520,7 +527,7 @@ void SimulationManager::slotBistableSim() {
                 emit self->operationProgress(QObject::tr("Solving bistable simulation"), -1, 0);
 
                 Result result;
-                self->bistableSim(curFile.toStdString(), result);
+                runExhaustive<BistableAlgorithm>(curFile.toStdString(), result, bistableOptions(settings));
                 const QString outputFileName = resultBasePath + ".rst";
 
                 emit self->operationProgress(QObject::tr("Writing simulation waveform"), -1, 0);
@@ -553,7 +560,7 @@ void SimulationManager::slotAcceleratedBistableSim() {
     startWorkerOperation(
         tr("Accelerated bistable simulation"),
         tr("Running %1").arg(QFileInfo(curFile).fileName()),
-        [self, curFile, resultBasePath, temporaryInputFile]() {
+        [self, curFile, resultBasePath, temporaryInputFile, settings = simulationSettings()]() {
             const TemporarySimulationInputGuard snapshotGuard(temporaryInputFile);
             if (!self) {
                 return;
@@ -565,7 +572,8 @@ void SimulationManager::slotAcceleratedBistableSim() {
 
                 Result result;
                 const AcceleratedBistableStatistics statistics =
-                        self->acceleratedBistableSim(curFile.toStdString(), result);
+                        runExhaustive<AcceleratedBistableAlgorithm>(
+                                curFile.toStdString(), result, bistableOptions(settings));
                 const QString outputFileName = resultBasePath +
                         "_accelerated_bistable.rst";
 
@@ -598,71 +606,78 @@ void SimulationManager::slotAcceleratedBistableSim() {
         });
 }
 
-void SimulationManager::slotSimWithSelective()
+void SimulationManager::runSelectiveSimulation(simon::VectorTable vectors, bool coherence)
 {
-    Typewindow * typewindow = new Typewindow(nullptr, this->lablename);
-    typewindow->setAttribute(Qt::WA_DeleteOnClose);
-    typewindow->show();
-    connect(typewindow, &Typewindow::sendvtnames, this, &SimulationManager::slotSendvtnames);
-}
-
-void SimulationManager::slotSavedinputname(QVector<QString> inputname)
-{
-    this->lablename = inputname;
-}
-
-void SimulationManager::slotSendvtnames(const QString &fileName)
-{
-    this->vtfilenames = fileName;
-}
-
-void SimulationManager::slotBistableSimWithSelective() {
-    QString curFile = curfileName;
+    const QString curFile = curfileName;
     const QString resultBasePath = simulationResultBase(curFile, simulationResultBasePath);
     const QString temporaryInputFile = temporarySimulationInputFile;
-    if (curFile.isEmpty()) {
-        removeTemporarySimulationInput(temporaryInputFile);
-        const QString message = tr("Selective bistable simulation canceled: no circuit file.");
-        emit simulationFailed(message);
-        emit operationFailed(message);
-        return;
-    }
-    QString vframe = vtfilenames;
-    if (vframe.isEmpty()) {
-        removeTemporarySimulationInput(temporaryInputFile);
-        const QString message = tr("Selective bistable simulation canceled: no vector table file.");
-        emit simulationFailed(message);
-        emit operationFailed(message);
-        return;
-    }
-
     QPointer<SimulationManager> self(this);
+
+    // The worker owns a copy of the stimulus at launch. The engine may
+    // reorder its columns to match the physical ports without affecting
+    // the editor, and later edits cannot change an in-flight simulation.
     startWorkerOperation(
-        tr("Selective bistable simulation"),
+        coherence ? tr("Selective coherence simulation") : tr("Selective bistable simulation"),
         tr("Running %1").arg(QFileInfo(curFile).fileName()),
-        [self, curFile, vframe, resultBasePath, temporaryInputFile]() {
+        [self, curFile, resultBasePath, temporaryInputFile, coherence,
+         settings = simulationSettings(), vectors = std::move(vectors)]() mutable {
             const TemporarySimulationInputGuard snapshotGuard(temporaryInputFile);
-            if (!self) {
+            if (!self) return;
+            if (curFile.isEmpty()) {
+                publishFailure(self, coherence
+                    ? tr("Selective coherence simulation canceled: no circuit file.")
+                    : tr("Selective bistable simulation canceled: no circuit file."));
                 return;
             }
-
             try {
-                emit self->operationProgress(QObject::tr("Solving selective bistable simulation"), -1, 0);
+                emit self->operationProgress(coherence
+                    ? tr("Solving selective coherence simulation")
+                    : tr("Solving selective bistable simulation"), -1, 0);
 
+                // A table loaded from .vt has already been checked by the
+                // parser. Apply the same binary constraint to direct edits.
+                for (const auto &row : vectors.test_vectors) {
+                    if (std::any_of(row.begin(), row.end(), [](int bit) { return bit != 0 && bit != 1; }))
+                        throw std::invalid_argument(tr("Input vectors must contain only 0 and 1.").toStdString());
+                }
+
+                QCADesign design;
+                loadSimulationDesign(curFile.toStdString(), design);
                 Result result;
-                self->bistableSimWithSelective(curFile.toStdString(), vframe.toStdString(), result);
+                const auto run = [&](auto &engine) {
+                    // Each vector must be visited by the input generator at
+                    // least once. Check solver steps before trace decimation.
+                    engine.initialize_sample_size();
+                    if (vectors.test_vectors.size() > engine.number_of_samples)
+                        throw std::invalid_argument(
+                            tr("%1 vectors exceed the %2 available simulation steps. Use fewer vectors.")
+                                .arg(vectors.test_vectors.size()).arg(engine.number_of_samples).toStdString());
+                    engine.run(design, vectors, result, SimulationMode::Selective);
+                };
+                if (coherence) {
+                    auto option = coherenceOptions(settings);
+                    CoherenceAlgorithm engine(option);
+                    run(engine);
+                } else {
+                    auto option = bistableOptions(settings);
+                    BistableAlgorithm engine(option);
+                    run(engine);
+                }
+
                 const QString outputFileName = resultBasePath + ".rst";
-
-                emit self->operationProgress(QObject::tr("Writing simulation waveform"), -1, 0);
+                emit self->operationProgress(tr("Writing simulation waveform"), -1, 0);
                 writeWaveform(result, outputFileName);
-
-                publishWaveform(self, outputFileName, QObject::tr("Selective bistable simulation completed: %1").arg(outputFileName));
+                publishWaveform(self, outputFileName, (coherence
+                    ? tr("Selective coherence simulation completed: %1")
+                    : tr("Selective bistable simulation completed: %1")).arg(outputFileName));
             } catch (const std::exception &e) {
-                const QString message = QObject::tr("Selective bistable simulation failed: %1").arg(e.what());
-                publishFailure(self, message);
+                publishFailure(self, (coherence
+                    ? tr("Selective coherence simulation failed: %1")
+                    : tr("Selective bistable simulation failed: %1")).arg(QString::fromUtf8(e.what())));
             } catch (...) {
-                const QString message = QObject::tr("Selective bistable simulation failed.");
-                publishFailure(self, message);
+                publishFailure(self, coherence
+                    ? tr("Selective coherence simulation failed.")
+                    : tr("Selective bistable simulation failed."));
             }
         });
 }
@@ -683,7 +698,7 @@ void SimulationManager::slotCoherenceSim() {
     startWorkerOperation(
         tr("Coherence simulation"),
         tr("Running %1").arg(QFileInfo(curFile).fileName()),
-        [self, curFile, resultBasePath, temporaryInputFile]() {
+        [self, curFile, resultBasePath, temporaryInputFile, settings = simulationSettings()]() {
             const TemporarySimulationInputGuard snapshotGuard(temporaryInputFile);
             if (!self) {
                 return;
@@ -693,7 +708,7 @@ void SimulationManager::slotCoherenceSim() {
                 emit self->operationProgress(QObject::tr("Solving coherence simulation"), -1, 0);
 
                 Result result;
-                self->coherenceSim(curFile.toStdString(), result);
+                runExhaustive<CoherenceAlgorithm>(curFile.toStdString(), result, coherenceOptions(settings));
                 const QString outputFileName = resultBasePath + ".rst";
 
                 emit self->operationProgress(QObject::tr("Writing simulation waveform"), -1, 0);
@@ -726,7 +741,7 @@ void SimulationManager::slotAcceleratedCoherenceSim() {
     startWorkerOperation(
         tr("Accelerated coherence simulation"),
         tr("Running %1").arg(QFileInfo(curFile).fileName()),
-        [self, curFile, resultBasePath, temporaryInputFile]() {
+        [self, curFile, resultBasePath, temporaryInputFile, settings = simulationSettings()]() {
             const TemporarySimulationInputGuard snapshotGuard(temporaryInputFile);
             if (!self) {
                 return;
@@ -738,7 +753,8 @@ void SimulationManager::slotAcceleratedCoherenceSim() {
 
                 Result result;
                 const AcceleratedCoherenceStatistics statistics =
-                        self->acceleratedCoherenceSim(curFile.toStdString(), result);
+                        runExhaustive<AcceleratedCoherenceAlgorithm>(
+                                curFile.toStdString(), result, coherenceOptions(settings));
                 const QString outputFileName = resultBasePath +
                         "_accelerated_coherence.rst";
 
@@ -768,57 +784,6 @@ void SimulationManager::slotAcceleratedCoherenceSim() {
             } catch (...) {
                 const QString message = QObject::tr(
                         "Accelerated coherence simulation failed.");
-                publishFailure(self, message);
-            }
-        });
-}
-
-void SimulationManager::slotCoherenceSimWithSelective() {
-    QString curFile = curfileName;
-    const QString resultBasePath = simulationResultBase(curFile, simulationResultBasePath);
-    const QString temporaryInputFile = temporarySimulationInputFile;
-    if (curFile.isEmpty()) {
-        removeTemporarySimulationInput(temporaryInputFile);
-        const QString message = tr("Selective coherence simulation canceled: no circuit file.");
-        emit simulationFailed(message);
-        emit operationFailed(message);
-        return;
-    }
-    QString vframe = vtfilenames;
-    if (vframe.isEmpty()) {
-        removeTemporarySimulationInput(temporaryInputFile);
-        const QString message = tr("Selective coherence simulation canceled: no vector table file.");
-        emit simulationFailed(message);
-        emit operationFailed(message);
-        return;
-    }
-
-    QPointer<SimulationManager> self(this);
-    startWorkerOperation(
-        tr("Selective coherence simulation"),
-        tr("Running %1").arg(QFileInfo(curFile).fileName()),
-        [self, curFile, vframe, resultBasePath, temporaryInputFile]() {
-            const TemporarySimulationInputGuard snapshotGuard(temporaryInputFile);
-            if (!self) {
-                return;
-            }
-
-            try {
-                emit self->operationProgress(QObject::tr("Solving selective coherence simulation"), -1, 0);
-
-                Result result;
-                self->coherenceSimWithSelective(curFile.toStdString(), vframe.toStdString(), result);
-                const QString outputFileName = resultBasePath + ".rst";
-
-                emit self->operationProgress(QObject::tr("Writing simulation waveform"), -1, 0);
-                writeWaveform(result, outputFileName);
-
-                publishWaveform(self, outputFileName, QObject::tr("Selective coherence simulation completed: %1").arg(outputFileName));
-            } catch (const std::exception &e) {
-                const QString message = QObject::tr("Selective coherence simulation failed: %1").arg(e.what());
-                publishFailure(self, message);
-            } catch (...) {
-                const QString message = QObject::tr("Selective coherence simulation failed.");
                 publishFailure(self, message);
             }
         });

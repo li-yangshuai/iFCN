@@ -80,11 +80,13 @@ void checkCompactDialog()
 
     // Repeatedly shrink and restore. Include the logical area left after
     // window decorations on a 640 x 480 desktop.
-    for (const auto size : {QSize(800, 600), QSize(640, 480), QSize(612, 424), QSize(800, 600)}) {
+    for (const auto size : {QSize(924, 616), QSize(800, 600), QSize(640, 480), QSize(612, 424), QSize(924, 616)}) {
         dialog.resize(size);
         QApplication::processEvents();
         assert(dialog.size() == size && UiScale::percent() == 150);
-        assert(dialog.font().pointSizeF() == UiScale::uiFont(UiScale::workspacePercent(size)).pointSizeF());
+        const bool desktop = size.width() >= 900;
+        assert(dialog.font().pixelSize() >= (desktop ? 15 : 12));
+        assert(source->font().pixelSize() == dialog.font().pixelSize());
         for (auto method : LayoutMethods::all) {
             const bool sequential = method == LayoutMethod::RegisterCut || method == LayoutMethod::CyclicFeedback;
             family->setCurrentIndex(sequential ? 1 : 0);
@@ -97,8 +99,18 @@ void checkCompactDialog()
             assert(exposed(source) && source->currentText().endsWith(file));
             assert(exposed(family) && exposed(choice) && exposed(run));
             assert(!scroll->horizontalScrollBar()->isVisible() && !scroll->verticalScrollBar()->isVisible());
-            if (method == LayoutMethod::Heuristic)
+            if (method == LayoutMethod::Heuristic) {
                 assert(exposed(dialog.findChild<QSpinBox *>("gridBudgetSeconds")));
+                const auto previews = dialog.findChildren<QToolButton *>("clockPreview");
+                assert(previews.size() == 3);
+                for (auto *preview : previews) {
+                    assert(exposed(preview) && !preview->icon().isNull());
+                    const int side = preview->iconSize().width();
+                    assert(side >= (desktop ? 96 : 64));
+                    assert(preview->width() >= side);
+                    assert(preview->height() >= side + preview->fontMetrics().height());
+                }
+            }
             if (method == LayoutMethod::CyclicFeedback) {
                 assert(exposed(dialog.findChild<QCheckBox *>("alignStateOutputs")));
                 candidates->setText("3");
@@ -315,6 +327,19 @@ void checkSourceAndLauncher(const QString &path)
     auto *editor = qobject_cast<MainWindow *>(tabs->currentWidget());
     auto *family = editor->view->findChild<QTabBar *>("startCircuitFamily");
     checkFamily(editor->view, family, false);
+    const QStringList scales{"≤ 30 nodes", "119 nodes*", "≤ 237 nodes", "≤ 237 nodes",
+                             "119 nodes*", "48 nodes*", "32 nodes*"};
+    for (size_t i = 0; i < LayoutMethods::all.size(); ++i) {
+        auto *choice = methodButton(editor->view, LayoutMethods::all[i]);
+        for (auto *id : {"methodHint", "methodLayout", "methodScale"}) {
+            auto *label = choice->findChild<QLabel *>(id);
+            assert(label && !label->isHidden() && !label->text().isEmpty());
+            assert(choice->accessibleDescription().contains(label->text()));
+        }
+        assert(choice->findChild<QLabel *>("methodScale")->text() == scales.at(i));
+    }
+    auto *note = methodButton(editor->view, LayoutMethod::Heuristic)->parentWidget()->findChild<QLabel *>("methodScaleNote");
+    assert(note && note->text().contains("recommended"));
     const auto checkOrder = [&] {
         QPoint previous(-1, -1);
         for (const auto method : LayoutMethods::combinational) {
@@ -327,17 +352,30 @@ void checkSourceAndLauncher(const QString &path)
     auto *fixed = methodButton(editor->view, LayoutMethod::Fixed2DDWave);
     auto *compact = methodButton(editor->view, LayoutMethod::MaxCompaction2DDWave);
     auto *title = compact->findChild<QLabel *>("methodTitle");
-    for (QSize size : {QSize(1366, 768), QSize(1100, 720)}) {
+    for (QSize size : {QSize(1366, 768), QSize(1024, 600), QSize(740, 520), QSize(1100, 720)}) {
         window.resize(size);
         QApplication::processEvents();
         checkFamily(editor->view, family, false);
         checkOrder();
         assert(title->width() >= title->sizeHint().width());
+        for (auto method : LayoutMethods::combinational) {
+            auto *choice = methodButton(editor->view, method);
+            QList<QRect> previous;
+            for (auto *id : {"methodTitle", "methodHint", "methodLayout", "methodScale"}) {
+                auto *label = choice->findChild<QLabel *>(id);
+                assert(label->isVisible() && choice->rect().contains(label->geometry()));
+                for (auto rect : previous) assert(!rect.intersects(label->geometry()));
+                previous.append(label->geometry());
+            }
+        }
     }
     checkLaunch(LayoutMethod::MaxCompaction2DDWave, false, [&] { compact->click(); });
     family->setCurrentIndex(1);
     QApplication::processEvents();
     checkFamily(editor->view, family, true);
+    assert(!note->isVisible());
+    auto *seqNote = methodButton(editor->view, LayoutMethod::RegisterCut)->parentWidget()->findChild<QLabel *>("methodScaleNote");
+    assert(seqNote && seqNote->isVisible() && seqNote->text().contains("16 register"));
     for (auto method : LayoutMethods::sequential)
         checkLaunch(method, false, [&] { methodButton(editor->view, method)->click(); });
     window.resize(1500, 900);

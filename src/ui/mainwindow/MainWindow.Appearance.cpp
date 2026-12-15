@@ -24,7 +24,23 @@
 
 namespace {
 constexpr int toolIconSize = 26;
-constexpr int activityIconSize = 31;
+constexpr int activityIconSize = 24;
+
+// Work in logical pixels so a high-DPI display and a small window with
+// the same usable area get the same controls. Keep document text separate.
+bool compactControls(QSize area)
+{
+    return area.width() < 1800 || area.height() < 950;
+}
+
+int controlScale(QSize area, int scale)
+{
+    if (area.width() < 560) return qMin(74, scale);
+    if (area.width() < 1160 || area.height() < 690) return qBound(70, qRound(scale * 0.84), 94);
+    if (area.width() < 1460 || area.height() < 810) return qBound(70, qRound(scale * 0.90), 106);
+    if (compactControls(area)) return qBound(70, qRound(scale * 0.96), 118);
+    return scale;
+}
 
 // Make every panel reachable even when the window is short at high zoom.
 class ActivityBar final : public QToolBar {
@@ -32,13 +48,13 @@ public:
     using QToolBar::QToolBar;
     void fitButtons()
     {
-        const int scale = UiScale::workspacePercent(window()->size());
-        const bool compact = window()->width() < 900;
-        const int width = UiScale::px(compact ? 38 : 48, scale);
+        const int scale = controlScale(parentWidget()->size(), UiScale::workspacePercent(window()->size()));
+        const bool compact = compactControls(parentWidget()->size());
+        const int width = qMax(30, UiScale::px(compact ? 38 : 44, scale));
         const int count = actions().size() - 1; // Exclude the expanding spacer.
         if (count <= 0) return;
         const int height = qBound(20, (this->height() - UiScale::px(12, scale)) / count, width);
-        const int icon = qMin(UiScale::px(compact ? 25 : activityIconSize, scale), height - 5);
+        const int icon = qMin(qMax(16, UiScale::px(compact ? 21 : activityIconSize, scale)), height - 5);
         setFixedWidth(width + 1);
         setIconSize(QSize(icon, icon));
         for (auto *action : actions()) {
@@ -54,7 +70,7 @@ protected:
     }
 };
 
-QIcon svgIcon(const QString &drawing, int size)
+QPixmap svgPixmap(const QString &drawing, int size)
 {
     const QString svg = QStringLiteral(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' "
@@ -66,6 +82,12 @@ QIcon svgIcon(const QString &drawing, int size)
     QPainter painter(&image);
     renderer.render(&painter, QRectF(0, 0, size, size));
     painter.end();
+    return image;
+}
+
+QIcon svgIcon(const QString &drawing, int size)
+{
+    auto image = svgPixmap(drawing, size);
     QIcon result(image);
     // Fusion's automatic disabled tint is close to the normal icon on dark toolbars.
     QPainter fade(&image);
@@ -85,6 +107,26 @@ QIcon symbol(const char *path, int size)
 void icon(QAction *action, const char *path, int size = toolIconSize)
 {
     UiScale::onChanged(action, [=] { action->setIcon(symbol(path, UiScale::px(size))); });
+}
+
+// Several panels may be open together. Distinguish them with the glyph
+// colour so adjacent checked buttons do not form one long selection bar.
+void panelIcon(QAction *action, const char *path)
+{
+    UiScale::onChanged(action, [=] {
+        const int size = UiScale::px(activityIconSize);
+        const bool dark = UiScale::isDark();
+        const auto glyph = [=](const QString &color) {
+            return svgPixmap(QStringLiteral("<path fill='none' stroke='%1' d='%2'/>")
+                           .arg(color, path), size);
+        };
+        QIcon result(glyph(dark ? "#858d9c" : "#75808e"));
+        result.addPixmap(glyph(dark ? "#c2c9d5" : "#46576b"), QIcon::Normal, QIcon::On);
+        const auto hover = glyph(dark ? "#f0f3f8" : "#142b49");
+        for (auto state : {QIcon::On, QIcon::Off})
+            result.addPixmap(hover, QIcon::Active, state);
+        action->setIcon(result);
+    });
 }
 }
 
@@ -123,6 +165,8 @@ void MainWindow::createAppearanceControls()
     icon(toggleClockGridAction, "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0M12 6v6l4 3");
     UiScale::onChanged(this, [this] {
         const int size = UiScale::px(toolIconSize);
+        workspaceEncodeButton->setIcon(symbol("M7 3H3v18h4M17 3h4v18h-4M7 8h3v3H7zM14 8h3v3h-3zM7 14h3v3H7zM14 14h3v3h-3z", size));
+        workspaceStructureButton->setIcon(symbol("M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10", size));
         selectModeButton->setIcon(symbol("M5 2l15 12-8 1-4 7z", size));
         insertModeButton->setIcon(symbol("M3 3h12v12H3zM12 18h10M17 13v10", size));
         dragModeButton->setIcon(symbol("M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4", size));
@@ -159,11 +203,22 @@ void MainWindow::createAppearanceControls()
 
     auto *activity = new ActivityBar(tr("Activity Bar"), this);
     activity->setObjectName("activityBar");
+    // Reset the default toolbar inset before Qt positions the fixed-width buttons.
     activity->setStyleSheet("QToolBar { padding: 0; spacing: 1px; }");
     activity->setMovable(false);
     activity->setFloatable(false);
     addToolBar(Qt::LeftToolBarArea, activity);
-    auto addPanel = [this, panels, activity](QString name, QString title, QWidget *widget,
+    // Only the most recently requested inspector overrides an automatic fold.
+    // The other panels keep their preferences and reopen when space returns.
+    const auto fitPanel = [this](QWidget *panel, bool opening) {
+        if (opening) {
+            for (auto *dock : {circuitSchematicDock, phaseCodecDock, layoutInfoDock, structure3DDock})
+                if (dock != panel) dock->setProperty("forceCompact", false);
+        }
+        panelsNeedLayout = true;
+        adaptWorkspace();
+    };
+    auto addPanel = [this, panels, activity, fitPanel](QString name, QString title, QWidget *widget,
                                              const char *path = nullptr, QDialog **floating = nullptr) {
         auto *action = panels->addAction(title);
         action->setObjectName("panel_" + name);
@@ -176,7 +231,7 @@ void MainWindow::createAppearanceControls()
         panelActions << action;
         if (path) {
             if (qobject_cast<QDockWidget *>(widget)) toolsMenu->addAction(action);
-            icon(action, path, activityIconSize);
+            panelIcon(action, path);
             activity->addAction(action);
         }
         const auto show = [this, widget, floating](bool visible) {
@@ -201,16 +256,18 @@ void MainWindow::createAppearanceControls()
         action->setProperty("panel", QVariant::fromValue(widget));
         if (!initial) show(false);
         connect(action, &QAction::toggled, this, show);
-        connect(action, &QAction::triggered, this, [key, name, widget, this](bool visible) {
+        connect(action, &QAction::triggered, this, [key, name, widget, this, fitPanel](bool visible) {
             widget->setProperty("pinnedOpen", visible);
             widget->setProperty("forceCompact", visible && !widget->property("hadSpace").toBool());
             UiScale::settings().setValue(key, visible);
+            if (widget == toolBox || qobject_cast<QDockWidget *>(widget)) fitPanel(widget, visible);
             for (auto *widget : QApplication::allWidgets()) {
                 auto *editor = qobject_cast<MainWindow *>(widget);
                 if (!editor || editor == this) continue;
                 for (auto *other : editor->panelActions) {
                     if (other->data().toString() != name) continue;
                     auto *panel = other->property("panel").value<QWidget *>();
+                    if (!visible) panel->setProperty("forceCompact", false);
                     if (panel->property("autoFolded").toBool()) {
                         // A different tab may have less room for this panel.
                         if (!visible) panel->setProperty("autoFolded", false);
@@ -246,10 +303,19 @@ void MainWindow::createAppearanceControls()
     addPanel("layout", tr("Layout Info"), layoutInfoDock, "M3 3h18v18H3zM3 9h18M3 15h18M10 9v12", &layoutInfoFloatWindow);
     addPanel("phase", tr("Phase Codes"), phaseCodecDock, "M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0M12 5v7l4 3", &phaseCodecFloatWindow);
     addPanel("structure", tr("3D Structure"), structure3DDock, "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10", &structure3DFloatWindow);
+    // Tools can open these panels directly, bypassing the activity bar.
+    const auto reveal = [fitPanel](QDockWidget *dock) {
+        if (!dock->widget() || dock->property("hadSpace").toBool()) return;
+        dock->setProperty("forceCompact", true);
+        fitPanel(dock, true);
+    };
+    connect(encodeClockPhasesAction, &QAction::triggered, this, [this, reveal] { reveal(phaseCodecDock); });
+    connect(viewStructureAction, &QAction::triggered, this, [this, reveal] { reveal(structure3DDock); });
+    connect(phaseCodec3DButton, &QToolButton::clicked, this, [this, reveal] { reveal(structure3DDock); });
     auto *space = new QWidget;
     space->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     activity->addWidget(space);
-    icon(preferences, "M3 6h4m5 0h9M3 12h10m5 0h3M3 18h4m5 0h9M7 4h5v4H7zM13 10h5v4h-5zM7 16h5v4H7z", activityIconSize);
+    panelIcon(preferences, "M3 6h4m5 0h9M3 12h10m5 0h3M3 18h4m5 0h9M7 4h5v4H7zM13 10h5v4h-5zM7 16h5v4H7z");
     activity->addAction(preferences);
     connect(preferences, &QAction::triggered, this, [this] {
         PreferencesDialog dialog(this, panelActions);
@@ -371,13 +437,11 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
     if (workspaceWidth == width() && workspaceHeight == height() && workspaceZoom == zoom
         && !panelsNeedLayout && !refreshStyle) return;
     const int scale = UiScale::workspacePercent(window()->size());
-    const auto barScale = [](int w, int zoom) {
-        return w < 560 ? qMin(74, zoom) : zoom;
-    };
-    const int toolbarScale = barScale(width(), scale);
+    const int toolbarScale = controlScale(size(), scale);
+    const QSize previousSize(workspaceWidth, workspaceHeight);
+    const int previousToolbarScale = controlScale(previousSize, workspaceScale);
     const bool rescaled = refreshStyle || zoom != workspaceZoom || scale != workspaceScale
-                          || (width() < 900) != (workspaceWidth < 900);
-    const int previousToolbarScale = barScale(workspaceWidth, workspaceScale);
+                          || toolbarScale != previousToolbarScale || compactControls(size()) != compactControls(previousSize);
     const int previousToolbarRoom = workspaceWidth * 100 / qMax(80, previousToolbarScale);
     workspaceWidth = width();
     workspaceHeight = height();
@@ -386,18 +450,18 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
     const auto px = [scale](int value) { return UiScale::px(value, scale); };
     // The library is a compact palette. Its repeated tiles should not take
     // the same share of the canvas as the main toolbar at large window zoom.
-    const int libraryScale = qMin(scale, 110);
+    const int libraryScale = qMin(toolbarScale, 110);
     const auto tile = [libraryScale](int value) { return UiScale::px(value, libraryScale); };
     if (rescaled) {
         auto *activity = findChild<QToolBar *>("activityBar");
         if (activity) static_cast<ActivityBar *>(activity)->fitButtons();
         for (auto *button : buttonGroup->buttons()) {
-            button->setIconSize(QSize(tile(22), tile(22)));
+            const int side = qMax(16, tile(22));
+            button->setIconSize(QSize(side, side));
         }
         for (auto *button : clockSchemeGroup->buttons()) {
             button->setIconSize(QSize(tile(39), tile(39)));
         }
-        toolBox->setMinimumWidth(qMax(78, tile(98)));
         splitter->setHandleWidth(qMax(4, px(5)));
         verilogSourceDock->setMinimumWidth(px(160));
         auto *zoomButton = customStatusBar->findChild<QToolButton *>("windowZoom");
@@ -405,13 +469,24 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
             ? tr("Window zoom %1% · Adapted to %2% for this window. Click to reset.").arg(zoom).arg(scale)
             : tr("Reset interface zoom to 100%"));
     }
-    arrangePanels(scale, rescaled);
-    // At minimum zoom the font still has an 8 pt floor.
+    // Control spacing can shrink farther than the text on very small screens.
     const int toolbarRoom = width() * 100 / qMax(toolbarScale, 80);
     // At very small logical resolutions leave the commands and shortcuts
     // in their menus. Keep the placement and clock tools inline.
     const bool minimal = width() < 480;
     const bool showFiles = width() >= 620;
+    const bool minimalChanged = minimal != (previousSize.width() < 480);
+    if (rescaled || minimalChanged) {
+        // On very small logical displays even a single inspector has to
+        // share its width with the canvas and activity bar.
+        const auto compactDock = minimal ? QStringLiteral(
+            "QToolButton { padding: 1px 0; min-height: 16px; }"
+            "QComboBox { min-height: 16px; padding: 1px 3px; }") : QString();
+        for (auto *dock : {phaseCodecDock, structure3DDock, circuitSchematicDock})
+            if (dock->styleSheet() != compactDock) dock->setStyleSheet(compactDock);
+        phaseCodecTable->setMinimumHeight(minimal ? 28 : 0);
+        phaseCodec3DButton->setText(minimal ? QStringLiteral("3D") : tr("3D View"));
+    }
     if (minimal == workspaceTool->actions().contains(undoAction)) {
         const QList<QAction *> history{undoAction, redoAction};
         const QList<QAction *> layers{addLayerAction, deleteLayerAction};
@@ -430,18 +505,20 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         if (showFiles) workspaceTool->insertActions(workspaceTool->actions().first(), files);
         else for (auto *action : files) workspaceTool->removeAction(action);
     }
-    const bool compact = toolbarRoom < 1450;
-    const bool dense = toolbarRoom < 900;
+    const bool compact = toolbarRoom < 1450 || compactControls(size());
+    const bool dense = toolbarRoom < 900 || width() < 800;
+    const bool narrow = width() < 560;
     const bool shortLayer = width() < 720;
-    const bool toolbarChanged = toolbarScale != previousToolbarScale
-                             || shortLayer != layerComboBox->property("shortLayer").toBool()
-                             || compact != (previousToolbarRoom < 1450)
-                             || dense != (previousToolbarRoom < 900);
+    const bool toolbarChanged = minimalChanged || shortLayer != layerComboBox->property("shortLayer").toBool()
+                             || narrow != (previousSize.width() < 560)
+                             || (toolbarRoom < 1450) != (previousToolbarRoom < 1450)
+                             || dense != (previousToolbarRoom < 900 || previousSize.width() < 800);
     if (rescaled || toolbarChanged) {
         const auto px = [toolbarScale](int value) { return UiScale::px(value, toolbarScale); };
-        const int side = dense ? qMin(px(20), 18) : px(compact ? 24 : toolIconSize);
+        const int side = dense ? qBound(16, px(20), 18) : qMax(18, px(compact ? 22 : toolIconSize));
         workspaceTool->setIconSize(QSize(side, side));
-        for (auto *button : {selectModeButton, insertModeButton, dragModeButton})
+        for (auto *button : {selectModeButton, insertModeButton, dragModeButton,
+                             workspaceEncodeButton, workspaceStructureButton})
             button->setIconSize(QSize(side, side));
         for (auto *action : workspaceTool->actions())
             if (action->isSeparator()) action->setVisible(!dense);
@@ -453,13 +530,17 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         const int layerWidth = metrics.horizontalAdvance(shortLayer ? tr("Main") : tr("Main Cell Layer")) + px(38);
         layerComboBox->setMinimumWidth(qMin(px(126), layerWidth));
         layerComboBox->setMaximumWidth(dense ? layerWidth : px(compact ? 156 : 178));
-        const int clockWidth = metrics.horizontalAdvance(clockComboBox->itemText(0)) + px(24) + 26;
+        // At reduced zoom the style still reserves space for the phase
+        // swatch. Keep the last digit clear of the drop-down arrow.
+        const int swatch = qMax(12, px(14));
+        clockComboBox->setIconSize(QSize(swatch, swatch));
+        const int clockWidth = metrics.horizontalAdvance(clockComboBox->itemText(0)) + swatch + px(25) + 12;
         clockComboBox->setMinimumWidth(clockWidth);
         clockComboBox->setMaximumWidth(qMax(clockWidth, px(dense ? 100 : compact ? 114 : 136)));
-        const auto sheet = compact ? UiScale::style(
+        auto sheet = compact ? UiScale::style(
             "QToolBar { spacing: 1px; padding: 2px; }"
             "QToolBar QToolButton { padding: 0; }"
-            "QToolBar QToolButton#moreLayoutTools { padding: 0 18px 0 4px; }"
+            "QToolBar QCheckBox#workspaceIoContractCheckBox { padding: 0 2px; }"
             "QToolBar QToolButton#clockZoneButton { padding: 0 15px 0 2px; }"
             "QToolBar QToolButton#clockZoneButton::menu-button { width: 14px; }"
             "QToolBar QToolButton#primaryAlgorithmButton { padding: 2px 14px 2px 6px; }"
@@ -467,16 +548,25 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
             "QToolBar QComboBox::drop-down { width: 18px; }"
             "QToolBar QToolButton, QToolBar QComboBox { min-height: 18px; }"
             "QToolBar QComboBox { padding: 2px 3px; }", toolbarScale) : QString();
+        if (narrow) {
+            // At 480 logical pixels keep Undo, the layer controls and all
+            // three utilities on the same row. Preserve the icon sizes.
+            sheet += QStringLiteral(
+                "QToolBar { spacing: 0; padding: 1px 0; }"
+                "QToolBar QToolButton { border-left: 0; border-right: 0; }"
+                "QToolBar QCheckBox#workspaceIoContractCheckBox { padding: 0; spacing: 2px; }");
+        }
         if (workspaceTool->styleSheet() != sheet) workspaceTool->setStyleSheet(sheet);
     }
     // Set fonts after stylesheets, since polishing a new tab can restore
     // the application's full-size font on tool buttons and combo boxes.
     if (rescaled || toolbarChanged) {
         const auto text = UiScale::uiFont(scale);
-        const auto toolbarFont = UiScale::uiFont(toolbarScale);
-        const auto libraryFont = UiScale::font(10, libraryScale);
+        const auto toolText = UiScale::uiFont(toolbarScale);
         setFont(text);
-        toolBox->setFont(libraryFont);
+        toolBox->setFont(toolText);
+        workspaceTool->setFont(toolText);
+        customStatusBar->setFont(text);
         // A stylesheet can block parent font inheritance. Only resize this
         // workspace's controls, leaving separate dialogs and scene text alone.
         const auto menuStyle = (scale < zoom || scale < 100) ? UiScale::style(
@@ -491,16 +581,19 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
                 menu->setFont(text);
                 continue;
             }
-            if (control->window() != window() || control == phaseCodecTable) continue;
+            if (control->window() != window()) continue;
             if (qobject_cast<QAbstractButton *>(control) || qobject_cast<QLabel *>(control)
                 || qobject_cast<QComboBox *>(control) || qobject_cast<QLineEdit *>(control)
                 || qobject_cast<QTabBar *>(control) || qobject_cast<QAbstractItemView *>(control))
-                control->setFont(toolBox->isAncestorOf(control) ? libraryFont :
-                                 workspaceTool->isAncestorOf(control) ? toolbarFont : text);
+                control->setFont(workspaceTool->isAncestorOf(control) || toolBox->isAncestorOf(control)
+                                     ? toolText : text);
         }
+        resizePhaseTable();
         if (auto *code = qobject_cast<VerilogSourceEditor *>(verilogSourceEditor))
             code->setWorkspaceScale(scale);
     }
+    // The palette's two columns depend on the current font and icon sizes.
+    arrangePanels(scale, rescaled);
 
     // Measure the live Qt controls so longer translations and font metrics
     // cannot push the layer selector or Place & Route into the overflow.
@@ -518,26 +611,26 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         workspaceTool->layout()->invalidate();
         return workspaceTool->sizeHint().width() <= width();
     };
-    const auto utilities = [this](bool visible) {
-        for (auto *action : workspaceTool->actions()) {
-            auto *widget = workspaceTool->widgetForAction(action);
-            if (widget == ioContractionCheckBox || (widget &&
-                    (widget->objectName() == "workspaceStructureButton" ||
-                     widget->objectName() == "workspaceEncodeButton")))
-                action->setVisible(visible);
-        }
-    };
+    // Keep all three utilities directly accessible. Shorten captions first,
+    // then use glyphs with the same tooltips and accessible names.
     placeRouteButton->setText(tr("Place && Route"));
+    ioContractionCheckBox->setText(tr("Shorten I/O"));
+    workspaceEncodeButton->setText(encodeClockPhasesAction->text());
+    workspaceStructureButton->setText(viewStructureAction->iconText());
     labels({selectModeButton, insertModeButton, dragModeButton, grid, zones}, !dense);
-    moreLayoutTools->setVisible(false);
-    utilities(!compact);
-    if (compact || !fits()) {
-        utilities(false);
-        moreLayoutTools->setVisible(!dense);
-        if (!dense && !fits()) moreLayoutTools->setVisible(false);
+    labels({workspaceEncodeButton, workspaceStructureButton}, true);
+    if (!fits()) {
+        workspaceEncodeButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        workspaceStructureButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
     }
     if (!dense && !fits()) labels({grid, zones}, false);
+    if (!fits()) {
+        workspaceEncodeButton->setText(tr("Phase Codes"));
+        workspaceStructureButton->setText(QStringLiteral("3D"));
+    }
     if (!dense && !fits()) labels({selectModeButton, insertModeButton, dragModeButton}, false);
+    if (!fits()) labels({workspaceEncodeButton, workspaceStructureButton}, false);
+    if (!fits()) ioContractionCheckBox->setText(QStringLiteral("I/O"));
     if (!fits()) placeRouteButton->setText(tr("P&&R"));
     if (showFiles && !fits()) {
         for (auto *action : {newAction, openAction, saveAction}) workspaceTool->removeAction(action);

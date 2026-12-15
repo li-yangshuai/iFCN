@@ -1,6 +1,5 @@
 {
     "More": "更多",
-    "Shorten I/O wires, encode clock phases or open the 3D view": "缩短输入输出连线、对时钟相位编码或打开三维视图",
     "iFCN — FCN/QCA Layout Designer": "iFCN — FCN/QCA 版图设计器",
     "Minimize": "最小化",
     "Maximize": "最大化",
@@ -97,7 +96,7 @@
     "Show the last successful simulation for this tab": "查看当前标签页最近一次成功仿真的波形",
     "Show the last successful energy analysis for this tab": "查看当前标签页最近一次成功的功耗分析结果",
     "Edit Input &Vectors…": "编辑输入向量(&V)…",
-    "Edit input vectors for selective simulations": "编辑仿真使用的指定输入向量",
+    "Edit input vectors and run a simulation without saving a file": "编辑输入向量并直接运行仿真，无需保存文件",
     "Open Waveform…": "打开波形…",
     "Open waveform": "打开波形",
     "Simulation results (*.rst)": "仿真结果 (*.rst)",

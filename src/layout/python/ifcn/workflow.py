@@ -574,6 +574,11 @@ def worker(path, fd):
             report = logic_report(get("source.v"), get("routed_dag.json"), path / "resumed_logic.json")
             register_artifact(path, manifest, "logic.json", path / "resumed_logic.json")
             record_logic(manifest, report)
+            # A matching DAG does not establish that the saved gate ports
+            # can be mapped. Check old routes before reusing a device.
+            mapper = manifest["configuration"].get("mapping_binary") or configuration()["mapping_binary"]
+            execute([mapper, get("layout.ifcn"), "--no-io-contraction"],
+                    path, "pnr", manifest)
             qca_name = ("device.qca" if manifest["stages"].get("map", {}).get("status") == "completed"
                         else "validated_device.qca" if "validated_device.qca" in manifest["artifacts"] else None)
             if qca_name:

@@ -21,7 +21,7 @@ QTabBar::close-button:hover { background: #d2dbe5; }
 QToolBar { border: 0; border-bottom: 1px solid #d9dfe6; background: #ffffff; spacing: 3px; padding: 3px 6px; }
 QToolBar::separator { width: 1px; margin: 5px 4px; background: #b9c3cf; }
 QToolBar QToolButton, QToolBar QComboBox { min-height: 24px; }
-QLabel, QCheckBox, QRadioButton, QToolBar QWidget { background: transparent; }
+QLabel, QCheckBox, QRadioButton, QToolBar > QWidget { background: transparent; }
 QCheckBox, QRadioButton { spacing: 5px; }
 QCheckBox#workspaceIoContractCheckBox { padding: 1px 5px; }
 QCheckBox::indicator { width: 12px; height: 12px; border: 1px solid #8995a3; border-radius: 2px; background: #ffffff; }
@@ -32,10 +32,6 @@ QWidget#CustomStatusBar { background: @status; }
 QToolButton, QPushButton { padding: 3px 9px; min-height: 18px; border-radius: 3px; border: 1px solid #ccd3dc; background: #ffffff; }
 QToolButton { border-color: transparent; background: transparent; padding: 2px 5px; }
 QToolBar#workspaceToolBar QToolButton { padding: 1px 4px; }
-QToolBar#workspaceToolBar QToolButton#moreLayoutTools { padding-right: 18px; }
-QToolBar#workspaceToolBar QToolButton#moreLayoutTools::menu-indicator {
-    image: url(:/chevron-down.svg); subcontrol-position: center right; width: 14px; height: 14px;
-}
 QToolButton:hover, QPushButton:hover { background: #e2e7ed; }
 QToolButton:pressed, QPushButton:pressed { background: #d3deea; }
 QToolButton:checked, QPushButton:checked { background: #dbeaff; color: #144d81; }
@@ -44,27 +40,29 @@ QToolButton#clockZoneButton::menu-button { width: 16px; background: transparent;
 QToolButton#clockZoneButton::menu-button:hover { background: #d3deea; }
 QToolButton#clockZoneButton::menu-arrow { image: url(:/chevron-down.svg); width: 10px; height: 7px; }
 QPushButton:default, QToolButton#primaryAlgorithmButton { background: @primary; border: 1px solid transparent; color: white; }
-QToolBar#workspaceToolBar QToolButton#primaryAlgorithmButton { padding: 2px 20px 2px 12px; font-weight: bold; }
+QToolBar#workspaceToolBar QToolButton#primaryAlgorithmButton { padding: 2px 20px 2px 12px; }
 QToolButton#primaryAlgorithmButton::menu-button { width: 16px; }
 QToolButton#primaryAlgorithmButton:hover, QPushButton:default:hover { background: @primaryHover; }
 QToolButton#primaryAlgorithmButton:disabled { background: #d2d8e1; color: #64748b; }
 QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox { background: @input; border: 1px solid #bdc7d0; border-radius: 2px; padding: 2px 6px; min-height: 18px; }
 QComboBox QLineEdit { padding: 0; border: none; min-height: 0; }
 QComboBox::drop-down { width: 18px; border: none; }
-QComboBox::down-arrow, QSpinBox::down-arrow { image: url(:/chevron-down.svg); width: 10px; height: 7px; }
-QSpinBox::up-arrow { image: url(:/chevron-up.svg); width: 10px; height: 7px; }
-QSpinBox::up-button, QSpinBox::down-button { width: 16px; border: 0; }
+QComboBox::down-arrow, QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url(:/chevron-down.svg); width: 10px; height: 7px; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url(:/chevron-up.svg); width: 10px; height: 7px; }
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 16px; border: 0; }
 QComboBox QAbstractItemView { background: #ffffff; border: 1px solid #aeb8c3; }
 QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus { border: 1px solid @accent; }
-QToolBar#activityBar { padding: 0; spacing: 1px; background: @activity; border-right: 1px solid #d7dce2; }
-QToolBar#activityBar QToolButton { padding: 0; border: none; border-left: 2px solid transparent; border-radius: 0; }
-QToolBar#activityBar QToolButton:checked { border-left: 2px solid @accent; background: #e9edf2; }
-QToolBar#activityBar QToolButton:hover { background: #e6eaf0; }
+QToolBar#activityBar { padding: 0; spacing: 1px; background: #f5f6f8; border-right: 1px solid #d7dce2; }
+QToolBar#activityBar QToolButton, QToolBar#activityBar QToolButton:checked {
+    padding: 0; min-height: 0; background: transparent; border: 1px solid transparent; border-radius: 0;
+}
+QToolBar#activityBar QToolButton:hover { background: #e2e7ed; }
+QToolBar#activityBar QToolButton:focus { border-color: @accent; }
 QDockWidget { border: 0; }
 QWidget#panelTitle { background: #f5f6f8; border-bottom: 1px solid #d9dfe6; }
-QWidget#panelTitle QLabel { color: #32445c; font-weight: bold; }
+QWidget#panelTitle QLabel { color: #32445c; }
 QWidget#panelTitle QToolButton { padding: 1px 3px; min-height: 16px; }
-QWidget#panelTitle QToolButton#verilogGenerateButton { color: #1156a6; font-weight: bold; }
+QWidget#panelTitle QToolButton#verilogGenerateButton { color: #1156a6; }
 QWidget#panelTitle QComboBox { padding: 0 4px; }
 QLabel#schematicHint { color: #52647a; margin: 10px 18px; }
 QWidget#phaseCodecPanel QToolButton { padding: 2px 3px; }
@@ -82,7 +80,7 @@ QPlainTextEdit#verilogSourceEditor { padding: 4px 2px; }
 QScrollArea { border: 0; }
 QTableView, QListView, QTreeView { background: #ffffff; alternate-background-color: #f8fafc; border: none; gridline-color: #e7eaf0; }
 QWidget#layoutInfoPanel QTableWidget::item { padding: 1px 6px; }
-QHeaderView::section { background: #e9edf2; border: 0; padding: 4px 7px; font-weight: bold; }
+QHeaderView::section { background: #e9edf2; border: 0; padding: 4px 7px; font-weight: 500; }
 QScrollBar { background: #f6f7f9; border: none; margin: 0; }
 QScrollBar:vertical { width: 9px; }
 QScrollBar:horizontal { height: 9px; }
@@ -95,7 +93,7 @@ QWidget#statusSummary QLabel, QWidget#statusSummary QToolButton { background: tr
 QWidget#operationStatus QLabel { color: @statusText; }
 QWidget#statusSummary QToolButton#canvasZoom { padding-right: 14px; }
 QWidget#statusSummary QToolButton:hover { background: @statusHover; }
-QWidget#statusSummary QLabel#statusBadge { color: @statusBadge; font-weight: bold; }
+QWidget#statusSummary QLabel#statusBadge { color: @statusBadge; }
 QWidget#statusSummary QLabel#statusBadge[state="error"] { color: @statusError; }
 QWidget#statusSummary QLabel#statusBadge[state="running"] { color: @statusRunning; }
 QScrollArea#statusLog { border-top: 1px solid #d3dde8; }

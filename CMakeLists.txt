@@ -1,22 +1,18 @@
 cmake_minimum_required(VERSION 3.14.0)
-project(FCNX VERSION 0.11.2 LANGUAGES CXX)
+project(FCNX VERSION 0.11.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(IFCN_BUILD_LAYOUT_BINDINGS "Build the classical layout Python extension module" OFF)
 option(IFCN_BUILD_OGDF_ORDERER "Build the optional OGDF fixed-layer orderer" OFF)
 option(IFCN_BUILD_TESTS "Build iFCN regression tests" ON)
+option(IFCN_BUILD_ANALYSIS_OUTPUT_TEST "Build the analysis output check without the full test suite" OFF)
 option(IFCN_BUILD_TOOLS "Build headless layout, simulation, and diagnostic tools" ON)
 
 # Set paths
 set(EXECUTABLE_OUTPUT_PATH ${PROJECT_BINARY_DIR})
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Build type" FORCE)
-endif()
-
-# Test fixtures and test executables are generated only for development builds.
-if(IFCN_BUILD_TESTS)
-    enable_testing()
 endif()
 
 # Platform specific settings
@@ -50,7 +46,8 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 add_subdirectory(src)
-if(IFCN_BUILD_TESTS)
+if(IFCN_BUILD_TESTS OR IFCN_BUILD_ANALYSIS_OUTPUT_TEST)
+    enable_testing()
     add_subdirectory(tests)
 endif()
 

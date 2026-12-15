@@ -1,4 +1,5 @@
 #include "ui/widgets/CircuitSchematicView.h"
+#include "ui/view/WheelZoom.h"
 
 #include <QBrush>
 #include <QFontMetricsF>
@@ -1136,14 +1137,13 @@ void CircuitSchematicView::resizeEvent(QResizeEvent *event)
 
 void CircuitSchematicView::wheelEvent(QWheelEvent *event)
 {
-    const int delta = event->angleDelta().isNull() ? event->pixelDelta().y() : event->angleDelta().y();
-    if (delta == 0) {
+    const auto factor = WheelZoom::factor(*event);
+    if (factor == 1.0) {
         QGraphicsView::wheelEvent(event);
         return;
     }
 
-    // One wheel notch is 120 units. Trackpads send many smaller deltas.
-    zoomBy(std::pow(1.08, std::clamp(delta / 120.0, -3.0, 3.0)));
+    zoomBy(factor);
     event->accept();
 }
 

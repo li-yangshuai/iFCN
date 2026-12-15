@@ -21,6 +21,7 @@ class CustomStatusBar : public QWidget
 public:
     explicit CustomStatusBar(QWidget *parent = nullptr);
     void addMessage(const QString &message);
+    void addPlacementMessage(const QString &message);
     void startOperation(const QString &title, const QString &detail);
     void updateOperation(const QString &detail, int value = -1, int maximum = 0);
     void finishOperation(const QString &message);
@@ -35,6 +36,8 @@ signals:
     void fitRequested();
 
 private:
+    void appendMessage(const QString &message, Qt::TextFormat format);
+    void flushLog();
     void ensureOperationWidget();
     void showOperationWidget();
     void refreshOperationElapsed();
@@ -52,7 +55,12 @@ private:
     QWidget *statusContent = nullptr;
     QScrollArea *scrollArea = nullptr;
     QVBoxLayout *statusLayout = nullptr;
-    QList<QLabel *> messageLabels;
+    struct LogEntry {
+        QString text;
+        QString toolTip;
+        Qt::TextFormat format;
+    };
+    QList<LogEntry> pendingLog;
     QWidget *operationWidget = nullptr;
     QLabel *operationTitleLabel = nullptr;
     QLabel *operationDetailLabel = nullptr;

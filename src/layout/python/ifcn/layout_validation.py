@@ -101,6 +101,7 @@ def validate_candidate(candidate, *, source_crossings=False):
         errors.append('The combinational topology contains a directed cycle')
         topological_order = []
     sink_ports, sink_owners = defaultdict(set), defaultdict(list)
+    source_ports = defaultdict(set)
     coordinate_nodes = {p: node for node, p in positions.items()}
     crossing_uses = defaultdict(lambda: defaultdict(set))
     max_phase_run = 0
@@ -114,6 +115,7 @@ def validate_candidate(candidate, *, source_crossings=False):
             errors.append(f'Route {edge} repeats a coordinate')
         if path[-2] in sink_ports[edge[1]]:
             errors.append(f'Multiple fanins share one physical input port at sink {edge[1]}')
+        source_ports[edge[0]].add(path[1])
         sink_ports[edge[1]].add(path[-2])
         sink_owners[path[-2]].append(edge)
         previous_phase, phase_run = None, 0
@@ -136,6 +138,10 @@ def validate_candidate(candidate, *, source_crossings=False):
                 before, after = path[index-1], path[index+1]
                 orientation = 'H' if before[1] == point[1] == after[1] else ('V' if before[0] == point[0] == after[0] else 'B')
                 crossing_uses[point][edge[0]].add(orientation)
+    for src, launches in source_ports.items():
+        kind = str(nodes.get(src, {}).get('type', '')).lower()
+        if kind in ('and', 'or', 'maj', 'majority') and len(launches) > 1:
+            errors.append(f'Gate {src} needs one physical output port before fanout')
     for edge, path in routes.items():
         if len(path) <= 2:
             continue
@@ -163,7 +169,7 @@ def validate_candidate(candidate, *, source_crossings=False):
             crossed_pairs.add(pair)
     check_names = ['dag_acyclic', 'exact_edge_coverage', 'exact_node_coverage', 'unique_node_positions',
                    'route_endpoints', 'simple_four_connected_paths', 'no_route_through_gate',
-                   'distinct_fanin_ports', 'port_sharing_geometry', 'clock_range_and_forward_steps']
+                   'distinct_fanin_ports', 'single_gate_output_port', 'port_sharing_geometry', 'clock_range_and_forward_steps']
     if source_crossings:
         check_names.append('source_aware_crossings')
     timing = {'passed': False, 'errors': ['Geometry must pass before clock-epoch validation']}

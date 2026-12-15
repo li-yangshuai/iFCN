@@ -256,6 +256,39 @@ int main()
     // an output must leave the nine-cell, three-input geometry unchanged.
     const position majorityPorts[] = {{1, 2}, {3, 2}, {2, 1}, {2, 3}};
     const position majorityEnds[] = {{10, 12}, {14, 12}, {12, 10}, {12, 14}};
+    // An AND/OR uses its fourth arm for the constant. Two routes sharing
+    // an output can branch on the following tile, never on that fixed arm.
+    for (const std::string type : {"and", "or"}) {
+        for (int a = 0; a < 4; ++a) {
+            for (int b = a + 1; b < 4; ++b) {
+                NodeLinkMap nodes;
+                auto& ports = nodes[{{2, 2}, type}];
+                for (int dir = 0; dir < 4; ++dir)
+                    if (dir != a && dir != b) ports.first.push_back(majorityPorts[dir]);
+                for (const auto mode : {MappingMode::Combinational, MappingMode::Sequential}) {
+                    Mapping gate;
+                    ports.second = {majorityPorts[a], majorityPorts[b]};
+                    try {
+                        gate.node_mapping(nodes, mode);
+                        std::cerr << "accepted a second launch from a fixed input arm\n";
+                        return 1;
+                    } catch (const std::runtime_error& error) {
+                        if (std::string(error.what()).find("one output port") == std::string::npos) throw;
+                    }
+                    ports.second = {majorityPorts[a], majorityPorts[a]};
+                    gate.node_mapping(nodes, mode);
+                    const auto& normal = gate.nodecell_list.at("normal");
+                    const auto& fixed = gate.nodecell_list.at(type == "and" ? "fix0" : "fix1");
+                    if (fixed != std::vector<position>{majorityEnds[b]} ||
+                        std::count(normal.begin(), normal.end(), majorityEnds[a]) != 1 ||
+                        std::count(normal.begin(), normal.end(), majorityEnds[b]) != 0) {
+                        std::cerr << "shared trunk overlaps a fixed gate input\n";
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
     for (int outputDirection = 0; outputDirection < 4; ++outputDirection) {
         NodeLinkMap nodes;
         auto& link = nodes[{{2, 2}, "maj"}];
@@ -588,6 +621,53 @@ int main()
         }
     }
 
+    // The nominal wire endpoint is a gap in the double-output inverter.
+    // The device must keep the two diagonal contacts and the driving cell.
+    for (unsigned int distance : {1u, 2u}) {
+        Mapping fork;
+        NodeLinkMap links{
+            {{{2 - distance, 1}, "input"}, {{}, {{3 - distance, 1}}}},
+            {{{2, 1}, "not"}, {{{1, 1}}, {{3, 1}, {2, 2}}}},
+            {{{3, 1}, "output"}, {{{2, 1}}, {}}},
+            {{{2, 2}, "output"}, {{{2, 1}}, {}}},
+        };
+        std::vector<std::vector<position>> paths{
+            {{1, 1}, {2, 1}}, {{2, 1}, {3, 1}}, {{2, 1}, {2, 2}},
+        };
+        if (distance == 2) paths[0].insert(paths[0].begin(), position{0, 1});
+        fork.node_mapping(links, MappingMode::Combinational);
+        fork.mapping_line(paths, MappingMode::Combinational);
+        const auto sites = fork.physicalCellSites(paths, MappingMode::Combinational);
+        if (sites.count({10, 7, 0}) || !sites.count({9, 7, 0}) ||
+            !sites.count({10, 6, 0}) || !sites.count({10, 8, 0})) {
+            std::cerr << "forked inverter input gap or diagonal contacts changed\n";
+            return 51;
+        }
+    }
+    Mapping touching;
+    NodeLinkMap facingGates{
+        {{{2, 8}, "or"}, {{{1, 8}, {2, 7}}, {}}},
+        {{{3, 8}, "and"}, {{{3, 7}, {4, 8}}, {}}},
+    };
+    try {
+        touching.node_mapping(facingGates, MappingMode::Combinational);
+        std::cerr << "independent outputs touch across a tile boundary\n";
+        return 52;
+    } catch (const std::runtime_error& error) {
+        if (std::string(error.what()).find("output cells touch") == std::string::npos)
+            throw;
+    }
+
+    Mapping shorted;
+    shorted.nodecell_list["fix0"] = {{4, 2}};
+    try {
+        (void)shorted.physicalCellSites({{{0, 0}, {1, 0}}}, MappingMode::Combinational);
+        std::cerr << "wire was allowed to start on a fixed input\n";
+        return 53;
+    } catch (const std::runtime_error& error) {
+        if (std::string(error.what()).find("fixed input") == std::string::npos)
+            throw;
+    }
     Mapping brokenWire;
     const std::vector<std::vector<position>> brokenCoarseRoute{
         {{0, 0}, {1, 0}, {2, 0}},

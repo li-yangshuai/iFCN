@@ -1,6 +1,6 @@
 # Register Cut
 
-[All methods](../../README.md) · 27 layouts · 9 without a layout
+[All methods](../../README.md) · 27 layouts · 9 without a layout · All layouts passed mapping DRC
 
 [PAPER](PAPER/) · [REV](REV/) · [RTL](RTL/) · [SV](SV/)
 

@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QDockWidget>
 #include <QEventLoop>
 #include <QFile>
 #include <QGraphicsSceneMouseEvent>
@@ -29,6 +30,64 @@ void clickCanvas(QCADScene *scene, int x, int y)
     press.setScenePos(QPointF(x, y));
     QApplication::sendEvent(scene, &press);
     QApplication::processEvents();
+}
+
+void checkManualPlacement()
+{
+    QCADScene scene;
+    scene.setSceneRect(-1000, -1000, 3000, 3000);
+    scene.setEditMode(EditMode::Insert);
+    scene.setCurrentClockIndex(1);
+    QVector<QCADCellItem *> cells;
+    QObject::connect(&scene, &QCADScene::cellItemInserted, &scene, [&](QCADCellItem *cell) {
+        cell->setZValue(simon::layer_index(*cell));
+        scene.addItem(cell);
+        scene.placeCellLabels(cell);
+        cells.append(cell);
+    });
+    // The first zone crosses the spatial index boundary at x = 800.
+    scene.restoreClockRegions({{780, 740, 2}, {880, 740, 3}});
+    clickCanvas(&scene, 800, 740);
+    assert(cells.size() == 1 && simon::timezone(*cells.last()) == 2);
+    scene.setClockGridVisible(false);
+    clickCanvas(&scene, 800, 740);
+    assert(cells.size() == 1);
+    scene.setCurrentLayerIndex(1);
+    clickCanvas(&scene, 800, 740);
+    assert(cells.size() == 2 && simon::timezone(*cells.last()) == 2);
+    assert(scene.clockZoneRectAt({830, 740}).center() == QPointF(880, 740));
+    clickCanvas(&scene, 840, 740);
+    assert(simon::timezone(*cells.last()) == 3);
+
+    // Importers can add individual items directly while zones are hidden.
+    auto *clock = new QCADClockScheme(0);
+    clock->setPos(-20, -20);
+    clock->setZValue(-1);
+    scene.addItem(clock);
+    assert(!clock->isVisible());
+    clickCanvas(&scene, 0, 0);
+    assert(simon::timezone(*cells.last()) == 0);
+    scene.setClockGridVisible(true);
+    assert(clock->isVisible());
+    scene.setClockGridVisible(false);
+    scene.restoreClockRegions({{-20, -20, 3}});
+    clickCanvas(&scene, -20, 0);
+    assert(simon::timezone(*cells.last()) == 3);
+    clickCanvas(&scene, 820, 740);
+    assert(simon::timezone(*cells.last()) == 1);
+    scene.clearPhaseRecord();
+    clickCanvas(&scene, 20, 0);
+    assert(simon::timezone(*cells.last()) == 1);
+
+    // A plain cell still moves an overlapping neighbour's automatic label.
+    scene.setItemType(CellType::InputCell);
+    clickCanvas(&scene, 400, 400);
+    auto *label = cells.last()->nameLabel;
+    assert(label && label->sceneBoundingRect().contains(QPointF(420, 400)));
+    scene.setItemType(CellType::NormalCell);
+    clickCanvas(&scene, 420, 400);
+    assert(!label->sceneBoundingRect().intersects(cells.last()->sceneBoundingRect()));
+    assert(!cells.last()->acceptHoverEvents());
 }
 
 // A missing phase means blank canvas. An existing, unassigned zone has phase -1.
@@ -117,8 +176,9 @@ void checkPhaseCodes()
     auto *workspace = window.findChild<QToolButton *>("workspaceEncodeButton");
     auto *panel = window.findChild<QToolButton *>("phaseCodecEncodeButton");
     assert(workspace && panel && workspace->defaultAction() == panel->defaultAction());
-    auto *more = window.findChild<QToolButton *>("moreLayoutTools");
-    assert(more && more->menu()->actions().contains(workspace->defaultAction()));
+    auto *bar = window.findChild<QToolBar *>("workspaceToolBar");
+    assert(bar && bar->isAncestorOf(workspace) && workspace->isVisible());
+    assert(!workspace->menu() && !window.findChild<QToolButton *>("moreLayoutTools"));
     assert(workspace->toolTip().contains("3×3") && workspace->toolTip().contains("4×4"));
     workspace->click();
     assert(window.phaseCodecStatusLabel->text().contains("clock scheme"));
@@ -132,6 +192,15 @@ void checkPhaseCodes()
     table->cellClicked(0, 0);
     window.phaseCodecCancelButton->click();
     assert(!table->rowCount() && window.scene->clockRegions().size() == 2);
+    auto *structure = bar->findChild<QToolButton *>("workspaceStructureButton");
+    assert(structure && structure->isVisible() && !structure->menu());
+    window.structure3DDock->hide();
+    structure->click();
+    assert(window.structure3DDock->isVisible());
+    auto *shorten = bar->findChild<QAbstractButton *>("workspaceIoContractCheckBox");
+    assert(shorten && shorten->isVisible() && shorten->isCheckable());
+    shorten->click();
+    assert(!shorten->isChecked()); // No wires to contract on this empty canvas.
     assert(window.isWindowModified() == modified);
 }
 
@@ -221,6 +290,8 @@ void checkGridControls(bool mapped, bool useOverlay)
                       : simon::timezone(*static_cast<QCADCellItem *>(window.layers.at(0).at(0)));
     };
     assert(phase() == 2);
+    clickCanvas(scene, 740, 740);
+    assert((mapped ? scene->fastCellsByLayer().at(0).size() : window.layers.at(0).size()) == 1);
     window.selectModeButton->click();
     auto *cell = scene->itemAt(QPointF(740, 740), QTransform());
     assert(cell && cell->type() == QCADCellItem::Type);
@@ -456,6 +527,12 @@ void checkBackground(MainWindow &window, const LayoutOptions &options, CLOCK_SCH
         }
     }
     assert(cells > 0);
+    // Exercise the scene's spatial index immediately after every remap,
+    // including when several layouts arrive before the next paint event.
+    const auto visible = window.scene->items(window.scene->fastRenderBounds(),
+                                             Qt::IntersectsItemBoundingRect);
+    for (auto *item : visible) assert(item->scene() == window.scene);
+    assert(!window.view->viewport()->grab().isNull());
 }
 }
 
@@ -467,6 +544,7 @@ int main(int argc, char **argv)
     qputenv("IFCN_NONINTERACTIVE", "1");
     QApplication app(argc, argv);
     app.setApplicationName("iFCN-clock-background-test");
+    checkManualPlacement();
     checkPhaseCodes();
     checkGridControls(false, false);
     checkGridControls(true, true);
@@ -540,4 +618,34 @@ int main(int argc, char **argv)
     checkResult(argv[2], "USE", CLOCK_SCHEME::USE);
     checkResult(argv[3], "RES", CLOCK_SCHEME::RES);
     checkResult(argv[4], "2DDWave", CLOCK_SCHEME::TDD);
+
+    // Loading a malformed external file must preserve the active design,
+    // including its physical cells, clock regions and gate-level metadata.
+    auto *mapping = window.findChild<GateLevelMapping *>();
+    assert(mapping);
+    QFile original(QString::fromLocal8Bit(argv[4]));
+    assert(original.open(QIODevice::ReadOnly));
+    const QByteArray data = original.readAll();
+    assert(data.contains(", and,"));
+    const auto importVariant = [&](QByteArray bytes, const QString &fileName) {
+        QFile variant(dir.filePath(fileName));
+        assert(variant.open(QIODevice::WriteOnly));
+        assert(variant.write(bytes) == bytes.size());
+        variant.close();
+        return window.mapIfcnFile(variant.fileName(), false);
+    };
+    const auto originalSites = window.scene->fastCellsByLayer().first().size();
+    assert(originalSites > 0);
+    assert(importVariant(QByteArray(data).replace(", and,", ", AND,"), "upper.ifcn"));
+    assert(window.scene->fastCellsByLayer().first().size() == originalSites);
+    const auto fileName = window.currentFilePath();
+    const auto metadata = mapping->metadata;
+    const auto routes = mapping->mappedRouteCells;
+    const auto regions = window.scene->clockRegions().size();
+    assert(!importVariant(QByteArray(data).replace(", and,", ", xnd,"), "invalid.ifcn"));
+    assert(window.currentFilePath() == fileName && mapping->currentMappingFilePath == fileName);
+    assert(mapping->metadata == metadata && mapping->mappedRouteCells == routes);
+    assert(window.scene->fastCellsByLayer().first().size() == originalSites);
+    assert(window.scene->clockRegions().size() == regions);
+    checkBackground(window, options, CLOCK_SCHEME::TDD, true);
 }

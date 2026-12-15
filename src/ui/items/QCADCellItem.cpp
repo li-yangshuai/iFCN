@@ -162,7 +162,6 @@ QCADCellItem::QCADCellItem(CellType _qcaCellType) : myCellType(_qcaCellType)
     setFlag(ItemSendsGeometryChanges);
     setFlag(ItemUsesExtendedStyleOption);
     setCacheMode(DeviceCoordinateCache);
-    setAcceptHoverEvents(true);
 }
 
 
@@ -321,8 +320,6 @@ QCADCellItem::QCADCellItem(int mousePointX, int mousePointY, int layerIdx /*= 0*
     setFlag(ItemSendsGeometryChanges);
     setFlag(ItemUsesExtendedStyleOption);
     setCacheMode(DeviceCoordinateCache);
-
-    setAcceptHoverEvents(true);
 }
 
 QCADCellItem::QCADCellItem(const QCACell &cell) 
@@ -362,7 +359,6 @@ QCADCellItem::QCADCellItem(const QCACell &cell)
     setFlag(ItemSendsGeometryChanges);
     setFlag(ItemUsesExtendedStyleOption);
     setCacheMode(DeviceCoordinateCache);
-    setAcceptHoverEvents(true);
 
     myCellType = getCellType();
     const QString copiedName = QString::fromStdString(simon::name(*this));
@@ -429,7 +425,6 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
     }
 
     if (nameLabel != nullptr) {
-        configureCellNameLabel(nameLabel, nameLabel->text());
         const bool showLabel = lod >= kCellLabelMinLod;
         if (nameLabel->isVisible() != showLabel) {
             nameLabel->setVisible(showLabel);
@@ -557,6 +552,7 @@ void QCADCellItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
 
             // The view's top-level window may be the tab host.
             if (auto *editor = scene() ? qobject_cast<MainWindow *>(scene()->parent()) : nullptr) {
+                if (getCellType() == CellType::InputCell) editor->refreshInputNames();
                 editor->setDirty(true);
                 editor->pushUndoSnapshot();
             }

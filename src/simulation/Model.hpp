@@ -165,6 +165,21 @@ namespace simon {
         }
 
         void write_text_file(const std::string &ofname) const {
+            validate_waveform();
+            std::ofstream ofs(ofname);
+            if (!ofs) throw std::runtime_error("Cannot open waveform file: " + ofname);
+            serialize_waveform(ofs);
+            ofs.close();
+            if (!ofs) throw std::runtime_error("Cannot finish writing waveform file: " + ofname);
+        }
+
+        void write_waveform(std::ostream &out) const {
+            validate_waveform();
+            serialize_waveform(out);
+        }
+
+    private:
+        void validate_waveform() const {
             if (outputs.empty())
                 throw std::runtime_error("Add an output cell before generating a waveform.");
             if (clocks.size() != 4 || clocks.front().data.empty())
@@ -175,10 +190,10 @@ namespace simon {
                 for (const auto &trace : *group)
                     if (trace.data.size() != col)
                         throw std::runtime_error("Simulation traces have inconsistent sample counts.");
+        }
 
-            std::ofstream ofs(ofname);
-            if (!ofs) throw std::runtime_error("Cannot open waveform file: " + ofname);
-
+        void serialize_waveform(std::ostream &ofs) const {
+            const auto col = clocks.front().data.size();
             //head
             ofs << "[SIMULATION_OUTPUT]\n";
             ofs << "[SIMULATION_DATA]\n";
@@ -249,16 +264,18 @@ namespace simon {
             ofs << "[TYPE:BUS_LAYOUT]\n";
             ofs << "[#TYPE:BUS_LAYOUT]\n";
             ofs << "[#SIMULATION_OUTPUT]" << std::endl;
-            ofs.close();
-            if (!ofs) throw std::runtime_error("Cannot finish writing waveform file: " + ofname);
         }
 
+    public:
         void write_energy_analysis_file(const std::string &ofname) const {
             std::ofstream ofs(ofname);
-            if (!ofs) {
-                return;
-            }
+            if (!ofs) throw std::runtime_error("Cannot open energy report: " + ofname);
+            write_energy_analysis(ofs);
+            ofs.close();
+            if (!ofs) throw std::runtime_error("Cannot finish writing energy report: " + ofname);
+        }
 
+        void write_energy_analysis(std::ostream &ofs) const {
             auto function_name = [](FCNCellFunction function) -> const char* {
                 switch (function) {
                     case FCNCellFunction::INPUT:

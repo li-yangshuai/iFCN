@@ -52,7 +52,7 @@ std::shared_ptr<Parse> prepare(const std::string& source, bool buffered)
     parse->parseVerilog(source);
     if (!parse->get_input_num() || !parse->get_output_num())
         throw std::runtime_error("Circuit must have primary inputs and outputs");
-    parse->optimizeAIOG_DRC(2, 2, 2, 2, 2, 2);
+    parse->prepareQcaFanout();
     if (buffered) parse->addLayerRedundancyNode();
     else parse->optimizeBufferNode();
     parse->caculateSameLayerNodeRoutePair();

@@ -9,7 +9,7 @@
 #observed max same phase tile run: 3
 #initiation interval epochs: 4
 #mapped unique xy sites: 166
-#mapped qca cells: 166
+#mapped qca cells: 181
 #mapped layer cell records: 181
 #physical feedback route: d0(t) -> d1(t+1), distance=1
 #physical feedback route: d1(t) -> d2(t+1), distance=1

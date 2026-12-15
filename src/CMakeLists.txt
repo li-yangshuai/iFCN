@@ -85,11 +85,13 @@ add_library(ifcn_ui OBJECT
     ui/widgets/WaveformData.cpp
     ui/widgets/waveformwindow.cpp
     ui/widgets/typewindow.cpp
+    ui/widgets/VectorModel.cpp
     ui/widgets/AlgorithmReferencesDialog.cpp
     ui/widgets/ContactUsDialog.cpp
     ui/widgets/UpdateDialog.cpp
     ui/widgets/LayoutDialog.cpp
     ui/widgets/EnergySettingsDialog.cpp
+    ui/widgets/SimulationSettingsDialog.cpp
     ui/widgets/EnergyResultsDialog.cpp
     ${RES_RCC})
 

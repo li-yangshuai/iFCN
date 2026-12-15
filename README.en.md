@@ -24,12 +24,16 @@ Choose **Help → Contact Us…** to report a bug or suggest a feature on [GitHu
 2. Choose **Place & Route → Combinational → Heuristic (GA+A\*)**, keep **Automatic** and **USE**, then click **Place & Route**. In **Circuit Structure**, switch between [Logic](doc/images/xor2-logic.png) and **Routed** to compare the input netlist with the layout.
 3. You can also open the [completed XOR2 layout](results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn) directly. Choose **Simulation → Start Bistable Simulation** to view waveforms, then **Energy Analysis → Start Energy Analysis…** to inspect energy per cycle and average power. Each run opens its results and shows the file path in the status bar.
 
+**Input vectors**  Press `Ctrl+F` to edit bits or paste binary vectors. Each column represents one cycle. Paste one vector per line. Choose Bistable or Coherence and press `Ctrl+Enter` to run. You can import named QCADesigner tables with all inputs active. Save an iFCN `.vt` file to reuse the vectors in another session.
+
+**Simulation settings**  Choose **Simulation → Simulation Settings…** to adjust the bistable sample count, iteration limit and tolerance, or the coherence temperature and relaxation time. Energy analysis has separate temperature and relaxation settings. Both default to 1 K and 1 fs. Switch between bath energy bars and the residual plot, or choose **Open waveform** to inspect the signals.
+
 ![iFCN placement and routing interface with combinational algorithms](doc/images/layout-start.png)
 
 ## Circuits and results
 
 - [benchmarks/](benchmarks/) contains 227 HDL inputs grouped by benchmark suite, with sources.
-- [results/](results/) groups 376 layouts by circuit type, algorithm, suite and circuit. Each algorithm has a table of runs and waveform checks. Some outputs differ from expectations, and the sequential traces do not establish multi-cycle correctness.
+- [results/](results/) groups 379 layouts by circuit type, algorithm, suite and circuit. Each algorithm has a table of runs and waveform checks. Some outputs differ from expectations, and the sequential traces do not establish multi-cycle correctness.
 
 <a id="quickstart"></a>
 <details>

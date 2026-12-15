@@ -24,12 +24,16 @@ macOS 版仅含原生算法，未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python
 2. 选择 **Place & Route → Combinational → Heuristic (GA+A\*)**，保留 **Automatic** 和 **USE**，点击 **Place & Route**。在 **Circuit Structure** 中切换 [Logic](doc/images/xor2-logic.png) 和 **Routed**，对照网表原理图和布线图。
 3. 也可直接打开[现成的 XOR2 版图](results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn)。用 **Simulation → Start Bistable Simulation** 查看波形，再用 **Energy Analysis → Start Energy Analysis…** 查看逐周期能量与平均功率。两项运行完成后都会自动弹出结果窗口，状态栏显示文件路径。
 
+**指定输入向量**　用 `Ctrl+F` 打开输入向量表，单击位值或粘贴二进制序列。表中每列是一个周期，粘贴时每行一组。选择双稳态或相干仿真，按 `Ctrl+Enter` 直接运行。支持导入带信号名且所有输入均启用的 QCADesigner 向量表。跨会话复用请另存为 iFCN 的 `.vt` 文件。
+
+**仿真设置**　从 **Simulation → Simulation Settings…** 调节双稳态采样点数、迭代上限和收敛容差，或设置相干仿真的温度与弛豫时间。功耗分析单独设置这两个参数，默认同为 1 K 和 1 fs。功耗结果可切换热浴能量柱状图与残差折线图，点击 **Open waveform** 查看信号波形。
+
 ![iFCN 布局布线界面和组合电路算法](doc/images/layout-start.png)
 
 ## 电路与结果
 
 - [benchmarks/](benchmarks/) 收录 227 份 HDL 输入，按测试集分类，并列出来源。
-- [results/](results/) 按电路类型、算法、测试集和电路保存 376 份版图。各算法的表格列出运行结果及波形检查情况。部分输出与预期不符，时序电路采样也不足以验证多周期行为。
+- [results/](results/) 按电路类型、算法、测试集和电路保存 379 份版图。各算法的表格列出运行结果及波形检查情况。部分输出与预期不符，时序电路采样也不足以验证多周期行为。
 
 <a id="quickstart"></a>
 <details>

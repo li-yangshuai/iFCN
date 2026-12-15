@@ -32,7 +32,7 @@
 #phase map
 #phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
 ### tile(x,y) : packed_hex for a 4x4 phase block ###
-tile(0,0):0xE0394E90;
+tile(0,0):0xE4394E93;
 #phase map
 #fixed clock template original origin: (0, 0)
 #validation limitation: physical output truth has not been tested.

@@ -341,16 +341,17 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
         list->setContentsMargins(margin, gap, margin, gap);
         list->setSpacing(UiScale::px(5, scale));
         footer->setContentsMargins(margin, gap, margin, gap);
+        setFont(UiScale::uiFont(scale));
         setStyleSheet(UiScale::style(QStringLiteral(
             "QWidget#referenceList { background: #ffffff; }"
-            "QLabel { background: transparent; color: #53667c; font-size: 13px; }"
-            "QLabel#method { color: #202c38; font-size: 17px; font-weight: 600; }"
-            "QLabel#keywords { color: #144d81; font-weight: 600; }"
-            "QLabel#contribution { color: #273342; font-size: 14px; }"
-            "QLabel#paperTitle { color: #435269; font-weight: 600; padding-top: 4px; }"
+            "QLabel, QComboBox, QPushButton { font-size: @uiFont; }"
+            "QLabel { background: transparent; color: #53667c; }"
+            "QLabel#method { color: #202c38; font-size: 15px; font-weight: 500; }"
+            "QLabel#keywords { color: #144d81; font-weight: 500; }"
+            "QLabel#contribution { color: #273342; }"
+            "QLabel#paperTitle { color: #435269; font-weight: 500; padding-top: 4px; }"
             "QFrame#divider { background: #b9c3cf; }"
-            "QComboBox { font-size: 13px; }"
-            "QPushButton { min-height: 21px; padding: 2px 9px; font-size: 12px; }"), scale));
+            "QPushButton { min-height: 21px; padding: 2px 9px; }"), scale));
     });
     resize(UiScale::windowSize(this, {900, 640}));
 }

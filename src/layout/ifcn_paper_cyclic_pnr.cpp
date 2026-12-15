@@ -4081,7 +4081,7 @@ int main(int argc, char **argv)
         {
             throw std::runtime_error("legacy DAG parser produced an empty graph");
         }
-        parse.optimizeAIOG_DRC(2, 2, 2, 2, 2, 2);
+        parse.prepareQcaFanout();
         parse.caculateSameLayerNodeRoutePair();
         PhysicalNetlist netlist = makePhysicalNetlist(parse, command.states);
         netlist.fusedSequentialOutputAliases =

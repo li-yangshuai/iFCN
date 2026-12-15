@@ -611,7 +611,7 @@ void writeIfcn(const std::string &path,
     output << "#initiation interval epochs: "
            << solution.initiationInterval << "\n";
     output << "#mapped unique xy sites: " << mappedUniqueXySites << "\n";
-    output << "#mapped qca cells: " << mappedUniqueXySites << "\n";
+    output << "#mapped qca cells: " << mappedLayerCellRecords << "\n";
     output << "#mapped layer cell records: "
            << mappedLayerCellRecords << "\n";
     for (const auto &state : states)
@@ -684,7 +684,7 @@ void writeIfcn(const std::string &path,
            << "  \"nodes\": " << graph.nodeIndex_pos.size() << ",\n"
            << "  \"routes\": " << graph.routes.size() << ",\n"
            << "  \"mapped_unique_xy_sites\": " << mappedUniqueXySites << ",\n"
-           << "  \"mapped_qca_cells\": " << mappedUniqueXySites << ",\n"
+           << "  \"mapped_qca_cells\": " << mappedLayerCellRecords << ",\n"
            << "  \"mapped_layer_cell_records\": "
            << mappedLayerCellRecords << ",\n"
            << "  \"state_boundaries\": " << states.size() << "\n"
@@ -722,7 +722,7 @@ int main(int argc, char **argv)
             throw std::runtime_error("legacy DAG parser produced an empty graph");
         }
         requireStateEvents(parse, command.states);
-        parse.optimizeAIOG_DRC(2, 2, 2, 2, 2, 2);
+        parse.prepareQcaFanout();
         parse.caculateSameLayerNodeRoutePair();
 
         GridChessboard board;

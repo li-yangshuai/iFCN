@@ -113,41 +113,42 @@ QLabel *plainLabel(const QString &text, QWidget *parent)
 QString waveformStyle(int scale)
 {
     return UiScale::style(R"(
+        QLabel, QToolButton, QTreeWidget, QLineEdit, QComboBox, QSpinBox { font-size: @uiFont; }
         QWidget#waveTitle { background: @tabActive; border-bottom: 1px solid #d9dfe6; }
-        QWidget#waveTitle QLabel { background: transparent; color: #344355; font-size: 13px; }
+        QWidget#waveTitle QLabel { background: transparent; color: #344355; }
         QWidget#waveTitle QLabel#waveFile, QWidget#waveTitle QLabel#analysisCaption {
-            font-weight: bold; padding: 4px 6px; }
+            font-weight: 500; padding: 4px 6px; }
         QWidget#waveTitle QLabel#waveIcon { padding: 5px 3px 5px 9px; }
-        QWidget#waveTitle QToolButton { font-size: 13px; min-height: 18px; margin-left: 8px; }
+        QWidget#waveTitle QToolButton { min-height: 18px; margin-left: 8px; }
         QWidget#waveTitle QToolButton:checked { color: #144d81; background: #dbeaff; }
         QWidget#waveTitle QWidget#analysisRun { background: transparent; }
         QWidget#waveTitle QWidget#analysisRun QToolButton {
-            font-weight: bold; color: #144d81; margin-right: 8px; }
+            font-weight: 500; color: #144d81; margin-right: 8px; }
         QWidget#waveTitle QLabel#analysisWarning, QLabel#analysisWarning {
-            color: #a64b0c; padding: 4px; font-weight: bold; font-size: 13px; }
-        QTreeWidget#waveParameters { font-size: 13px; border: 0; background: #f5f6f8; }
+            color: #a64b0c; padding: 4px; font-weight: 500; }
+        QTreeWidget#waveParameters { border: 0; background: #f5f6f8; }
         QTreeWidget#waveParameters::item { padding: 6px 5px; }
         QTreeWidget#waveParameters::item:has-children { background: #e2e7ed; }
         QToolBar#waveToolbar { border: 0; spacing: 2px; padding: 3px 6px; }
         QToolBar#waveToolbar QToolButton, QToolButton#markerB {
             border: 1px solid transparent; border-radius: 3px;
-            min-height: 22px; padding: 1px 4px; font-size: 13px; }
+            min-height: 22px; padding: 1px 4px; }
         QToolBar#waveToolbar QToolButton:hover, QToolButton#markerB:hover { background: #e2e7ed; }
         QToolBar#waveToolbar QToolButton:pressed, QToolButton#markerB:checked {
             background: #dbeaff; border-color: @accent; }
         QToolBar#waveToolbar QToolButton:disabled { color: #8995a3; }
-        QToolBar#waveToolbar QLineEdit#waveSearch QToolButton { min-height: 0; padding: 0; border: none; }
+        QToolBar#waveToolbar QToolButton#qt_toolbar_ext_button { padding: 0; border: none; }
         QToolBar#waveToolbar QToolButton#signalPicker { padding-right: 13px; }
         QToolButton::menu-indicator { subcontrol-position: right center; right: 2px; }
         QToolBar#waveToolbar::separator { background: #b9c3cf; width: 1px; margin: 3px 4px; }
         QLineEdit#waveSearch, QComboBox#waveFormat, QSpinBox {
             background: @input; border: 1px solid #b9c3cf;
-            border-radius: 3px; padding: 1px 4px; min-height: 21px; font-size: 13px; }
+            border-radius: 3px; padding: 1px 4px; min-height: 21px; }
         QLineEdit#waveSearch:focus, QComboBox#waveFormat:focus, QSpinBox:focus { border-color: @accent; }
         QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button { width: 16px; }
         QSpinBox:disabled { color: #8995a3; background: #f5f6f8; }
         QWidget#waveFooter { background: #f5f6f8; border-top: 1px solid #b9c3cf; }
-        QWidget#waveFooter QLabel { background: transparent; font-size: 13px; }
+        QWidget#waveFooter QLabel { background: transparent; }
         QToolButton#markerB { border-color: #b9c3cf; padding: 0 6px; }
         QSpinBox#cursorA { border-left: 3px solid #e2b726; }
         QSpinBox#cursorB:enabled { border-left: 3px solid #37ccdf; }
@@ -176,11 +177,15 @@ void WaveformWindow::populateRecentFiles(QMenu *menu)
     if (menu->isEmpty()) menu->addAction(tr("No recent waveforms"))->setEnabled(false);
 }
 
-WaveformWindow::WaveformWindow(QWidget *parent, const QString &filePath) : QMainWindow(parent, Qt::Window)
+WaveformWindow::WaveformWindow(QWidget *parent, const QString &filePath, Qt::WindowFlags flags)
+    : QMainWindow(parent, flags)
 {
     setObjectName("waveformWindow");
+    // QMainWindow adds Qt::Window even for a child. An energy run embeds
+    // its waveform as a page inside the results dialog.
+    if (!(flags & Qt::Window)) setWindowFlags(Qt::Widget);
     setWindowTitle(tr("Waveform · iFCN"));
-    UiScale::installZoomShortcuts(this);
+    if (isWindow()) UiScale::installZoomShortcuts(this);
     plot = new PlotWidget(this);
     createTools();
     resize(UiScale::windowSize(this, {1440, 900}));
@@ -264,6 +269,8 @@ void WaveformWindow::createTools()
     tools->addSeparator();
     search = new QLineEdit(tools);
     search->setObjectName("waveSearch");
+    // Both embedded icons must fit the edit field, even in a child result window.
+    search->setStyleSheet("QAbstractButton { min-height: 0; padding: 0; border: none; }");
     search->setAccessibleName(tr("Filter signals"));
     search->setToolTip(tr("Filter visible signals by name. Clear the filter to restore the list."));
     search->setClearButtonEnabled(true);
@@ -491,14 +498,11 @@ void WaveformWindow::updateLayout(bool refreshTheme)
         mark->parentWidget()->layout()->setContentsMargins(0, 0, px(9), 0);
         mark->setPixmap(icon(Tool::Wave).pixmap(px(19)));
         for (auto *section : {captureGroup, signalGroup}) {
-            auto heading = parameters->font();
-            heading.setBold(true);
+            auto heading = UiScale::uiFont(scale);
+            heading.setWeight(QFont::DemiBold);
             section->setFont(0, heading);
-            auto numeric = UiScale::codeFont(10, scale);
-            numeric.setPixelSize(qMax(11, px(13)));
             for (int i = 0; i < section->childCount(); ++i) {
                 auto *row = section->child(i);
-                row->setFont(1, numeric);
                 row->setForeground(0, UiScale::color(QColor("#556475")));
             }
         }
@@ -507,12 +511,15 @@ void WaveformWindow::updateLayout(bool refreshTheme)
         bottom->setSpacing(px(5));
         plot->setUiScale(scale);
     }
-    const bool compact = width() < px(790);
+    // The toolbar's icons and text have minimum sizes even at low UI zoom.
+    // Fold the labels before Qt pushes the edge and pan buttons into overflow.
+    const int toolbarScale = qMax(85, scale);
+    const bool compact = width() < UiScale::px(790, toolbarScale);
     const int iconSize = qMax(16, px(compact ? 17 : 19));
     tools->setIconSize({iconSize, iconSize});
     count->setVisible(!fileLabel->isHidden() || !compact);
-    const bool hidePan = width() < px(725);
-    const bool narrow = width() < px(610);
+    const bool hidePan = width() < UiScale::px(720, toolbarScale);
+    const bool narrow = width() < UiScale::px(650, toolbarScale);
     const bool compactPanel = width() < px(900);
     if (refreshTheme || compactParameters != compactPanel) {
         compactParameters = compactPanel;
@@ -526,7 +533,7 @@ void WaveformWindow::updateLayout(bool refreshTheme)
     picker->setToolButtonStyle(narrow ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     fitButton->setToolButtonStyle(narrow ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     format->setFixedWidth(qMax(75, px(narrow ? 80 : 94)));
-    search->setFixedWidth(px(narrow ? 84 : compact ? 104 : 162));
+    search->setFixedWidth(qMax(80, px(narrow ? 84 : compact ? 104 : 162)));
     search->setPlaceholderText(compact ? tr("Filter") : tr("Filter signals"));
     back->setVisible(!hidePan);
     forward->setVisible(!hidePan);

@@ -21,6 +21,7 @@ int workspacePercent(int windowWidth);
 int workspacePercent(QSize available);
 int px(int value, int scale = percent());
 QFont font(int pointSize, int scale = percent());
+// Workbench text uses logical pixels. The same size is available as @uiFont in style().
 QFont uiFont(int scale = percent());
 QFont codeFont(int pointSize, int scale = percent());
 QSize windowSize(QWidget *widget, QSize base);

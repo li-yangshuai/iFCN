@@ -1,4 +1,5 @@
 #include "EnergyResultsDialog.h"
+#include "waveformwindow.h"
 #include "power/EnergyRun.h"
 #include "ui/UiScale.h"
 #include <QFileInfo>
@@ -18,6 +19,8 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QSplitter>
+#include <QStackedWidget>
+#include <QToolButton>
 #include <QToolTip>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -97,12 +100,35 @@ private:
 
 class CycleChart final : public QWidget {
     std::vector<simon::EnergyCycleDissipation> values;
+    QToolButton *residualButton;
     int scale = 100;
     int px(int value) const { return UiScale::px(value, scale); }
 public:
     explicit CycleChart(const simon::EnergyAnalysisSummary &summary) : values(summary.cycles) {
         setMouseTracking(true);
         setObjectName("energyCycleChart");
+        auto *header = new QHBoxLayout(this);
+        header->setContentsMargins(0, 0, 0, 0);
+        header->setAlignment(Qt::AlignTop);
+        header->addWidget(new QLabel(tr("Energy (eV)")));
+        header->addStretch();
+        const auto seriesButton = [this, header](const QString &name, const QString &caption) {
+            auto *button = new QToolButton(this);
+            button->setObjectName(name);
+            button->setText(caption);
+            button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            button->setCheckable(true);
+            button->setAutoExclusive(true);
+            header->addWidget(button);
+            return button;
+        };
+        auto *bathButton = seriesButton("energyBathView", tr("Bath energy"));
+        residualButton = seriesButton("energyResidualView", tr("Residual"));
+        bathButton->setChecked(true);
+        connect(residualButton, &QToolButton::toggled, this, [this] { update(); });
+    }
+    QString exportSuffix() const {
+        return residualButton->isChecked() ? QStringLiteral("_residual") : QStringLiteral("_bath_energy");
     }
     void link(CycleTable *cycles) {
         table = cycles;
@@ -136,6 +162,7 @@ public:
     void setScale(int percent)
     {
         scale = percent;
+        layout()->setSpacing(px(4));
         setMinimumSize(px(310), px(102));
         update();
     }
@@ -153,36 +180,27 @@ public:
         const auto px = [this, exporting](int n) { return exporting ? n : this->px(n); };
         const auto ink = [exporting](QColor light) { return exporting ? light : UiScale::color(light); };
         p.setRenderHint(QPainter::Antialiasing);
-        const auto blue = ink(QColor("#2563eb"));
-        const auto amber = ink(QColor("#c05c13"));
+        const bool residual = residualButton->isChecked();
+        const auto color = ink(residual ? QColor("#c05c13") : QColor("#2563eb"));
         const auto muted = ink(QColor("#53667c"));
         const auto grid = ink(QColor("#dce4ee"));
         const auto metrics = p.fontMetrics();
         const int labelWidth = qMax(px(76), metrics.horizontalAdvance("-9.99e-123"));
         const int line = qMax(px(20), metrics.height());
         const int left = labelWidth + px(10);
-        const QRectF plot(left, line + px(12), size.width() - left - px(18), size.height() - 2 * line - px(17));
-        const int baseline = metrics.ascent();
-        int x = 0;
-        const auto legend = [&](const QString &text) {
+        const int header = exporting ? line : layout()->sizeHint().height();
+        const QRectF plot(left, header + px(12), size.width() - left - px(18),
+                          size.height() - header - line - px(17));
+        if (values.empty() || plot.isEmpty()) return {};
+        if (exporting) {
             p.setPen(muted);
-            p.drawText(x, baseline, text);
-            x += metrics.horizontalAdvance(text) + px(30);
-        };
-        legend(tr("Energy (eV)"));
-        p.setBrush(blue);
-        p.setPen(Qt::NoPen);
-        p.drawRoundedRect(x, baseline - px(10), px(11), px(11), px(2), px(2));
-        x += px(18);
-        legend(tr("Bath"));
-        p.setPen(QPen(amber, px(2)));
-        p.drawLine(x, baseline - px(4), x + px(18), baseline - px(4));
-        x += px(26);
-        legend(tr("Residual"));
+            p.drawText(0, metrics.ascent(), residual ? tr("Residual (eV)") : tr("Bath (eV)"));
+        }
         double low = 0, high = 0;
         for (const auto &cycle : values) {
-            low = std::min({low, cycle.bath_eV, cycle.error_eV});
-            high = std::max({high, cycle.bath_eV, cycle.error_eV});
+            const double value = residual ? cycle.error_eV : cycle.bath_eV;
+            low = std::min(low, value);
+            high = std::max(high, value);
         }
         if (high == low) high = 1;
         const auto y = [&](double v) { return plot.bottom() - (v - low) * plot.height() / (high - low); };
@@ -200,7 +218,7 @@ public:
         p.drawLine(QPointF(plot.left(), y(0)), QPointF(plot.right(), y(0)));
         const int selected = exporting ? -1 : table->currentRow();
         if (selected >= 0) {
-            QColor shade = blue;
+            QColor shade = color;
             shade.setAlpha(42);
             p.fillRect(QRectF(plot.left() + step * selected, plot.top(), step, plot.height()), shade);
         }
@@ -208,14 +226,17 @@ public:
         const int tickWidth = qMax(px(40), metrics.horizontalAdvance(
             QString::number(values.back().cycle_index)) + px(10));
         const int stride = std::max(1, int(std::ceil(tickWidth / step)));
-        QPolygonF residual;
+        QPolygonF points;
         for (int i = 0; i < int(values.size()); ++i) {
             const auto &cycle = values[i];
             const double x = plot.left() + (i + .5) * step;
-            const double top = y(cycle.bath_eV);
-            p.fillRect(QRectF(x - bar / 2, std::min(top, y(0)), bar, std::abs(top - y(0))), blue);
-            residual << QPointF(x, y(cycle.error_eV));
-            p.setPen(i == selected ? blue : muted);
+            if (residual) {
+                points << QPointF(x, y(cycle.error_eV));
+            } else {
+                const double top = y(cycle.bath_eV);
+                p.fillRect(QRectF(x - bar / 2, std::min(top, y(0)), bar, std::abs(top - y(0))), color);
+            }
+            p.setPen(i == selected ? color : muted);
             if (i % stride == 0)
                 p.drawText(QRectF(qMin(x - tickWidth / 2., size.width() - double(tickWidth)),
                                   plot.bottom() + px(4), tickWidth, line), Qt::AlignCenter,
@@ -223,11 +244,13 @@ public:
         }
         p.setPen(muted);
         p.drawText(QRectF(0, plot.bottom() + px(4), labelWidth, line), Qt::AlignRight | Qt::AlignVCenter, tr("Cycle"));
-        p.setPen(QPen(amber, px(2)));
-        p.drawPolyline(residual);
-        p.setBrush(amber);
-        const double radius = px(5) / 2.;
-        if (step >= px(10)) for (const auto &point : residual) p.drawEllipse(point, radius, radius);
+        if (residual) {
+            p.setPen(QPen(color, px(2)));
+            p.drawPolyline(points);
+            p.setBrush(color);
+            const double radius = px(5) / 2.;
+            if (step >= px(10)) for (const auto &point : points) p.drawEllipse(point, radius, radius);
+        }
         return plot;
     }
 };
@@ -319,7 +342,7 @@ void showReport(QWidget *parent, const QString &path)
     window->resize(UiScale::windowSize(window, {760, 510}));
     new WindowScale(window, [text](int scale) {
         text->setFont(UiScale::codeFont(10, scale));
-        text->setStyleSheet(UiScale::style("QPlainTextEdit { font-size: 14px; }", scale));
+        text->setStyleSheet(UiScale::style("QPlainTextEdit { font-size: @uiFont; }", scale));
     });
     window->show();
 }
@@ -469,7 +492,8 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     save->setToolTip(tr("Save the current plot as PNG, PDF or SVG (%1).")
                      .arg(QKeySequence(QKeySequence::Save).toString(QKeySequence::NativeText)));
     save->setAutoDefault(false);
-    connect(new QShortcut(QKeySequence::Save, this), &QShortcut::activated, save, &QPushButton::click);
+    auto *saveShortcut = new QShortcut(QKeySequence::Save, this);
+    connect(saveShortcut, &QShortcut::activated, save, &QPushButton::click);
     tabs->setCornerWidget(save);
     connect(tabs, &QTabWidget::currentChanged, save, [save](int index) {
         save->setText(index == 0 ? tr("Save Chart…") : tr("Save Heatmap…"));
@@ -479,7 +503,7 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     const auto base = file.absoluteDir().filePath(file.completeBaseName());
     connect(save, &QPushButton::clicked, this, [this, chart, image, tabs, save, base] {
         const bool cycles = tabs->currentIndex() == 0;
-        QFileDialog dialog(this, save->text(), base + (cycles ? "_cycles" : "_heatmap"));
+        QFileDialog dialog(this, save->text(), base + (cycles ? chart->exportSuffix() : QStringLiteral("_heatmap")));
         dialog.setAcceptMode(QFileDialog::AcceptSave);
         dialog.setNameFilters({tr("PNG image (*.png)"), tr("PDF document (*.pdf)"), tr("SVG image (*.svg)")});
         dialog.setDefaultSuffix("png");
@@ -503,7 +527,9 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     note->setWordWrap(true);
     layout->addWidget(note);
     scroll->setWidget(contents);
-    outer->addWidget(scroll, 1);
+    auto *pages = new QStackedWidget;
+    pages->addWidget(scroll);
+    outer->addWidget(pages, 1);
     auto *buttons = new QHBoxLayout;
     // Published file names are reused by the next run. Each history entry
     // must keep its own attachments, just like the chart and heatmap.
@@ -523,10 +549,27 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     buttons->addWidget(open);
     auto *wave = new QPushButton(tr("Open waveform"));
     wave->setObjectName("openEnergyWaveform");
-    wave->setToolTip(waveformPath.isEmpty() ? tr("The waveform for this run is unavailable.")
-        : tr("Inspect the signals recorded during this energy analysis."));
+    const auto waveTip = waveformPath.isEmpty() ? tr("The waveform for this run is unavailable.")
+        : tr("Inspect the signals recorded during this energy analysis.");
+    wave->setToolTip(waveTip);
     wave->setEnabled(!waveformPath.isEmpty());
-    connect(wave, &QPushButton::clicked, this, [this, waveformPath] { emit waveformRequested(waveformPath); });
+    wave->setAutoDefault(false);
+    // A history entry owns one waveform view. Switching pages keeps the
+    // selected cycle, waveform cursors and zoom intact without stacking windows.
+    connect(wave, &QPushButton::clicked, this,
+            [pages, wave, waveTip, waveformPath, output = report.waveformFile, saveShortcut] {
+        const bool showWave = pages->currentIndex() == 0;
+        if (showWave && pages->count() == 1) {
+            auto *viewer = new WaveformWindow(pages, waveformPath, Qt::Widget);
+            viewer->setWindowFilePath(output);
+            viewer->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+            pages->addWidget(viewer);
+        }
+        saveShortcut->setEnabled(!showWave);
+        pages->setCurrentIndex(showWave ? 1 : 0);
+        wave->setText(showWave ? tr("Back to energy") : tr("Open waveform"));
+        wave->setToolTip(showWave ? tr("Back to energy") : waveTip);
+    });
     buttons->addWidget(wave);
     buttons->addStretch();
     auto *close = new QPushButton(tr("Close"));
@@ -554,21 +597,25 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
             grid->addWidget(metrics.at(i), i / columns, i % columns);
             grid->setColumnStretch(i, i < columns ? 1 : 0);
         }
+        setFont(UiScale::uiFont(scale));
         setStyleSheet(UiScale::style(QStringLiteral(
-            "QWidget { font-size: 14px; }"
-            "QTableWidget { font-size: 13px; }"
-            "QLabel#analysisCaption { font-weight: 600; color: #253242; }"
+            "QLabel, QTableWidget, QHeaderView, QTabBar, QToolButton, QPushButton { font-size: @uiFont; }"
+            "QWidget#energyCycleChart { font-size: 14px; }"
+            "QWidget#energyCycleChart QToolButton { min-height: 16px; padding: 2px 6px; border: 1px solid #dbe3ed; }"
+            "QWidget#energyCycleChart QToolButton:hover { border-color: @accent; }"
+            "QWidget#energyCycleChart QToolButton:checked { background: @primary; color: white; border-color: @primary; }"
+            "QLabel#analysisCaption { font-weight: 500; color: #253242; }"
             "QSplitter::handle { background: #e2e7ed; }"
             "QSplitter::handle:hover { background: @accent; }"
             "QDialog#energyResults, QWidget#energyContents { background: #f5f8fc; }"
             "QLabel { background: transparent; color: #52647a; }"
-            "QLabel#title { color: #142b49; font-size: 17px; font-weight: 600; }"
+            "QLabel#title { color: #142b49; font-size: 15px; font-weight: 500; }"
             "QWidget#metrics, QWidget#energyRunSettings { background: #ffffff; border: 1px solid #dbe3ed; }"
             "QWidget#metrics QWidget { background: transparent; }"
-            "QLabel#analysisWarning { color: #a64b0c; font-weight: bold; }"
-            "QWidget#analysisRun QToolButton { min-height: 16px; padding: 2px 6px; color: #144d81; font-weight: bold; }"
-            "QLabel[metric=true] { color: #253242; font-size: 14px; font-weight: 600; }"
-            "QWidget#metrics QLabel[metric=true] { color: #17498f; font-size: 17px; font-weight: 600; }"
+            "QLabel#analysisWarning { color: #a64b0c; font-weight: 500; }"
+            "QWidget#analysisRun QToolButton { min-height: 16px; padding: 2px 6px; color: #144d81; font-weight: 500; }"
+            "QLabel[metric=true] { color: #253242; font-weight: 500; }"
+            "QWidget#metrics QLabel[metric=true] { color: #17498f; font-size: 15px; font-weight: 500; }"
             "QWidget#metrics QLabel#totalResidual { color: #a64b0c; }"
             "QPushButton#openEnergyReport:enabled { background: @primary; color: white; border-color: @primary; }"
             "QPushButton#openEnergyReport:enabled:hover { background: @primaryHover; }"
@@ -576,7 +623,8 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
             "QPushButton#saveEnergyPlot { min-height: 16px; padding: 2px 8px; color: #144d81; }"
             "QTabBar::tab { padding: 3px 8px; }"
             "QPushButton { min-height: 18px; padding: 3px 9px; }"), scale));
-        outer->setContentsMargins(px(9), px(8), px(9), px(8));
+        const int margin = px(compact ? 5 : 8);
+        outer->setContentsMargins(px(9), margin, px(9), margin);
         outer->setSpacing(px(compact ? 4 : 6));
         layout->setSpacing(px(compact ? 3 : 5));
         values->setContentsMargins(px(9), px(5), px(9), px(5));
@@ -588,7 +636,8 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
         body->setContentsMargins(px(5), px(4), px(5), px(4));
         chart->setScale(scale);
         table->setMinimumHeight(px(73));
-        tabs->setMinimumHeight(px(224));
+        // Leave room for the second row of metrics on a short, narrow screen.
+        tabs->setMinimumHeight(px(compact ? 216 : 224));
         table->setMinimumWidth(px(270));
         table->verticalHeader()->setMinimumSectionSize(px(20));
         table->verticalHeader()->setDefaultSectionSize(px(24));

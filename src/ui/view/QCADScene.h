@@ -21,6 +21,7 @@ public:
     static constexpr int FastLayerRole = 0x1001;
     static constexpr int FastIndexRole = 0x1002;
     static constexpr int FastClockRole = 0x1003;
+    static constexpr int DisplacedLabelRole = 0x1004;
 
     struct FastCellRecord {
         int x = 0;
@@ -54,8 +55,10 @@ public:
 
     ~QCADScene();
 
-    static QPointF caculateRealPostion(int _posx, int _posy);
+    static QPointF snapToGrid(const QPointF &position);
 
+    using QGraphicsScene::addItem;
+    void addItem(QCADClockScheme *clock);
     bool placeClockScheme(const int phases[4][4]);
     QRectF clockZoneRectAt(const QPointF &pos) const;
     int syncCellPhasesToZones();
@@ -89,6 +92,7 @@ public:
     void updateFastCellPhase(int layer, int index, int phase);
     void updateFastCellName(int layer, int index, const QString &name);
     void removeFastCell(int layer, int index);
+    bool undoFastInsertion(int layer, const QVector<FastCellRecord> &before);
     void setHighQualityMode(bool enabled);
     bool isHighQualityMode() const;
     void setClockGridVisible(bool visible);
@@ -103,9 +107,10 @@ public:
 protected:
     void drawBackground(QPainter* painter, const QRectF &rect) override;
     void drawForeground(QPainter* painter, const QRectF &rect) override;
-    void mousePressEvent(QGraphicsSceneMouseEvent *event);
-    void mouseMoveEvent(QGraphicsSceneMouseEvent *event);
-    void mouseReleaseEvent(QGraphicsSceneMouseEvent *event);
+    void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
+    void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override;
+    void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 
 private:
     static quint64 packTileKey(int x, int y);
@@ -125,10 +130,11 @@ private:
         int fastIndex = -1;
         QRectF region;
         int phase = -1;
-        explicit operator bool() const { return item != nullptr || fastIndex >= 0; }
+        explicit operator bool() const { return region.isValid(); }
     };
-    ClockHit clockSchemeAt(const QPointF &pos) const;
-    int phaseAtPosition(const QPointF &pos, int fallbackPhase) const;
+    void indexHiddenClock(const QCADClockScheme *clock);
+    ClockHit clockSchemeAt(const QPointF &pos, const QList<QGraphicsItem *> *hits = nullptr) const;
+    int phaseAtPosition(const QPointF &pos, int fallbackPhase, const QList<QGraphicsItem *> *hits = nullptr) const;
     void insertOrUpdateClockScheme(const QPointF &pos, int phase);
     bool showClockPhaseMenu(const QPointF &pos, const QPoint &screenPos);
     void applyClockPhase(const ClockHit &clock, int phase);
@@ -159,6 +165,7 @@ private:
     QVector<QGraphicsItem*> fastClockOverlayItems;
     int interactiveFastLayerIndex = -1;
     QVector<QGraphicsItem*> interactiveFastLayerItems;
+    QHash<quint64, QVector<ClockRegionRecord>> hiddenClockTiles;
 
 
 private:

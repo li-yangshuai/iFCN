@@ -5,6 +5,7 @@
 #include <QHeaderView>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QTableWidgetItem>
 
 namespace {
@@ -147,8 +148,15 @@ bool MainWindow::refreshCellCount()
         if (!metric || !value) continue;
         if (metric->text() != tr("Cell count") && metric->text() != tr("Current cells")) continue;
         const QString count = QString::number(currentSceneCellCount());
-        value->setText(count);
-        value->setToolTip(QStringLiteral("<qt>%1</qt>").arg(count));
+        if (count == value->text()) return true;
+        // This numeric row never wraps. Ordinary model notifications cause
+        // ResizeToContents to remeasure the whole dock twice per placement.
+        {
+            const QSignalBlocker blocker(layoutInfoTable->model());
+            value->setText(count);
+            value->setToolTip(QStringLiteral("<qt>%1</qt>").arg(count));
+        }
+        layoutInfoTable->viewport()->update(layoutInfoTable->visualItemRect(value));
         return true;
     }
     return false;
@@ -222,13 +230,7 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
         for (int row = 0; row < table->rowCount(); ++row) {
             const auto metric = table->item(row, 0)->text();
             auto *value = table->item(row, 1);
-            if (metric == tr("Algorithm")) {
-                QFont font = table->font();
-                font.setBold(true);
-                if (QFontMetrics(font).horizontalAdvance(value->text()) > UiScale::px(118))
-                    font.setPointSizeF(UiScale::font(9).pointSizeF());
-                value->setFont(font);
-            } else if (metric == tr("Input sync") && value->text() == tr("Misaligned")) {
+            if (metric == tr("Input sync") && value->text() == tr("Misaligned")) {
                 value->setForeground(UiScale::color(QColor("#c44929")));
             }
         }
@@ -415,6 +417,7 @@ void MainWindow::markDesignModified()
     setWindowModified(true);
     updateUi();
     analysisDesignChanged();
+    emit designEdited();
 }
 
 void MainWindow::setDirty(bool on)

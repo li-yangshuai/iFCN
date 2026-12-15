@@ -4,25 +4,35 @@
 #include <QObject>
 #include <cstddef>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <simulation/simon.hpp>
 #include "power/EnergyRun.h"
 #include "ui/widgets/waveformwindow.h"
-#include "ui/widgets/typewindow.h"
 // using namespace fcngraph;
 using namespace simon;
+
+struct SimulationSettings {
+    double temperatureK = 1.0;
+    double relaxationFs = 1.0;
+    int samples = 12800;
+    int maxIterations = 100;
+    double tolerance = 0.001;
+};
+
 class SimulationManager : public QObject {
     Q_OBJECT
 public:
     explicit SimulationManager(QObject *parent = nullptr);
 
     void disposeWhenIdle();
+    void setSimulationSettings(const SimulationSettings &settings);
+    SimulationSettings simulationSettings() const;
     void bistableSim(const std::string &fname, Result &result);
     AcceleratedBistableStatistics acceleratedBistableSim(const std::string &fname, Result &result);
-    void bistableSimWithSelective(const std::string &fname, const std::string &vfname, Result &result);
     void coherenceSim(const std::string &fname, Result &result);
     AcceleratedCoherenceStatistics acceleratedCoherenceSim(const std::string &fname, Result &result);
-    void coherenceSimWithSelective(const std::string &fname, const std::string &vfname, Result &result);
+    void runSelectiveSimulation(simon::VectorTable vectors, bool coherence);
     EnergyRunInfo energyAnalysis(const std::string &fname, Result &result,
                                  const EnergySettings &settings = {});
     void runEnergyAnalysisForFile(const QString &fileName, const QString &sourceFileName = QString(),
@@ -45,15 +55,10 @@ signals:
 public slots:
     void slotBistableSim();
     void slotAcceleratedBistableSim();
-    void slotBistableSimWithSelective();
     void slotCoherenceSim();
     void slotAcceleratedCoherenceSim();
-    void slotCoherenceSimWithSelective();
     void slotEnergyAnalysis();
     void slotSavedname(QString fileName);
-    void slotSavedinputname(QVector<QString> inputname);
-    void slotSendvtnames(const QString &fileName);
-    void slotSimWithSelective();
 public:
     QString curfileName;
 private:
@@ -62,12 +67,12 @@ private:
                               std::function<void()> task);
     QString writeEnergyDistributionImage(const QString &fileName, const Result &result) const;
 
+    mutable std::mutex settingsMutex;
+    SimulationSettings settings_;
     QString currentFile;
     QString simulationResultBasePath;
     QString temporarySimulationInputFile;
     Result result;
-    QVector<QString> lablename;
-    QString vtfilenames;
     bool operationRunning = false;
     bool disposePending = false;
 };

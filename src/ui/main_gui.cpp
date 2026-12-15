@@ -4,6 +4,7 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
+#include <QIcon>
 #include "ui/UiScale.h"
 #include <QMenu>
 #include <QMenuBar>
@@ -23,6 +24,18 @@
 #include "ui/widgets/LayeredStructure3DView.h"
 
 namespace {
+QIcon windowIcon()
+{
+#ifdef Q_OS_WIN
+    // Use the same pixel-aligned taskbar sizes as the Windows launcher.
+    QIcon shell(":/icons/ifcn.ico");
+    if (!shell.availableSizes().isEmpty()) return shell;
+#endif
+    QIcon icon(":/icons/ifcn-small.png");
+    icon.addFile(":/icons/ifcn.png");
+    return icon;
+}
+
 void configureBundledRuntime()
 {
     const QDir binaryDir(QCoreApplication::applicationDirPath());
@@ -325,9 +338,7 @@ int main(int argc,char *argv[])
 
     UiScale::initialize();
     app.setDesktopFileName("ifcn");
-    QIcon appIcon(":/icons/ifcn-small.png");
-    appIcon.addFile(":/icons/ifcn.png");
-    app.setWindowIcon(appIcon);
+    app.setWindowIcon(windowIcon());
 
     const bool captureViewRequested = qEnvironmentVariableIsSet("IFCN_UI_SCREENSHOT_INPUT")
         || qEnvironmentVariableIsSet("IFCN_UI_SCREENSHOT_VIEW");

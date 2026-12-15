@@ -15,6 +15,7 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QToolBar>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QXmlStreamReader>
@@ -274,6 +275,17 @@ int main(int argc, char **argv)
     assert(window.loadFile(first, &error));
     assert(metric("lastSample") == 127 && window.traceCount() == 3);
     UiScale::initialize();
+    // A 640 x 480 desktop leaves 612 x 424 for the result window.
+    UiScale::setAppearance("dark", 80);
+    window.resize(612, 424);
+    QApplication::processEvents();
+    auto *toolbar = window.findChild<QToolBar *>("waveToolbar");
+    assert(toolbar && search->width() >= search->minimumSizeHint().width());
+    for (const auto *name : {"wavePrevEdge", "waveNextEdge", "wavePanLeft", "wavePanRight"}) {
+        auto *command = window.findChild<QAction *>(name);
+        auto *button = command ? toolbar->widgetForAction(command) : nullptr;
+        assert(button && button->isVisible() && toolbar->rect().contains(button->geometry()));
+    }
     UiScale::setAppearance("dark", 150);
     QApplication::processEvents();
     for (const QSize size : {QSize(640, 480), QSize(480, 320)}) {

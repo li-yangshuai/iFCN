@@ -1,6 +1,8 @@
 #include "ui/UiScale.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/widgets/CircuitSchematicView.h"
+#include "ui/widgets/LayeredStructure3DView.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -8,10 +10,13 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QWheelEvent>
 #include <cassert>
 
 namespace {
@@ -54,10 +59,60 @@ void shortcut(QWidget *target, int key, Qt::KeyboardModifiers modifiers = Qt::Co
     QApplication::processEvents();
 }
 
-void placeNormalCell(QCADScene *scene, int x, int y)
+void checkWheelZoom()
+{
+    const auto uiZoom = UiScale::percent();
+    const QPoint cursor(120, 85);
+    const auto scroll = [&](QGraphicsView &view, int angle, int pixels = 0,
+                            Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        auto *viewport = view.viewport();
+        QWheelEvent wheel(cursor, viewport->mapToGlobal(cursor), QPoint(0, pixels), QPoint(0, angle),
+                          Qt::NoButton, modifiers, pixels ? Qt::ScrollUpdate : Qt::NoScrollPhase, false);
+        QApplication::sendEvent(viewport, &wheel);
+        assert(wheel.isAccepted() && UiScale::percent() == uiZoom);
+        return view.transform().m11();
+    };
+    QGraphicsScene scene(-10000, -10000, 20000, 20000);
+    QCADView canvas;
+    canvas.setScene(&scene);
+    canvas.setEmptyStateVisible(false);
+    canvas.resize(640, 480);
+    canvas.show();
+    QApplication::processEvents();
+    const QPointF anchor = canvas.mapToScene(cursor);
+    assert(qFuzzyCompare(scroll(canvas, 120), 1.25));
+    assert((canvas.mapFromScene(anchor) - cursor).manhattanLength() <= 2);
+    assert(qFuzzyCompare(scroll(canvas, -120, 0, Qt::ControlModifier), 1.0));
+    assert(qFuzzyCompare(scroll(canvas, -120), 0.8));
+    assert(qFuzzyCompare(scroll(canvas, 120), 1.0));
+    assert((canvas.mapFromScene(anchor) - cursor).manhattanLength() <= 2);
+    // A coarse angle accompanying a small touchpad movement must not jump a full notch.
+    const auto small = scroll(canvas, 120, 2);
+    assert(small > 1.0 && small < 1.01);
+    assert(qFuzzyCompare(scroll(canvas, 0, -2), 1.0));
+    assert(qFuzzyCompare(scroll(canvas, 1200), 1.25 * 1.25 * 1.25));
+    canvas.setCanvasScale(47.0, cursor);
+    assert(qFuzzyCompare(scroll(canvas, 120), 48.0));
+    canvas.setCanvasScale(0.055, cursor);
+    assert(qFuzzyCompare(scroll(canvas, -120), 0.05));
+
+    CircuitSchematicView schematic;
+    LayeredStructure3DView structure;
+    for (QGraphicsView *view : QList<QGraphicsView *>{&schematic, &structure}) {
+        view->scene()->setSceneRect(0, 0, 1000, 800);
+        view->resize(420, 320);
+        view->show();
+        QApplication::processEvents();
+        const auto fit = view->transform().m11();
+        assert(qFuzzyCompare(scroll(*view, 120), fit * 1.25));
+        assert(qFuzzyCompare(scroll(*view, -120), fit));
+    }
+}
+
+void placeNormalCell(QCADScene *scene, int x, int y, QEvent::Type type = QEvent::GraphicsSceneMousePress)
 {
     scene->setItemType(CellType::NormalCell);
-    QGraphicsSceneMouseEvent event(QEvent::GraphicsSceneMousePress);
+    QGraphicsSceneMouseEvent event(type);
     event.setScenePos(QPointF(x, y));
     event.setButton(Qt::LeftButton);
     event.setButtons(Qt::LeftButton);
@@ -71,6 +126,59 @@ void insert(MainWindow *editor, int x, int y)
     editor->selectModeButton->click();
     editor->view->setFocus();
     QApplication::processEvents();
+}
+
+void checkImmediatePlacement()
+{
+    assert(QCADScene::snapToGrid({30, -30}) == QPointF(20, -20));
+    assert(QCADScene::snapToGrid({30.1, -30.1}) == QPointF(40, -40));
+    MainWindow editor;
+    editor.disableStartupRestore();
+    editor.resize(1360, 830);
+    editor.show();
+    QApplication::processEvents();
+    editor.buttonGroup->button(int(CellType::NormalCell))->click();
+    auto *view = editor.view;
+    auto *viewport = view->viewport();
+    view->resetTransform();
+    view->scale(2.4, 2.4);
+    view->centerOn(5000, 4000);
+    QApplication::processEvents();
+
+    struct PaintWatch : QObject {
+        QPoint target;
+        bool painted = false;
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            if (event->type() == QEvent::Paint && static_cast<QPaintEvent *>(event)->region().contains(target))
+                painted = true;
+            return false;
+        }
+    } watch;
+    viewport->installEventFilter(&watch);
+    // Send actual viewport events back-to-back. Each site must be painted
+    // before release, without pumping queued events between clicks.
+    for (int i = 0; i < 10; ++i) {
+        const QPointF site(4920 + i * GRID_SIZE, 4000);
+        watch.target = view->mapFromScene(site);
+        watch.painted = false;
+        assert(viewport->rect().contains(watch.target));
+        // Just one screen pixel past the midpoint is less than one scene unit.
+        const auto point = i == 0 ? watch.target : watch.target - QPoint(23, 0);
+        QMouseEvent down(i == 4 ? QEvent::MouseButtonDblClick : QEvent::MouseButtonPress,
+                         point, viewport->mapToGlobal(point), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &down);
+        assert(editor.layers.at(0).size() == i + 1);
+        assert(editor.layers.at(0).last()->pos() == site);
+        assert(watch.painted);
+        QMouseEvent up(QEvent::MouseButtonRelease, point, viewport->mapToGlobal(point),
+                       Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &up);
+    }
+    click(&editor, "editUndo");
+    assert(editor.layers.at(0).size() == 9 && editor.layers.at(0).last()->pos() == QPointF(5080, 4000));
+    click(&editor, "editRedo");
+    assert(editor.layers.at(0).size() == 10 && editor.layers.at(0).last()->pos() == QPointF(5100, 4000));
 }
 
 void checkContinuousInsert()
@@ -104,9 +212,13 @@ void checkContinuousInsert()
     int resets = 0;
     const auto watch = QObject::connect(table->model(), &QAbstractItemModel::modelReset, [&] { ++resets; });
     for (int i = 1; i < 12; ++i) {
-        placeNormalCell(editor.scene, 5000 + i * 20, 4000);
+        // At low zoom Qt may deliver a double-click even across adjacent cells.
+        placeNormalCell(editor.scene, 5000 + i * 20, 4000,
+                        i == 5 ? QEvent::GraphicsSceneMouseDoubleClick : QEvent::GraphicsSceneMousePress);
         checkCount(i + 2);
     }
+    placeNormalCell(editor.scene, 5220, 4000, QEvent::GraphicsSceneMouseDoubleClick);
+    checkCount(13);
     QApplication::processEvents();
     QObject::disconnect(watch);
     assert(resets == 0);
@@ -124,10 +236,14 @@ void checkContinuousInsert()
             assert(restored[i].x == zones[i].x && restored[i].y == zones[i].y && restored[i].phase == zones[i].phase);
     };
     checkLayout(12, 5220);
+    auto *first = editor.layers.at(1).first();
+    first->setData(0x7001, true);
     click(&editor, "editUndo");
     checkLayout(11, 5200);
+    assert(editor.layers.at(1).first()->data(0x7001).toBool());
     click(&editor, "editRedo");
     checkLayout(12, 5220);
+    assert(editor.layers.at(1).first()->data(0x7001).toBool());
     click(&editor, "editUndo");
     assert(action(&editor, "editRedo")->isEnabled());
     insert(&editor, 5340, 4000);
@@ -138,6 +254,26 @@ void checkContinuousInsert()
     insert(&editor, 5000, 4000);
     checkLayout(11, 5200);
     assert(action(&editor, "editRedo")->isEnabled());
+}
+
+void checkPlacementLog()
+{
+    CustomStatusBar status;
+    auto *summary = status.findChild<QLabel *>("latestStatusMessage");
+    auto *show = status.findChild<QToolButton *>("statusDetailsButton");
+    auto *log = status.findChild<QScrollArea *>("statusLog")->widget()->layout();
+    assert(summary && show && !show->isChecked());
+    for (int i = 0; i < 105; ++i)
+        status.addPlacementMessage("Placed cell " + QString::number(i));
+    assert(summary->toolTip() == "Placed cell 104" && log->count() == 0);
+    show->click();
+    const auto row = [log](int i) { return qobject_cast<QLabel *>(log->itemAt(i)->widget()); };
+    assert(log->count() == 100 && row(0)->text().endsWith("Placed cell 5"));
+    assert(row(99)->text().endsWith("Placed cell 104"));
+    status.addMessage("Open " + QCoreApplication::applicationFilePath());
+    assert(log->count() == 100 && row(99)->text().contains("href="));
+    status.addPlacementMessage("Placed cell 105");
+    assert(row(99)->textFormat() == Qt::PlainText && row(99)->text().endsWith("Placed cell 105"));
 }
 
 int fastCount(const MainWindow *editor)
@@ -170,6 +306,21 @@ void checkFastInsertLimit()
     assert(scene.selectedItems().size() == 1);
     auto *cell = qgraphicsitem_cast<QCADCellItem *>(scene.selectedItems().first());
     assert(cell && cell->pos() == QPointF(20, 0) && cell->data(QCADScene::FastIndexRole).toInt() == 1);
+    // Crossing back under the proxy limit must also repaint the distant
+    // site that was drawn by the tiled renderer, outside the restored items.
+    scene.setSceneRect(-50, -50, 1000, 100);
+    const auto before = scene.fastCellsByLayer().first();
+    const bool tiled = scene.insertFastCell(new QCADCellItem(800, 0), 0);
+    assert(tiled && scene.items().isEmpty());
+    QApplication::processEvents();
+    bool erased = false;
+    const auto watch = QObject::connect(&scene, &QGraphicsScene::changed, [&](const QList<QRectF> &areas) {
+        for (const auto &area : areas) erased |= area.contains(QPointF(800, 0));
+    });
+    const bool undone = scene.undoFastInsertion(0, before);
+    QApplication::processEvents();
+    QObject::disconnect(watch);
+    assert(undone && erased && !scene.isFastCellOccupied(0, 800, 0) && scene.itemAt(0, 0, QTransform()));
     // The third cell retires all proxies. Subsequent inserts still update the spatial index.
     put(40);
     assert(scene.items().isEmpty());
@@ -194,6 +345,9 @@ int main(int argc, char **argv)
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     UiScale::initialize();
+    checkWheelZoom();
+    checkImmediatePlacement();
+    checkPlacementLog();
     checkFastInsertLimit();
     TabbedMainWindow host;
     auto *editor = host.findChild<MainWindow *>();
@@ -206,9 +360,40 @@ int main(int argc, char **argv)
     for (const char *name : {"editCopy", "editCut", "editPaste", "editDelete", "editUndo", "editRedo"})
         assert(!action(editor, name)->isEnabled());
 
+    // Undo must restore an input label displaced by a neighbouring wire.
+    editor->insertModeButton->click();
+    editor->scene->setItemType(CellType::InputCell);
+    QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+    press.setScenePos(QPointF(5000, 4000));
+    press.setButton(Qt::LeftButton);
+    press.setButtons(Qt::LeftButton);
+    QApplication::sendEvent(editor->scene, &press);
+    const auto labelPosition = [&] {
+        auto *input = qgraphicsitem_cast<QCADCellItem *>(editor->layers.at(0).first());
+        assert(input && input->nameLabel);
+        return input->nameLabel->pos();
+    };
+    const auto initial = labelPosition();
+    placeNormalCell(editor->scene, 5020, 4000);
+    assert(labelPosition() != initial);
+    click(editor, "editUndo");
+    assert(labelPosition() == initial);
+    click(editor, "editUndo");
+
     insert(editor, 100, 100);
     insert(editor, 120, 100);
     insert(editor, 140, 120); // Obstruct only the second cell's first paste destination.
+    // Ctrl+Z during a drag must discard the uncommitted graphics position.
+    auto *moving = editor->layers.at(0).first();
+    moving->setSelected(true);
+    moving->grabMouse();
+    moving->setPos(180, 100);
+    assert(editor->scene->mouseGrabberItem() == moving);
+    shortcut(editor->view, Qt::Key_Z);
+    assert(!editor->scene->mouseGrabberItem() && editor->layers.at(0).size() == 2);
+    const auto *restored = qgraphicsitem_cast<QCADCellItem *>(editor->layers.at(0).first());
+    assert(restored && restored->pos() == QPointF(100, 100) && simon::x(*restored) == 100);
+    click(editor, "editRedo");
     assert(editor->layers.at(0).size() == 3);
     editor->layers[0][0]->setSelected(true);
     editor->layers[0][1]->setSelected(true);
@@ -326,6 +511,10 @@ int main(int argc, char **argv)
                                         [&] { ++clockChanges; });
     insert(mapped, 5000, 4000);
     insert(mapped, 5000, 4000);
+    click(mapped, "editUndo");
+    assert(fastCount(mapped) == original + 2 && !mapped->scene->isFastCellOccupied(0, 5000, 4000));
+    click(mapped, "editRedo");
+    assert(fastCount(mapped) == original + 3 && mapped->scene->isFastCellOccupied(0, 5000, 4000));
     QObject::disconnect(watch);
     assert(clockChanges == 0);
     for (auto *item : mapped->scene->items())

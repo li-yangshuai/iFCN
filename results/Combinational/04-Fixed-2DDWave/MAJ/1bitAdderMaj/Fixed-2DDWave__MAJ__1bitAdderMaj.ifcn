@@ -1,12 +1,14 @@
 #circuit name: 1bitAdderMaj
 #algorithm: regular_2ddwave_2DDWave
 #mapping mode: combinational
+#physical output check: passed_exhaustive
+#trace provenance: Bistable, 128 samples per cycle, 8 cycles per vector
 #primary output nodes: 3
 #phase count: 4
 #clock scheme: 2DDWave
 #clock scheme consistency: success
 #layout area: width: 4, height: 6, area: 24
-#mapped qca cells: 139
+#mapped qca cells: 138
 #nodes info
 ### nodeIndex, nodeName, nodeType, nodePosition ###
 0, x0, input, (0,0);
@@ -39,4 +41,3 @@ tile(0,1):0xe4390000;
 #phase map
 #fixed clock template original origin: (0, 4)
 #source sha256: 8f995112d35bcad1c01fe60e170337739452139dc75984b67ea44493a644fd17
-#physical output check: failed_drc_only

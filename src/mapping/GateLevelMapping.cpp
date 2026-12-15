@@ -201,14 +201,7 @@ void resetSceneLayers(MainWindow *mainWindow, const QStringList &layerNames = {
     mainWindow->scene->clearFastRender();
     mainWindow->scene->clearPhaseRecord();
 
-    for (auto &layer : mainWindow->layers) {
-        for (QGraphicsItem *item : layer) {
-            if (item != nullptr) {
-                mainWindow->scene->removeItem(item);
-                delete item;
-            }
-        }
-    }
+    for (auto &layer : mainWindow->layers) qDeleteAll(layer);
     mainWindow->layers.clear();
     mainWindow->setInputNames({});
 
@@ -234,37 +227,52 @@ GateLevelMapping::GateLevelMapping(MainWindow *parent)
 
 void GateLevelMapping::resetForCellLayout(const QStringList &layerNames)
 {
-    clearMappingData();
+    GateLevelMapping empty;
+    swapMappingData(empty);
     resetSceneLayers(mainWindow, layerNames);
 }
 
-void GateLevelMapping::clearMappingData()
+void GateLevelMapping::swapMappingData(GateLevelMapping &other)
 {
-    circuitName.clear();
-    nodes.clear();
-    routes.clear();
-    routeIterationDistances.clear();
-    mappedRouteCells.clear();
-    coordPhaseMap.clear();
-    physicalPhaseMap.clear();
-    hasPhysicalPhaseMap = false;
-    exactPhysicalPhaseTrace = false;
-    metadata.clear();
-    primaryOutputs = {};
-    primaryOutputCellNames.clear();
-    currentMappingFilePath.clear();
-    emittedPhysicalSites.clear();
-    phaseCodecPhaseCount = 4;
-    phaseCodecBlockSize = 4;
-    phaseCodecDeclared = false;
-    packedPhasesSeen = false;
-    legacyEncodedPhaseMap = false;
-    mappingMode = MappingMode::Combinational;
-    mappingModeExplicit = false;
+    // Keep the QObject and its signal connections attached to the editor.
+    const auto data = [](GateLevelMapping &m) {
+        return std::tie(m.circuitName, m.nodes, m.routes, m.routeIterationDistances,
+                        m.mappedRouteCells, m.coordPhaseMap, m.physicalPhaseMap,
+                        m.hasPhysicalPhaseMap, m.exactPhysicalPhaseTrace, m.metadata,
+                        m.currentMappingFilePath, m.phaseCodecPhaseCount, m.phaseCodecBlockSize,
+                        m.phaseCodecDeclared, m.packedPhasesSeen, m.legacyEncodedPhaseMap,
+                        m.mappingMode, m.mappingModeExplicit, m.emittedPhysicalSites,
+                        m.primaryOutputs, m.primaryOutputCellNames);
+    };
+    auto current = data(*this);
+    auto next = data(other);
+    current.swap(next);
 }
 
-bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
-                                                 bool showDialogs)
+bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath, bool showDialogs)
+{
+    // An invalid file must leave both the circuit metadata and the editable
+    // device intact, even if it fails only during physical mapping.
+    GateLevelMapping candidate;
+    candidate.mainWindow = mainWindow;
+    if (!candidate.loadCandidate(filePath, showDialogs)) return false;
+    swapMappingData(candidate);
+    mainWindow->updateLayoutInfoFromMapping(*this);
+    emit mappingLoaded();
+    if (showDialogs) {
+        showCenteredMessageBox(mainWindow,
+            QMessageBox::Information,
+            "Parsing Complete",
+            QString("Circuit: %1\nNodes: %2\nRoutes: %3\nPhase entries: %4")
+            .arg(circuitName)
+            .arg(nodes.size())
+            .arg(routes.size())
+            .arg(coordPhaseMap.size()));
+    }
+    return true;
+}
+
+bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
 {
     if (filePath.isEmpty()) {
         qWarning() << "[GateLevelMapping] Empty file path.";
@@ -283,7 +291,6 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
     }
 
     QTextStream in(&file);
-    clearMappingData();
     currentMappingFilePath = filePath;
 
     bool nodeSection = false;
@@ -800,22 +807,6 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
     }
 
     applyClockSchemePhaseTemplate();
-    mainWindow->updateLayoutInfoFromMapping(*this);
-    if (showDialogs) {
-        showCenteredMessageBox(mainWindow,
-            QMessageBox::Information,
-            "Parsing Complete",
-            QString("Circuit: %1\nNodes: %2\nRoutes: %3\nPhase entries: %4")
-            .arg(circuitName)
-            .arg(nodes.size())
-            .arg(routes.size())
-            .arg(coordPhaseMap.size()));
-    }
-
-    const QString message = QStringLiteral("Parsed .ifcn: %1").arg(circuitName);
-    mainWindow->customStatusBar->addMessage(message);
-    QCoreApplication::processEvents();
-
     const qulonglong cellCount = firstUnsignedNumber(metadataValue({QStringLiteral("cell count")}));
     const qulonglong layoutArea = lastUnsignedNumber(metadataValue({QStringLiteral("layout area")}));
     const qulonglong cellLimit = environmentLimit("IFCN_MAX_INTERACTIVE_MAPPING_CELLS", 500000);
@@ -839,33 +830,21 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
                                    QStringLiteral("Large Mapping Loaded"),
                                    skipMessage);
         }
-        emit mappingLoaded();
         return true;
     }
 
-    resetSceneLayers(mainWindow);
-
     bool batchStarted = false;
     try {
+        QVector<QCADScene::FastCellRecord> cells;
+        if (!mapCells(cells)) {
+            throw std::runtime_error("cell mapping rejected the parsed IFCN geometry");
+        }
         mainWindow->beginSceneBatchUpdate();
         batchStarted = true;
+        resetSceneLayers(mainWindow);
         mainWindow->scene->beginFastRenderBuild(mainWindow->layers.size());
-
-        //遍历routes。打印key和value
-
-        for (auto it = routes.begin(); it != routes.end(); ++it)
-        {
-            const QPair<int,int>& key = it.key();
-            const QVector<QPoint>& path = it.value();
-            // qDebug() << "============================";
-            // qDebug() << "Route (" << key.first << "->" << key.second << "), length =" << path.size();
-
-            // for (const QPoint& p : path)
-            //     qDebug() << "   (" << p.x() << "," << p.y() << ")";
-        }
-
-        if (!mappingCellItem()) {
-            throw std::runtime_error("cell mapping rejected the parsed IFCN geometry");
+        for (const auto &cell : cells) {
+            mainWindow->scene->addFastCell(cell.x, cell.y, cell.layer, cell.phase, cell.type, cell.name);
         }
         putClock();
         mainWindow->scene->finalizeFastRenderBuild();
@@ -882,8 +861,8 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
         batchStarted = false;
         mainWindow->scene->notifyClockRegionsChanged();
     } catch (const std::exception &ex) {
-        mainWindow->scene->clearFastRender();
         if (batchStarted) {
+            mainWindow->scene->clearFastRender();
             mainWindow->endSceneBatchUpdate(false);
         }
         const QString message = QStringLiteral("Cell-level mapping failed: %1").arg(QString::fromLocal8Bit(ex.what()));
@@ -897,8 +876,8 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
         }
         return false;
     } catch (...) {
-        mainWindow->scene->clearFastRender();
         if (batchStarted) {
+            mainWindow->scene->clearFastRender();
             mainWindow->endSceneBatchUpdate(false);
         }
         const QString message = QStringLiteral("Cell-level mapping failed with an unknown error.");
@@ -912,9 +891,6 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
         }
         return false;
     }
-    // printCrossline();
-
-    emit mappingLoaded();
     return true;
 }
 
@@ -1082,7 +1058,7 @@ void GateLevelMapping::parseNodeLine(const QString &line)
     NodeInfo node;
     node.index = parts[0].trimmed().toInt();
     node.name  = parts[1].trimmed();
-    node.type  = parts[2].trimmed();
+    node.type  = parts[2].trimmed().toLower();
 
     QRegularExpression posPattern("\\((\\d+),(\\d+)\\)");
     QRegularExpressionMatch match = posPattern.match(line);
@@ -1399,6 +1375,7 @@ QString GateLevelMapping::validateParsedRouteGeometry() const
 {
     QHash<QPoint, int> nodeAtCoordinate;
     QMap<int, QSet<QPoint>> inputPortsBySink;
+    QMap<int, QPoint> gateLaunchPorts;
     for (auto nodeIt = nodes.cbegin(); nodeIt != nodes.cend(); ++nodeIt) {
         nodeAtCoordinate.insert(nodeIt.value().pos, nodeIt.key());
     }
@@ -1427,6 +1404,19 @@ QString GateLevelMapping::validateParsedRouteGeometry() const
         }
         sinkPorts.insert(inputPort);
 
+        // Reject old layouts before resetSceneLayers() discards the open
+        // design. A shared wire prefix is a single physical output port.
+        const auto &source = nodes.constFind(edge.first).value();
+        if (source.type == "and" || source.type == "or" || source.type == "maj") {
+            const auto prior = gateLaunchPorts.constFind(edge.first);
+            if (prior != gateLaunchPorts.cend() && prior.value() != path[1]) {
+                return tr("Gate %1 (%2) at (%3,%4) uses multiple output ports. "
+                          "Run Place & Route again to insert a separate fanout tile.")
+                    .arg(source.name, source.type.toUpper()).arg(source.pos.x()).arg(source.pos.y());
+            }
+            gateLaunchPorts.insert(edge.first, path[1]);
+        }
+
         for (qsizetype index = 1; index < path.size(); ++index) {
             const QPoint delta = path[index] - path[index - 1];
             if (qAbs(delta.x()) + qAbs(delta.y()) != 1) {
@@ -1451,7 +1441,8 @@ QString GateLevelMapping::validateParsedRouteGeometry() const
     return {};
 }
 
-bool GateLevelMapping::mappingCellItem(){
+bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
+{
     Mapping mapping;
     emittedPhysicalSites.clear();
 
@@ -1541,41 +1532,6 @@ bool GateLevelMapping::mappingCellItem(){
     }
 
 
-    // qDebug() << "start print all route:";
-    // int idx = 0;
-    // for (const auto &line : circle_line)
-    // {
-    //     QString lineStr = QString("Path %1: ").arg(idx++);
-    //     for (const auto &p : line)
-    //         lineStr += QString("(%1,%2) ").arg(p.first).arg(p.second);
-    //     qDebug().noquote() << lineStr;
-    // }
-    // qDebug() << "start print Nodelink:";
-    int node_idx = 0;
-    for (const auto &entry : Nodelink)
-    {
-        const auto &pos = entry.first.first;
-        const auto &type = entry.first.second;
-        const auto &inputs = entry.second.first;
-        const auto &outputs = entry.second.second;
-
-        QString lineStr = QString("Node %1 (%2,%3) Type:%4 | Fan-in:")
-                            .arg(node_idx++)
-                            .arg(pos.first)
-                            .arg(pos.second)
-                            .arg(QString::fromStdString(type));
-
-        for (const auto &in : inputs)
-            lineStr += QString(" (%1,%2)").arg(in.first).arg(in.second);
-
-        lineStr += " | Fan-out:";
-        for (const auto &out : outputs)
-            lineStr += QString(" (%1,%2)").arg(out.first).arg(out.second);
-
-        // qDebug().noquote() << lineStr;
-    }
-
-
     for (auto it = routes.begin(); it != routes.end(); ++it)
     {
         const QPair<int,int>& key = it.key();
@@ -1633,6 +1589,7 @@ bool GateLevelMapping::mappingCellItem(){
     // item is created, including for compacted combinational templates.
     const std::set<PhysicalCellSite> validatedPhysicalSites =
         mapping.physicalCellSites(circle_line, mappingMode);
+    cells.reserve(static_cast<int>(validatedPhysicalSites.size()));
     primaryOutputCellNames.clear();
     if (primaryOutputs.isExplicit()) {
         std::map<int, fcngraph::IfcnObservationNode> observationNodes;
@@ -1693,7 +1650,7 @@ bool GateLevelMapping::mappingCellItem(){
                 position nodePos{cellpos.first / 5, cellpos.second / 5};
                 const auto nameIt = nodeNameByPos.find(nodePos);
                 const QString Iname = (nameIt != nodeNameByPos.end()) ? nameIt->second : QStringLiteral("default");
-                putCellItem(cellpos, 0, CellType::InputCell, positionPhaseMap, Iname);
+                appendCell(cells, cellpos, 0, CellType::InputCell, positionPhaseMap, Iname);
                 
             }
         }
@@ -1704,7 +1661,7 @@ bool GateLevelMapping::mappingCellItem(){
                 position nodePos{cellpos.first / 5, cellpos.second / 5};
                 const auto nameIt = nodeNameByPos.find(nodePos);
                 const QString Oname = (nameIt != nodeNameByPos.end()) ? nameIt->second : QStringLiteral("default");
-                putCellItem(cellpos, 0, CellType::OutputCell, positionPhaseMap, Oname);
+                appendCell(cells, cellpos, 0, CellType::OutputCell, positionPhaseMap, Oname);
 
             }
         }
@@ -1712,7 +1669,7 @@ bool GateLevelMapping::mappingCellItem(){
         {
             for(auto &cellpos : cellpos_list)
             {
-                putCellItem(cellpos, 0, CellType::NormalCell, positionPhaseMap);
+                appendCell(cells, cellpos, 0, CellType::NormalCell, positionPhaseMap);
                 
             }
         }
@@ -1720,7 +1677,7 @@ bool GateLevelMapping::mappingCellItem(){
         {
             for(auto &cellpos : cellpos_list)
             {
-                putCellItem(cellpos, 0, CellType::FixedCell_0, positionPhaseMap);
+                appendCell(cells, cellpos, 0, CellType::FixedCell_0, positionPhaseMap);
 
             }
         }
@@ -1728,7 +1685,7 @@ bool GateLevelMapping::mappingCellItem(){
         {
             for(auto &cellpos : cellpos_list)
             {
-                putCellItem(cellpos, 0, CellType::FixedCell_1, positionPhaseMap);
+                appendCell(cells, cellpos, 0, CellType::FixedCell_1, positionPhaseMap);
                 
             }
         }
@@ -1774,12 +1731,6 @@ bool GateLevelMapping::mappingCellItem(){
     const size_t total_count = validatedPhysicalSites.size();
     updateMappingMetrics(static_cast<qulonglong>(total_count),
                          static_cast<qulonglong>(total_cross));
-    mainWindow->updateLayoutInfoFromMapping(*this);
-
-    QString message = QStringLiteral("Mapped .ifcn: %1 cells, %2 crossings")
-                          .arg(static_cast<qulonglong>(total_count))
-                          .arg(static_cast<qulonglong>(total_cross));
-    mainWindow->printToStatusBar(message);
 
     {
         std::map<position, std::set<int>> layersByXy;
@@ -1809,7 +1760,7 @@ bool GateLevelMapping::mappingCellItem(){
                                           : (site.layer == 2
                                                  ? CellType::CrossoverCell
                                                  : CellType::NormalCell);
-            putCellItem(site.xy, site.layer, cellType, positionPhaseMap);
+            appendCell(cells, site.xy, site.layer, cellType, positionPhaseMap);
         }
     }
 
@@ -1840,16 +1791,22 @@ bool GateLevelMapping::mappingCellItem(){
         }
     }
 
+    QString message = QStringLiteral("Mapped .ifcn: %1 cells, %2 crossings")
+                          .arg(static_cast<qulonglong>(total_count))
+                          .arg(static_cast<qulonglong>(total_cross));
+    mainWindow->printToStatusBar(message);
+
     return true;
 }
 
-void GateLevelMapping::putCellItem(position _cellpos, int _celllayer, CellType _cellType,  std::map<position ,int>& _pos_phase, QString _name ){
+void GateLevelMapping::appendCell(QVector<QCADScene::FastCellRecord> &cells,
+                                  position _cellpos, int _celllayer, CellType _cellType,
+                                  const std::map<position, int> &_pos_phase, QString _name)
+{
     int x_coord = 0;
     int y_coord = 0;
     if (!sceneCoordinates(_cellpos, x_coord, y_coord)) {
-        qWarning() << "[GateLevelMapping] Skip mapped cell with invalid scene coordinate:"
-                   << _cellpos.first << _cellpos.second;
-        return;
+        throw std::runtime_error("mapped cell is outside the supported scene coordinates");
     }
 
     int phase = 0;
@@ -1909,10 +1866,8 @@ void GateLevelMapping::putCellItem(position _cellpos, int _celllayer, CellType _
         }
     }
 
-    emittedPhysicalSites.emplace(_cellpos.first, _cellpos.second, _celllayer);
-
-    int cell_layer = _celllayer;
-    mainWindow->scene->addFastCell(x_coord, y_coord, cell_layer, phase, _cellType, _name);
+    if (emittedPhysicalSites.emplace(_cellpos.first, _cellpos.second, _celllayer).second)
+        cells.push_back({x_coord, y_coord, _celllayer, phase, _cellType, _name});
 }
 
 void GateLevelMapping::putClock(){

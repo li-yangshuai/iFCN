@@ -374,9 +374,22 @@ def load_draw_with_fallback(benchmark_path, output_dir):
             benchmark_path,
         ), benchmark_path, False
     except RuntimeError as exc:
-        if "Invalid vertex name provided for edge creation." not in str(exc):
+        if "Unsupported escaped scalar identifier" in str(exc):
+            # Some ISCAS netlists mix escaped and bare numeric pin names.
+            # Use the same injective identifier mapping as the logic oracle.
+            python_dir = str(ALGORITHM_ROOT.parents[2] / "python")
+            if python_dir not in sys.path:
+                sys.path.insert(0, python_dir)
+            from ifcn.logic import canonicalize_identifiers
+
+            source = Path(benchmark_path)
+            normalized, _ = canonicalize_identifiers(source.read_text(encoding="utf-8-sig"))
+            parser_safe_path = os.path.join(output_dir, source.stem + "_identifiers.v")
+            Path(parser_safe_path).write_text(normalized, encoding="utf-8")
+        elif "Invalid vertex name provided for edge creation." in str(exc):
+            parser_safe_path = build_parser_safe_verilog(benchmark_path, output_dir)
+        else:
             raise
-        parser_safe_path = build_parser_safe_verilog(benchmark_path, output_dir)
         print(
             "[Parser] Rewrote unsupported benchmark to parser-safe AOIG form: "
             f"{parser_safe_path}"
@@ -415,6 +428,18 @@ def run_layout_trial(args, benchmark_path, output_dir, stage_tex_dir, seed, atte
         snapshot_dir=trial_stage_dir,
         max_compaction=getattr(args, "max_compaction", False),
     )
+    # The regular router can exhaust expansion with a branch competing
+    # for a gate port. Retry the same normalized netlist with independent
+    # tracks on a fresh board, retaining the failure report if this fails.
+    if (failed_pairs or not draw.clock_template_ok) and attempt_index >= args.seed_retries:
+        retry = NormalGraphDraw(resolved_benchmark_path, keep_fanout=True)
+        if retry.route_on_tracks(max_compaction=draw.max_compaction):
+            retry.parse.fileName = draw.parse.fileName
+            retry.parse.filePath = draw.parse.filePath
+            retry.route_expansion_history = draw.route_expansion_history
+            retry.used_track_routing = True
+            draw, failed_pairs = retry, {}
+            print("[NORMAL-GRAPH] Recovered all routes with separate fanout tracks.")
     run_time = time.perf_counter() - start_time
     contraction_runtime = max(
         0.0, float(getattr(draw, "contraction_runtime_sec", 0.0) or 0.0)
@@ -430,6 +455,9 @@ def run_layout_trial(args, benchmark_path, output_dir, stage_tex_dir, seed, atte
     draw.layout_routing_runtime_sec = layout_routing_runtime
     draw.contraction_runtime_sec = contraction_runtime
     draw.algorithm_description = MAX_COMPACTION_DESC if draw.max_compaction else ALGO_DESC
+    if getattr(draw, "used_track_routing", False):
+        method = "2DDWave-LGD Max" if draw.max_compaction else "2DDWave-LGD"
+        draw.algorithm_description = f"{method} with separate fanout tracks and interval compaction"
     draw.algorithm_id = "2ddwave_max_compaction" if draw.max_compaction else "normal_2ddwave"
 
     failed_count = len(failed_pairs or {})
@@ -593,9 +621,7 @@ def main():
     if not args.skip_latex:
         draw.print_latex(output_dir)
 
-    geometry_legal = not failed_pairs and draw.clock_template_ok and (
-        not args.max_compaction or draw.has_complete_2ddwave_routes()
-    )
+    geometry_legal = not failed_pairs and draw.clock_template_ok and draw.has_complete_2ddwave_routes()
     input_conflicts = len(draw._primary_launch_conflicts()) if geometry_legal else None
     layout_legal = geometry_legal and input_conflicts == 0
     if geometry_legal and (layout_legal or args.max_compaction):
@@ -686,6 +712,7 @@ def main():
         "layout_legal": layout_legal,
         "max_compaction": args.max_compaction,
         "geometry_legal": geometry_legal,
+        "used_track_routing": bool(getattr(draw, "used_track_routing", False)),
         "input_sync_ok": input_conflicts == 0 if geometry_legal else None,
         "input_cycle_conflicts": input_conflicts,
         "physical_output_check": "not_run",

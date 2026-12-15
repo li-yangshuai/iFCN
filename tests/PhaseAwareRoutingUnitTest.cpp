@@ -160,6 +160,24 @@ void isolatesDrivenLogicOutputsWithoutChangingPrimaryInputLaunch()
     assert(fcngraph::solveCombinationalClockEpochs(problem, epochs, nullptr, &phases));
 }
 
+void shortensOnlyUnconstrainedInputHolds()
+{
+    fcngraph::CombinationalClockProblem problem;
+    problem.tileCount = 7;
+    problem.primaryInputs = {0};
+    problem.routes = {{0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4, 6}};
+    const std::vector<std::int64_t> original{0, 1, 1, 1, 1, 2, 2};
+    auto epochs = original;
+    fcngraph::combinational_clock_detail::shortenInputHolds(problem, epochs);
+    assert(epochs == std::vector<std::int64_t>({0, 0, 1, 1, 1, 2, 2}));
+    const std::vector<int> fixed{1, 2, 2, 2, 2, 3, 3};
+    assert(fcngraph::solveCombinationalClockEpochs(problem, epochs, nullptr, &fixed));
+    assert(epochs == original);
+    problem.routes[1] = {0, 1, 6};
+    fcngraph::combinational_clock_detail::shortenInputHolds(problem, epochs);
+    assert(epochs == original);
+}
+
 void requiresLogicAdvancesSynchronizedInputsAndBoundedHolds()
 {
     fcngraph::CombinationalClockProblem problem;
@@ -204,6 +222,7 @@ void requiresLogicAdvancesSynchronizedInputsAndBoundedHolds()
 
 int main()
 {
+    shortensOnlyUnconstrainedInputHolds();
     rejectsFullCycleFaninMismatchAndRepairsTheSameGeometry();
     requiresLogicAdvancesSynchronizedInputsAndBoundedHolds();
     isolatesDrivenLogicOutputsWithoutChangingPrimaryInputLaunch();

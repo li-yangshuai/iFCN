@@ -14,6 +14,8 @@
 
 namespace {
 
+constexpr int maxLogEntries = 100;
+
 QString escapedStatusText(const QString &text)
 {
     QString escaped = text.toHtmlEscaped();
@@ -105,17 +107,6 @@ QString statusToolTip(const QString &message, const QList<StatusLink> &links)
     return links.isEmpty() ? message : message + QObject::tr("\nCtrl+click a file path to open its folder.");
 }
 
-void setPathAwareText(QLabel *label, const QString &message)
-{
-    if (label == nullptr) {
-        return;
-    }
-    label->setTextFormat(Qt::RichText);
-    const auto links = existingPaths(message);
-    label->setText(statusHtml(message, links));
-    label->setToolTip(statusToolTip(message, links));
-}
-
 void enablePathOpening(QLabel *label)
 {
     if (label == nullptr) {
@@ -153,12 +144,20 @@ public:
         setGeometry(area->rect());
     }
 
-    void setMessage(const QString &message)
+    void setMessage(const QString &message, Qt::TextFormat format = Qt::RichText)
     {
-        if (message == singleLine) return;
+        if (message == original && format == textFormat()) return;
+        original = message;
+        singleLine = message;
+        setTextFormat(format);
+        if (format == Qt::PlainText) {
+            links.clear();
+            setToolTip(message);
+            updateText();
+            return;
+        }
         // Resolve paths once. Dragging the window must not query the filesystem.
         links = existingPaths(message);
-        singleLine = message;
         // Keep trailing solver statistics in Details and the tooltip. Preserve
         // the waveform filename when the one-line message is elided.
         if (!links.isEmpty() && message.mid(links.last().end, 2) == " [" && message.endsWith(']'))
@@ -166,6 +165,11 @@ public:
         singleLine.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
         setToolTip(statusToolTip(message, links));
         updateText();
+    }
+
+    QString logText() const
+    {
+        return textFormat() == Qt::PlainText ? original : statusHtml(original, links);
     }
 
 protected:
@@ -193,6 +197,10 @@ private:
     void updateText()
     {
         const auto shown = fontMetrics().elidedText(singleLine, Qt::ElideMiddle, contentsRect().width());
+        if (textFormat() == Qt::PlainText) {
+            setText(shown);
+            return;
+        }
         auto visibleLinks = links;
         if (!links.isEmpty() && shown != singleLine) {
             // Map the surviving prefix and suffix to the original link targets.
@@ -208,6 +216,7 @@ private:
         setText(statusHtml(shown, visibleLinks, true));
     }
 
+    QString original;
     QString singleLine;
     QList<StatusLink> links;
 };
@@ -313,6 +322,7 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     mainLayout->addWidget(scrollArea);
 
     connect(detailsButton, &QToolButton::toggled, this, [this](bool visible) {
+        if (visible) flushLog();
         scrollArea->setVisible(visible);
         detailsButton->setText(visible ? tr("Hide Log") : tr("Log"));
         updateGeometry();
@@ -333,30 +343,55 @@ void CustomStatusBar::showCanvasControls(bool show)
 
 void CustomStatusBar::addMessage(const QString &message)
 {
+    appendMessage(message, Qt::RichText);
+}
+
+void CustomStatusBar::addPlacementMessage(const QString &message)
+{
+    appendMessage(message, Qt::PlainText);
+}
+
+void CustomStatusBar::appendMessage(const QString &message, Qt::TextFormat format)
+{
     if (statusMessagesMuted) {
         return;
     }
 
     if (summaryBadgeLabel->property("state") == "error")
         setSummaryState(tr("Ready"), QStringLiteral("ready"));
-    latestMessageLabel->setMessage(message);
+    latestMessageLabel->setMessage(message, format);
 
-    const QString timestamp = QTime::currentTime().toString(QStringLiteral("HH:mm:ss"));
-    QLabel *newMessageText = new QLabel(QStringLiteral("%1  %2").arg(timestamp, message), statusContent);
-    newMessageText->setObjectName("statusMessage");
-    newMessageText->setWordWrap(true);
-    enablePathOpening(newMessageText);
-    setPathAwareText(newMessageText, QStringLiteral("%1  %2").arg(timestamp, message));
-    newMessageText->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    newMessageText->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-    newMessageText->setMinimumHeight(newMessageText->fontMetrics().lineSpacing() + 12);
+    // Capture links and timestamps now. A hidden log needs no widget layout
+    // or scroll events while the user places cells.
+    const auto prefix = QTime::currentTime().toString(QStringLiteral("HH:mm:ss  "));
+    const auto text = prefix + latestMessageLabel->logText();
+    if (pendingLog.size() == maxLogEntries) pendingLog.removeFirst();
+    pendingLog.append({text, format == Qt::PlainText ? text : prefix + latestMessageLabel->toolTip(), format});
+    if (detailsButton->isChecked()) flushLog();
+}
 
-    statusLayout->addWidget(newMessageText);
-    messageLabels.push_back(newMessageText);
-    while (messageLabels.size() > 100) {
-        QLabel *oldest = messageLabels.takeFirst();
-        statusLayout->removeWidget(oldest);
-        oldest->deleteLater();
+void CustomStatusBar::flushLog()
+{
+    if (pendingLog.isEmpty()) return;
+    while (!pendingLog.isEmpty()) {
+        const auto entry = pendingLog.takeFirst();
+        QLabel *row;
+        if (statusLayout->count() == maxLogEntries) {
+            row = static_cast<QLabel *>(statusLayout->itemAt(0)->widget());
+            statusLayout->removeWidget(row);
+        } else {
+            row = new QLabel(statusContent);
+            row->setObjectName("statusMessage");
+            row->setWordWrap(true);
+            enablePathOpening(row);
+            row->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            row->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+        }
+        row->setMinimumHeight(row->fontMetrics().lineSpacing() + 12);
+        row->setTextFormat(entry.format);
+        row->setText(entry.text);
+        row->setToolTip(entry.toolTip);
+        statusLayout->addWidget(row);
     }
 
     QTimer::singleShot(0, this, [this]() {

@@ -1,5 +1,6 @@
 #include "QCADView.h"
 #include "QCADScene.h"
+#include "WheelZoom.h"
 #include "ui/UiScale.h"
 #include "ui/items/QCADCellItem.h"
 
@@ -10,7 +11,6 @@
 #include <QCoreApplication>
 #include <QPainter>
 #include <QtMath>
-#include <algorithm>
 #include <cmath>
 QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
 {
@@ -305,31 +305,13 @@ void QCADView::mouseMoveEvent(QMouseEvent *event)
 
 void QCADView::wheelEvent(QWheelEvent *event)
 {
-    if (viewport() == nullptr) {
+    const auto factor = WheelZoom::factor(*event);
+    if (!viewport() || factor == 1.0) {
         event->ignore();
         return;
     }
 
-    const QPoint angleDelta = event->angleDelta();
-    const QPoint pixelDelta = event->pixelDelta();
-
-    qreal zoomSteps = 0.0;
-    if (!angleDelta.isNull()) {
-        zoomSteps = angleDelta.y() / 120.0;
-    } else if (!pixelDelta.isNull()) {
-        zoomSteps = pixelDelta.y() / 120.0;
-    }
-
-    if (qFuzzyIsNull(zoomSteps)) {
-        event->ignore();
-        return;
-    }
-
-    constexpr qreal kZoomBase = 1.08;
-    const qreal currentScale = transform().m11();
-    zoomSteps = std::clamp(zoomSteps, -3.0, 3.0);
-    const qreal requestedScale = currentScale * std::pow(kZoomBase, zoomSteps);
-    setCanvasScale(requestedScale, event->pos());
+    setCanvasScale(transform().m11() * factor, event->pos());
     event->accept();
 }
 
@@ -341,7 +323,8 @@ void QCADView::setCanvasScale(qreal requestedScale, QPoint viewportPos)
 
     if (!qFuzzyCompare(currentScale, clampedScale)) {
         fittedBounds = {};
-        const QPoint viewportCenter = viewport()->rect().center();
+        // Match QGraphicsView::centerOn even on an even-sized viewport.
+        const QPoint viewportCenter(viewport()->width() / 2, viewport()->height() / 2);
         const QPointF scenePosBefore = mapToScene(viewportPos);
         const QGraphicsView::ViewportAnchor oldAnchor = transformationAnchor();
         const qreal factor = clampedScale / currentScale;

@@ -3,6 +3,7 @@
 #include "ui/widgets/ContactUsDialog.h"
 #include "ui/widgets/UpdateDialog.h"
 #include "ui/widgets/LayoutDialog.h"
+#include "ui/widgets/SimulationSettingsDialog.h"
 #include <QMenuBar>
 #include <QDockWidget>
 #include <QDir>
@@ -24,6 +25,36 @@ QWidget *createToolbarSpacer(QWidget *parent)
 }
 
 } // namespace
+
+void MainWindow::inputVectors(QAction *engine)
+{
+    // The menu and editor run against the same circuit and vector snapshots.
+    // Never create a temporary circuit while waiting for the first vector.
+    refreshInputNames();
+    const bool firstUse = !vectorEditor;
+    if (firstUse) {
+        vectorEditor = new Typewindow(this, inputname);
+        connect(vectorEditor, &Typewindow::settingsRequested, simulationSettingsAction, &QAction::trigger);
+        connect(vectorEditor, &Typewindow::runRequested, this, [this](bool coherence) {
+            auto *action = coherence ? startCoherenceSimWithSelectiveAction : starBistableSimWithSelectiveAction;
+            if (action->isEnabled()) action->trigger();
+        });
+        connect(this, &MainWindow::savedinputname, vectorEditor, &Typewindow::setInputs);
+    }
+    vectorEditor->setDesignName(QFileInfo(currentFilePath()).fileName());
+    vectorEditor->setBusy(!starBistableSimWithSelectiveAction->isEnabled());
+    const bool coherence = engine == startCoherenceSimWithSelectiveAction;
+    if (engine) vectorEditor->setCoherence(coherence);
+    if (!engine || firstUse || vectorEditor->needsReview() || !vectorEditor->canRun()) {
+        if (vectorEditor->isMinimized()) vectorEditor->showNormal();
+        vectorEditor->show();
+        vectorEditor->raise();
+        vectorEditor->activateWindow();
+        return;
+    }
+    if (prepareSimulationInput(engine))
+        simulationManager->runSelectiveSimulation(vectorEditor->snapshot(), coherence);
+}
 
 bool MainWindow::prepareSimulationInput(QAction *engine)
 {
@@ -155,6 +186,14 @@ void MainWindow::createActions()
     connect(verilogHandler, &VerilogHandler::operationFailed,
             customStatusBar, &CustomStatusBar::failOperation);
 
+    simulationSettingsAction = new QAction(tr("Simulation Settings…"), this);
+    simulationSettingsAction->setObjectName("simulationSettings");
+    connect(simulationSettingsAction, &QAction::triggered, this, [this] {
+        QWidget *owner = vectorEditor && vectorEditor->isActiveWindow() ? static_cast<QWidget *>(vectorEditor.data()) : this;
+        SimulationSettingsDialog dialog(simulationManager->simulationSettings(), owner);
+        if (dialog.exec() == QDialog::Accepted)
+            simulationManager->setSimulationSettings(dialog.settings());
+    });
     startBistableSimAction = new QAction(tr("&Start Bistable Simulation"), this);
     startBistableSimAction->setShortcut(tr("Ctrl+B"));
     startBistableSimAction->setStatusTip(tr("Start Bistable Simulation"));
@@ -199,18 +238,14 @@ void MainWindow::createActions()
     starBistableSimWithSelectiveAction->setShortcut(tr("Ctrl+G"));
     starBistableSimWithSelectiveAction->setStatusTip(tr("Start Bistable with Input Vectors"));
     connect(starBistableSimWithSelectiveAction, &QAction::triggered, this, [this]() {
-        if (prepareSimulationInput(starBistableSimWithSelectiveAction)) {
-            simulationManager->slotBistableSimWithSelective();
-        }
+        inputVectors(starBistableSimWithSelectiveAction);
     });
 
     startCoherenceSimWithSelectiveAction = new QAction(tr("Start Coherence with &Input Vectors"), this);
     startCoherenceSimWithSelectiveAction->setShortcut(tr("Ctrl+H"));
     startCoherenceSimWithSelectiveAction->setStatusTip(tr("Start Coherence with Input Vectors"));
     connect(startCoherenceSimWithSelectiveAction, &QAction::triggered, this, [this]() {
-        if (prepareSimulationInput(startCoherenceSimWithSelectiveAction)) {
-            simulationManager->slotCoherenceSimWithSelective();
-        }
+        inputVectors(startCoherenceSimWithSelectiveAction);
     });
 
     energyAnalysisAction = new QAction(tr("&Start Energy Analysis…"), this);
@@ -241,16 +276,12 @@ void MainWindow::createActions()
     waveformHistory.runAgain->setStatusTip(tr("Run the last simulation method on the current layout"));
     energyHistory.runAgain->setStatusTip(tr("Review the previous settings before analyzing the current layout"));
 
-    SimWithSelective = new QAction(tr("Edit Input &Vectors…"), this);
-    SimWithSelective->setShortcut(tr("Ctrl+F"));
-    SimWithSelective->setStatusTip(tr("Edit input vectors for selective simulations"));
-    connect(SimWithSelective, &QAction::triggered, this, [this] {
-        refreshInputNames();
-        simulationManager->slotSimWithSelective();
-    });
+    editVectorsAction = new QAction(tr("Edit Input &Vectors…"), this);
+    editVectorsAction->setObjectName("editInputVectors");
+    editVectorsAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_F));
+    editVectorsAction->setStatusTip(tr("Edit input vectors and run a simulation without saving a file"));
+    connect(editVectorsAction, &QAction::triggered, this, [this] { inputVectors(); });
 
-    connect(this, &MainWindow::savedinputname, simulationManager, &SimulationManager::slotSavedinputname);
-    
     /******** "添加元胞层"动作 *********/
     addLayerAction = new QAction(QIcon(QDir::toNativeSeparators(":/addLayerAction.png")), tr("&Add Cell Layer"), this);
     addLayerAction->setObjectName("addCellLayer");
@@ -359,6 +390,7 @@ void MainWindow::createActions()
     contractCellLevelIoAction->setCheckable(true);
     contractCellLevelIoAction->setStatusTip(
         tr("Shorten input and output wires and remove unused crossovers. Uncheck to restore the original layout."));
+    contractCellLevelIoAction->setToolTip(contractCellLevelIoAction->statusTip());
     connect(contractCellLevelIoAction, &QAction::toggled,
             this, [this](bool checked) {
                 setCellLevelIoContractionEnabled(checked);
@@ -417,13 +449,14 @@ void MainWindow::createMenus()
     simulationMenu->setObjectName("simulationMenu");
     simulationMenu->addAction(startBistableSimAction);
     simulationMenu->addAction(startAcceleratedBistableSimAction);
-    simulationMenu->addAction(starBistableSimWithSelectiveAction);
     simulationMenu->addSeparator();
     simulationMenu->addAction(startCoherenceSimAction);
     simulationMenu->addAction(startAcceleratedCoherenceSimAction);
-    simulationMenu->addAction(startCoherenceSimWithSelectiveAction);
     simulationMenu->addSeparator();
-    simulationMenu->addAction(SimWithSelective);
+    simulationMenu->addAction(editVectorsAction);
+    simulationMenu->addAction(starBistableSimWithSelectiveAction);
+    simulationMenu->addAction(startCoherenceSimWithSelectiveAction);
+    simulationMenu->addAction(simulationSettingsAction);
     simulationMenu->addSeparator();
     simulationMenu->addAction(showSimulationResultsAction);
     simulationMenu->addAction(waveformHistory.runAgain);
@@ -478,16 +511,19 @@ void MainWindow::createMenus()
 
 void MainWindow::createToolBars()
 {
-    auto *encodeButton = new QToolButton(this);
-    encodeButton->setDefaultAction(encodeClockPhasesAction);
-    encodeButton->setObjectName(QStringLiteral("workspaceEncodeButton"));
+    workspaceEncodeButton = new QToolButton(this);
+    workspaceEncodeButton->setDefaultAction(encodeClockPhasesAction);
+    workspaceEncodeButton->setObjectName(QStringLiteral("workspaceEncodeButton"));
+    workspaceEncodeButton->setAccessibleName(encodeClockPhasesAction->text());
 
-    auto *structureButton = new QToolButton(this);
-    structureButton->setDefaultAction(viewStructureAction);
-    structureButton->setObjectName(QStringLiteral("workspaceStructureButton"));
+    workspaceStructureButton = new QToolButton(this);
+    workspaceStructureButton->setDefaultAction(viewStructureAction);
+    workspaceStructureButton->setObjectName(QStringLiteral("workspaceStructureButton"));
+    workspaceStructureButton->setAccessibleName(viewStructureAction->iconText());
 
     ioContractionCheckBox = new QCheckBox(tr("Shorten I/O"), this);
     ioContractionCheckBox->setObjectName(QStringLiteral("workspaceIoContractCheckBox"));
+    ioContractionCheckBox->setAccessibleName(contractCellLevelIoAction->text());
     ioContractionCheckBox->setToolTip(contractCellLevelIoAction->statusTip());
     connect(ioContractionCheckBox, &QCheckBox::toggled,
             this, [this](bool checked) {
@@ -507,7 +543,11 @@ void MainWindow::createToolBars()
     workspaceTool->addAction(undoAction);
     workspaceTool->addAction(redoAction);
 
-    workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
+    workspaceTool->addSeparator();
+    workspaceTool->addAction(addLayerAction);
+    workspaceTool->addAction(deleteLayerAction);
+    workspaceTool->addWidget(layerComboBox);
+    workspaceTool->addSeparator();
     workspaceTool->addWidget(selectModeButton);
     workspaceTool->addWidget(insertModeButton);
     workspaceTool->addWidget(dragModeButton);
@@ -516,26 +556,10 @@ void MainWindow::createToolBars()
     workspaceTool->addAction(toggleClockGridAction);
     workspaceTool->addWidget(clockComboBox);
     workspaceTool->addSeparator();
-    workspaceTool->addAction(addLayerAction);
-    workspaceTool->addAction(deleteLayerAction);
-    workspaceTool->addWidget(layerComboBox);
-    workspaceTool->addSeparator();
     workspaceTool->addWidget(placeRouteButton);
-    workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
-
+    workspaceTool->addSeparator();
     workspaceTool->addWidget(ioContractionCheckBox);
-    workspaceTool->addWidget(encodeButton);
-    workspaceTool->addWidget(structureButton);
-
-    auto *more = new QToolButton(this);
-    more->setObjectName("moreLayoutTools");
-    more->setText(tr("More"));
-    more->setToolTip(tr("Shorten I/O wires, encode clock phases or open the 3D view"));
-    more->setPopupMode(QToolButton::InstantPopup);
-    auto *menu = new QMenu(more);
-    menu->setToolTipsVisible(true);
-    contractCellLevelIoAction->setToolTip(contractCellLevelIoAction->statusTip());
-    menu->addActions({contractCellLevelIoAction, encodeClockPhasesAction, viewStructureAction});
-    more->setMenu(menu);
-    moreLayoutTools = workspaceTool->addWidget(more);
+    workspaceTool->addWidget(workspaceEncodeButton);
+    workspaceTool->addWidget(workspaceStructureButton);
+    workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
 }

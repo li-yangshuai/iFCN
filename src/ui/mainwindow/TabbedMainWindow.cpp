@@ -15,7 +15,9 @@
 #include <QPointer>
 #include <QScreen>
 #include <QShortcut>
+#include <QMenu>
 #include <QMenuBar>
+#include <QStyle>
 #include <QMouseEvent>
 #include <QTabBar>
 #include "ui/UiScale.h"
@@ -24,6 +26,46 @@
 #include <QWindow>
 
 namespace {
+void fitMenus(QMenuBar *bar, MainWindow *editor, int width, int padding)
+{
+    const auto actions = editor ? editor->menuBar()->actions() : QList<QAction *>{};
+    auto visible = actions;
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
+    // Leave room for the window buttons. The native Qt overflow control
+    // can end up underneath them in a very narrow frameless window.
+    const int spacing = bar->style()->pixelMetric(QStyle::PM_MenuBarItemSpacing, nullptr, bar);
+    int room = width - bar->cornerWidget(Qt::TopLeftCorner)->width()
+                     - bar->cornerWidget(Qt::TopRightCorner)->width() - 16;
+    const auto itemWidth = [&](const QString &title) {
+        return bar->fontMetrics().size(Qt::TextShowMnemonic, title).width() + 2 * padding + spacing;
+    };
+    for (auto *action : actions) room -= itemWidth(action->text());
+    auto *more = bar->findChild<QMenu *>("menuOverflow", Qt::FindDirectChildrenOnly);
+    if (room < 0 && !actions.isEmpty()) {
+        if (!more) {
+            more = new QMenu(QObject::tr("More"), bar);
+            more->setObjectName("menuOverflow");
+        }
+        room -= itemWidth(more->title());
+        while (room < 0 && !visible.isEmpty()) room += itemWidth(visible.takeLast()->text());
+        auto hidden = actions.mid(visible.size());
+        if (more->actions() != hidden) {
+            more->clear();
+            more->addActions(hidden);
+        }
+        visible.append(more->menuAction());
+    } else if (more && !more->isEmpty()) {
+        more->clear();
+    }
+#else
+    Q_UNUSED(width)
+    Q_UNUSED(padding)
+#endif
+    if (bar->actions() == visible) return;
+    bar->clear();
+    bar->addActions(visible);
+}
+
 class DocumentTabs final : public QTabBar {
 public:
     using QTabBar::QTabBar;
@@ -104,12 +146,10 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
         if (auto *editor = editorAt(index)) editors->setCurrentWidget(editor);
     });
     connect(editors, &QStackedWidget::currentChanged, this, [this](int) {
-        menuBar()->clear();
         if (auto *editor = qobject_cast<MainWindow *>(editors->currentWidget())) {
             documentTabs->setCurrentIndex(tabIndex(editor));
-            menuBar()->addActions(editor->menuBar()->actions());
         }
-        alignDocumentTabs();
+        updateWindowFont();
     });
     for (int step : {-1, 1}) {
         auto *shortcut = new QShortcut(step > 0 ? QKeySequence("Ctrl+Tab") : QKeySequence("Ctrl+Shift+Tab"), this);
@@ -177,7 +217,8 @@ void TabbedMainWindow::updateWindowFont()
     const bool compact = scale != UiScale::percent() || width() < 900 || height() < 550;
     auto *logo = qobject_cast<QLabel *>(menuBar()->cornerWidget(Qt::TopLeftCorner));
     const int side = UiScale::px(compact ? 18 : 22, scale);
-    const int height = UiScale::px(compact ? 23 : 32, scale);
+    const int textHeight = QFontMetrics(text).height();
+    const int height = qMax(textHeight + 4, UiScale::px(compact ? 23 : 32, scale));
     const QSize logoSlot(UiScale::px(compact ? 22 : 28, scale), height);
     if (logo && logo->size() != logoSlot) {
         logo->setFixedSize(logoSlot);
@@ -186,10 +227,11 @@ void TabbedMainWindow::updateWindowFont()
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
     static_cast<WindowMenuBar *>(menuBar())->fitControls(height, scale);
 #endif
-    const int vertical = qMax(2, (height - QFontMetrics(text).height()) / 2);
+    const int vertical = (height - textHeight) / 2;
     const int horizontal = UiScale::px(width() < 540 ? 2 : width() < 700 ? 5 : 10, scale);
-    const auto menuStyle = QStringLiteral("QMenuBar::item { padding: %1px %2px; }")
-                               .arg(vertical).arg(horizontal);
+    auto menuStyle = QStringLiteral("QMenuBar::item { padding: %1px %2px; }")
+                         .arg(vertical).arg(horizontal);
+    if (width() < 540) menuStyle += QStringLiteral("QMenuBar { spacing: 1px; padding: 0 2px; }");
     const auto tabStyle = compact ? UiScale::style(
         "QTabBar::tab { padding: 5px 12px; }"
         "QTabBar::close-button { width: 14px; height: 14px; }", scale) : QString();
@@ -199,6 +241,7 @@ void TabbedMainWindow::updateWindowFont()
     // Qt's stylesheet style can keep a widget's application font even when
     // its parent changes font. Size the two controls outside the editor too.
     if (menuBar()->font() != text) menuBar()->setFont(text);
+    fitMenus(menuBar(), qobject_cast<MainWindow *>(editors->currentWidget()), width(), horizontal);
     if (documentTabs->font() != text) documentTabs->setFont(text);
     alignDocumentTabs();
 }
@@ -221,7 +264,7 @@ void TabbedMainWindow::closeEvent(QCloseEvent *event)
     // Closing the host does not dispatch close events to its tab pages.
     for (int index = 0; index < documentTabs->count(); ++index) {
         auto *editor = editorAt(index);
-        if (!editor || (!editor->isWindowModified() &&
+        if (!editor || (!editor->isWindowModified() && !editor->hasModifiedVectors() &&
             !editor->verilogSourceEditor->document()->isModified())) continue;
         documentTabs->setCurrentIndex(index);
         if (!editor->maybeSave()) {

@@ -9,7 +9,7 @@
 #include <QVector>
 #include <QHash>
 #include <QStringList>
-#include "ui/items/QCADCellItem.h"
+#include "ui/view/QCADScene.h"
 #include <map>
 #include <set>
 #include <tuple>
@@ -61,16 +61,16 @@ public slots:
         bool parseGateLevelMappingFile(const QString &filePath,
                                        bool showDialogs = true); // 直接解析指定文件
 
-        bool mappingCellItem();
-        void putClock();
-        void putCellItem(position _cellpos, int _celllayer, CellType _cellType,  std::map<position ,int>& _pos_phase, QString _name = "");
-        // void printCrossline();
-
 signals:
     void mappingLoaded();                             // 解析完成信号
 
 private:
-    void clearMappingData();
+    void swapMappingData(GateLevelMapping &other);
+    bool loadCandidate(const QString &filePath, bool showDialogs);
+    bool mapCells(QVector<QCADScene::FastCellRecord> &cells);
+    void putClock();
+    void appendCell(QVector<QCADScene::FastCellRecord> &cells, position cell, int layer,
+                    CellType type, const std::map<position, int> &phases, QString name = {});
     void parseMetadataLine(const QString &line);
     QString metadataValue(const QStringList &keys) const;
     QString buildMappingStatusMessage() const;

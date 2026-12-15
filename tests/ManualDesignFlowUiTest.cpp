@@ -1,12 +1,17 @@
+#include "WorkspaceMenu.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/view/QCADScene.h"
 #include "ui/widgets/WaveformData.h"
+#include "ui/widgets/typewindow.h"
 #include "ui/widgets/waveformwindow.h"
 
+#include <QAbstractItemModel>
 #include <QApplication>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QEventLoop>
+#include <QFile>
 #include <QFileDialog>
 #include <QGraphicsSceneMouseEvent>
 #include <QImage>
@@ -18,6 +23,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cassert>
@@ -33,7 +39,7 @@ QAction *command(MainWindow &editor, const char *shortcut)
 
 QMenu *topMenu(TabbedMainWindow &host, const char *name, const char *title)
 {
-    for (auto *action : host.menuBar()->actions()) {
+    for (auto *action : workspaceMenus(host.menuBar())) {
         auto *menu = action->menu();
         if (menu && menu->objectName() == name) {
             assert(menu->title() == title);
@@ -48,6 +54,19 @@ QAction *menuAction(QMenu *menu, const char *title)
     for (auto *action : menu->actions())
         if (action->text().remove('&') == title) return action;
     qFatal("Missing action %s in %s", title, qPrintable(menu->title()));
+}
+
+Typewindow *visibleVectorEditor()
+{
+    Typewindow *editor = nullptr;
+    for (auto *widget : QApplication::topLevelWidgets()) {
+        auto *window = qobject_cast<Typewindow *>(widget);
+        if (!window || !window->isVisible()) continue;
+        assert(!editor);
+        editor = window;
+    }
+    assert(editor);
+    return editor;
 }
 
 template<class Predicate>
@@ -217,12 +236,12 @@ int main(int argc, char **argv)
 
     // Launch the next engine as soon as its predecessor displays the result.
     // The accelerated versions must generate identical waveforms.
-    const auto readWave = [](const QString &path) {
+    const auto readFile = [](const QString &path) {
         QFile file(path);
         assert(file.open(QIODevice::ReadOnly));
         return file.readAll();
     };
-    QByteArray reference = readWave(wave);
+    QByteArray reference = readFile(wave);
     for (const auto *shortcut : {"Ctrl+Alt+B", "Ctrl+Shift+C", "Ctrl+Alt+C"}) {
         const auto oldFiles = root.entryList({"*.rst"}, QDir::Files);
         viewer = nullptr;
@@ -245,9 +264,9 @@ int main(int argc, char **argv)
             WaveformData coherence;
             assert(coherence.load(path) && coherence.traces[1].minimum < -0.5 &&
                    coherence.traces[1].maximum > 0.5);
-            reference = readWave(path);
+            reference = readFile(path);
         } else {
-            assert(readWave(path) == reference);
+            assert(readFile(path) == reference);
         }
         viewer->close();
         unchanged();
@@ -310,6 +329,98 @@ int main(int argc, char **argv)
     viewer->close();
     unchanged();
 
+    // A selective run with no vectors should open an editable draft. Neither
+    // the hand-drawn layout nor the 1, 0 stimulus needs a file on disk.
+    auto *coherence = command(*editor, "Ctrl+H");
+    assert(simMenu->actions().contains(coherence));
+    coherence->trigger();
+    auto *draft = visibleVectorEditor();
+    auto *engine = draft->findChild<QComboBox *>("vectorEngine");
+    auto *start = draft->findChild<QPushButton *>("vectorRun");
+    auto *bits = draft->findChild<QTableView *>();
+    auto *append = draft->findChild<QAction *>("vectorInsertAfter");
+    assert(engine && engine->currentIndex() == 1 && start && start->isEnabled());
+    assert(bits && bits->isVisible() && append && noSnapshot());
+    auto *draftModel = bits->model();
+    assert(draftModel->rowCount() == 1 && draftModel->columnCount() == 3);
+    assert(draftModel->index(0, 2).data().toString() == "0");
+    append->trigger();
+    assert(draftModel->columnCount() == 4);
+    assert(draftModel->setData(draftModel->index(0, 2), QStringLiteral("1"), Qt::EditRole));
+    start->click();
+    assert(!coherence->isEnabled() && !start->isEnabled());
+    viewer = nullptr;
+    waitFor("selective coherence with unsaved vectors", [&] {
+        for (auto *window : editor->findChildren<WaveformWindow *>())
+            if (window->isVisible()) viewer = window;
+        return viewer && noSnapshot() && coherence->isEnabled();
+    });
+    WaveformData draftWave;
+    assert(draftWave.load(viewer->windowFilePath()) && draftWave.traces.size() == 6);
+    const auto &draftInput = draftWave.traces.first();
+    assert(draftInput.name == "A" && draftInput.values[draftWave.samples / 4] > 0.5
+           && draftInput.values[3 * draftWave.samples / 4] < -0.5);
+    assert(start->isEnabled() && root.entryList({"*.vt"}, QDir::Files).isEmpty());
+    viewer->close();
+    // Change only temperature, then repeat the same unsaved sequence.
+    // The input waveform must be identical while the output polarization changes.
+    auto *settings = menuAction(simMenu, "Simulation Settings…");
+    auto *options = draft->findChild<QPushButton *>("vectorSettings");
+    assert(settings && options);
+    QTimer::singleShot(0, [] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        assert(dialog && dialog->objectName() == "simulationSettingsDialog");
+        auto *temperature = dialog->findChild<QDoubleSpinBox *>("coherenceTemperature");
+        assert(temperature && temperature->value() == 1);
+        assert(dialog->findChild<QDoubleSpinBox *>("coherenceRelaxation")->value() == 1);
+        temperature->setValue(50);
+        dialog->findChild<QSpinBox *>("bistableSamples")->setValue(4096);
+        dialog->findChild<QSpinBox *>("bistableIterations")->setValue(80);
+        dialog->findChild<QDoubleSpinBox *>("bistableTolerance")->setValue(0.0001);
+        dialog->findChild<QPushButton *>("applySettings")->click();
+    });
+    options->click();
+    start->click();
+    assert(!settings->isEnabled() && !options->isEnabled());
+    viewer = nullptr;
+    waitFor("warmer coherence run", [&] {
+        for (auto *window : editor->findChildren<WaveformWindow *>())
+            if (window->isVisible()) viewer = window;
+        return viewer && noSnapshot() && settings->isEnabled();
+    });
+    WaveformData warmer;
+    assert(warmer.load(viewer->windowFilePath()) && warmer.traces.size() == 6);
+    assert(warmer.traces.first().values == draftInput.values);
+    assert(warmer.traces[1].values != draftWave.traces[1].values);
+    qInfo("Coherence wire: peak output at 1 K = %.6g, at 50 K = %.6g",
+          draftWave.traces[1].maximum, warmer.traces[1].maximum);
+    viewer->close();
+    engine->setCurrentIndex(0);
+    start->click();
+    viewer = nullptr;
+    waitFor("custom bistable sample count", [&] {
+        for (auto *window : editor->findChildren<WaveformWindow *>())
+            if (window->isVisible()) viewer = window;
+        return viewer && noSnapshot() && settings->isEnabled();
+    });
+    WaveformData custom;
+    assert(custom.load(viewer->windowFilePath()) && custom.samples == 4096);
+    viewer->close();
+    QTimer::singleShot(0, [] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        auto *iterations = dialog->findChild<QSpinBox *>("bistableIterations");
+        auto *tolerance = dialog->findChild<QDoubleSpinBox *>("bistableTolerance");
+        assert(iterations->value() == 80 && tolerance->value() == 0.0001);
+        dialog->findChild<QPushButton *>("simulationRestoreDefaults")->click();
+        assert(iterations->value() == 100 && tolerance->value() == 0.001);
+        assert(dialog->findChild<QSpinBox *>("bistableSamples")->value() == 12800);
+        assert(dialog->findChild<QDoubleSpinBox *>("coherenceTemperature")->value() == 1);
+        dialog->accept();
+    });
+    settings->trigger();
+    draft->close();
+    unchanged();
+
     // Only save the design after both analyses to exercise the unsaved path.
     const auto qca = root.filePath("wire.qca");
     QTimer::singleShot(0, [&] {
@@ -369,34 +480,43 @@ int main(int argc, char **argv)
 
     QFile vectors(root.filePath("wire.vt"));
     assert(vectors.open(QIODevice::WriteOnly));
-    vectors.write("A\n1\n0\n1\n0\n");
+    const QByteArray originalVectors = "A\n1\n0\n1\n0\n";
+    assert(vectors.write(originalVectors) == originalVectors.size());
     vectors.close();
     auto *vectorsAction = command(*reopened, "Ctrl+F");
-    assert(reopenedSim->actions().contains(vectorsAction));
-    vectorsAction->trigger();
-    Typewindow *table = nullptr;
-    for (auto *widget : QApplication::topLevelWidgets())
-        if (auto *window = qobject_cast<Typewindow *>(widget)) table = window;
-    assert(table);
+    auto *selective = command(*reopened, "Ctrl+G");
+    assert(reopenedSim->actions().contains(vectorsAction) && reopenedSim->actions().contains(selective));
+    selective->trigger();
+    auto *table = visibleVectorEditor();
+    auto *bistable = table->findChild<QComboBox *>("vectorEngine");
+    assert(bistable && bistable->currentIndex() == 0);
     auto *vectorTable = table->findChild<QTableView *>();
     auto *add = table->findChild<QAction *>("vectorInsertAfter");
     auto *before = table->findChild<QAction *>("vectorInsertBefore");
     auto *remove = table->findChild<QAction *>("vectorDelete");
     assert(vectorTable && vectorTable->isVisible() && add && before && remove);
-    assert(add->isEnabled() && !before->isEnabled() && !remove->isEnabled());
-    add->trigger();
-    assert(vectorTable->model()->columnCount() == 3);
-    vectorTable->setCurrentIndex(vectorTable->model()->index(0, 2));
-    assert(before->isEnabled() && remove->isEnabled());
-    remove->trigger();
-    assert(vectorTable->model()->columnCount() == 2 && !remove->isEnabled());
+    // A new tab with the same input name must not inherit the first draft.
+    auto *model = vectorTable->model();
+    assert(model->columnCount() == 3 && model->index(0, 2).data().toString() == "0");
     assert(QMetaObject::invokeMethod(table, "loadDataFromFile", Q_ARG(QString, vectors.fileName())));
-    const auto *model = table->findChild<QTableView *>()->model();
+    model = vectorTable->model();
     assert(model->rowCount() == 1 && model->columnCount() == 6);
     assert(model->index(0, 0).data().toString() == "A");
+    vectorTable->setCurrentIndex(model->index(0, 2));
+    assert(add->isEnabled() && before->isEnabled() && remove->isEnabled());
+    add->trigger();
+    assert(model->columnCount() == 7 && model->index(0, 3).data().toString() == "0");
+    vectorTable->setCurrentIndex(model->index(0, 3));
+    remove->trigger();
+    assert(model->columnCount() == 6 && model->index(0, 4).data().toString() == "1");
+    // Change the third input from 1 to 0 without overwriting the source .vt.
+    assert(model->setData(model->index(0, 4), QStringLiteral("0"), Qt::EditRole));
     table->close();
-    auto *selective = command(*reopened, "Ctrl+G");
-    assert(reopenedSim->actions().contains(selective));
+    vectorsAction->trigger();
+    table = visibleVectorEditor();
+    model = table->findChild<QTableView *>()->model();
+    assert(model->columnCount() == 6 && model->index(0, 4).data().toString() == "0");
+    table->close();
     selective->trigger();
     reopened->slotAddLayer(); // Edit during computation, before publishing the first result.
     viewer = nullptr;
@@ -409,7 +529,9 @@ int main(int argc, char **argv)
     WaveformData selectiveWave;
     assert(selectiveWave.load(savedWave) && selectiveWave.samples == 12800);
     const auto &stimulus = selectiveWave.traces.front();
-    assert(stimulus.name == "A" && stimulus.values[800] > 0.5 && stimulus.values[4000] < -0.5);
+    assert(stimulus.name == "A" && stimulus.values[800] > 0.5 && stimulus.values[4000] < -0.5
+           && stimulus.values[7200] < -0.5 && stimulus.values[10400] < -0.5);
+    assert(readFile(vectors.fileName()) == originalVectors);
     assert(viewer->findChild<QLabel *>("analysisWarning")->isVisible());
     auto *rerun = viewer->findChild<QAction *>("rerunAnalysis");
     assert(rerun && rerun->isEnabled());
@@ -425,7 +547,9 @@ int main(int argc, char **argv)
         return viewer && noSnapshot();
     });
     assert(viewer->findChild<QLabel *>("analysisWarning")->isHidden());
-    assert(selectiveWave.load(savedWave) && selectiveWave.traces.front().values[800] > 0.5);
+    assert(selectiveWave.load(savedWave) && selectiveWave.traces.front().values[800] > 0.5
+           && selectiveWave.traces.front().values[7200] < -0.5);
+    assert(readFile(vectors.fileName()) == originalVectors);
     viewer->close();
     // A failed retry must leave the last successful waveform available.
     assert(last->isEnabled() && QFile::rename(savedWave, root.filePath("previous.rst")));
@@ -448,4 +572,10 @@ int main(int argc, char **argv)
     assert(!last->isEnabled() && last->text() == "Simulation Waveform");
     assert(reopened->findChild<QMenu *>("showSimulationResultsHistory")->isEmpty());
     assert(!reopened->isWindowModified());
+    // Reloading a layout clears its results, but must not discard an unsaved draft.
+    selective->trigger();
+    auto *retained = visibleVectorEditor();
+    assert(retained == table && retained->isWindowModified() && retained->needsReview());
+    assert(retained->findChild<QTableView *>()->model()->index(0, 4).data().toString() == "0");
+    assert(noSnapshot());
 }

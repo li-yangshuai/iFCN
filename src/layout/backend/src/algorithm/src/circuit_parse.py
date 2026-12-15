@@ -4,9 +4,10 @@ from lib import iFCN_Lab
 
 
 class CircuitParser:
+    SINGLE_OUTPUT_GATES = frozenset({"and", "or", "maj"})
     VALID_PARSE_MODES = {"auto", "compact", "layered"}
 
-    def __init__(self, filepath, parse_mode=None):
+    def __init__(self, filepath, parse_mode=None, *, keep_fanout=False):
         self.filePath = filepath
         self.fileName = filepath.split('/')[-1]
         requested_mode = parse_mode or os.environ.get("IFCN_LAYOUT_PARSE_MODE", "auto")
@@ -23,7 +24,9 @@ class CircuitParser:
         # the native irregular parser continues to retain real MAJ gates.
         self.parser.parseVerilog(filepath, False)
         self.moduleName = self.parser.get_moduleName()
-        self.parser.optimizeAIOG_DRC(2, 2, 2, 2, 2, 2)
+        # AND/OR use one arm for a constant, MAJ uses three inputs.
+        # Branch their single physical output on a separate clock tile.
+        self.parser.optimizeAIOG_DRC(2, 1, 1, 2, 1, 2)
         self.originCircuitNodeNum = self.parser.getOriginCircuitNodeNum()
         self.originCircuitEdgeNum = self.parser.getOriginCircuitEdgeNum()
         self.parse_mode_resolved = self._resolve_parse_mode(requested_mode)
@@ -69,7 +72,7 @@ class CircuitParser:
                 "IFCN_FANOUT_OPTIMIZATION must be 'optimize' or 'keep'"
             )
         while True:
-            if fanout_optimization == "keep":
+            if keep_fanout or fanout_optimization == "keep":
                 break
             effective_fanins = {int(node): [] for node in self.effective_nodes}
             effective_fanouts = {int(node): [] for node in self.effective_nodes}
@@ -87,6 +90,11 @@ class CircuitParser:
                 if self.getNodeTypeEnum(node) != iFCN_Lab.NodeType.Fanout:
                     continue
                 if len(effective_fanins.get(node, ())) != 1:
+                    continue
+                # The first junction after a majority-based gate is part of
+                # its physical implementation. Never bypass or repurpose it.
+                driver = effective_fanins[node][0]
+                if self.getNodeTypeString(driver) in self.SINGLE_OUTPUT_GATES:
                     continue
                 removable = node
                 break

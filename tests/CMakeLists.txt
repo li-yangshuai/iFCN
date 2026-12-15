@@ -1,3 +1,15 @@
+find_package(Qt5 REQUIRED COMPONENTS Core Widgets PrintSupport Svg)
+add_executable(analysis_output_tests AnalysisOutputTest.cpp)
+target_link_libraries(analysis_output_tests PRIVATE ifcn_ui)
+add_test(NAME analysis_output_regression COMMAND analysis_output_tests
+    "${PROJECT_SOURCE_DIR}/results/Combinational/01-GA-USE/TOY/xor2/GA-USE__TOY__xor2.qca")
+set_tests_properties(analysis_output_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+# The Windows package build only needs the native analysis check.
+if(NOT IFCN_BUILD_TESTS)
+    return()
+endif()
+
 option(IFCN_BUILD_LEGACY_SIMON_TESTS "Build the original long-running simon tests" OFF)
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -135,6 +147,11 @@ add_test(
             $<TARGET_FILE:fcnx_gui>)
 set_tests_properties(sequential_ifcn_mapping_metadata_regression
                      PROPERTIES TIMEOUT 30)
+
+add_test(NAME archived_layout_drc
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_archived_layout_drc.py"
+            $<TARGET_FILE:ifcn_energy_analysis> "${PROJECT_SOURCE_DIR}/results")
+set_tests_properties(archived_layout_drc PROPERTIES TIMEOUT 300 PROCESSORS 3)
 
 add_test(
     NAME energy_fixed_polarization_export_regression
@@ -409,7 +426,6 @@ set_tests_properties(
     sequential_waveform_toggle_regression
     PROPERTIES DEPENDS sequential_simon_toggle_regression TIMEOUT 10)
 
-find_package(Qt5 REQUIRED COMPONENTS Core Widgets PrintSupport Svg)
 add_executable(layout_dialog_tests LayoutDialogUnitTest.cpp)
 target_include_directories(layout_dialog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(layout_dialog_tests PRIVATE ifcn_ui)
@@ -732,6 +748,16 @@ if(IFCN_BUILD_LAYOUT_BINDINGS)
         RESULT_VARIABLE IFCN_LAYOUT_IMPORT_RESULT
         OUTPUT_QUIET ERROR_QUIET)
     if(IFCN_GRAPHVIZ_DOT AND IFCN_LAYOUT_IMPORT_RESULT EQUAL 0)
+        add_test(NAME fixed_adder_ports_regression
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_fixed_adder_ports.py"
+                $<TARGET_FILE:ifcn_energy_analysis> $<TARGET_FILE:ifcn_physical_benchmark>)
+        set_tests_properties(fixed_adder_ports_regression PROPERTIES TIMEOUT 150)
+        set_property(TEST fixed_adder_ports_regression PROPERTY ENVIRONMENT
+            "IFCN_LAYOUT_BINDINGS_DIR=$<TARGET_FILE_DIR:iFCN_Lab>"
+            "IFCN_MAPPING_METRICS_EXE=$<TARGET_FILE:ifcn_mapping_metrics>"
+            "IFCN_GRAPHVIZ_DOT=${IFCN_GRAPHVIZ_DOT}"
+            "QT_QPA_PLATFORM=offscreen")
+
         add_executable(max_compaction_ui_tests MaxCompactionUiTest.cpp)
         target_include_directories(max_compaction_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
         target_link_libraries(max_compaction_ui_tests PRIVATE ifcn_ui)
@@ -807,6 +833,12 @@ add_executable(manual_design_flow_ui_tests ManualDesignFlowUiTest.cpp)
 target_include_directories(manual_design_flow_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(manual_design_flow_ui_tests PRIVATE ifcn_ui)
 add_test(NAME manual_design_flow_ui_regression COMMAND manual_design_flow_ui_tests)
+
+add_executable(input_vectors_ui_tests InputVectorsUiTest.cpp)
+target_include_directories(input_vectors_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(input_vectors_ui_tests PRIVATE ifcn_ui)
+add_test(NAME input_vectors_ui_regression COMMAND input_vectors_ui_tests)
+set_tests_properties(input_vectors_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
 
 add_executable(automatic_design_flow_ui_tests AutomaticDesignFlowUiTest.cpp)
 target_include_directories(automatic_design_flow_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")

@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
     if (scheme != "USE" && scheme != "RES" && scheme != "2DDWave") return 2;
     Parse parse;
     parse.parseVerilog(argv[2], ifcn::verilog::OutputBoundaryMode::Combinational, false);
-    parse.optimizeAIOG_DRC(2, 2, 2, 2, 2, 2);
+    parse.prepareQcaFanout();
     parse.optimizeBufferNode();
     parse.caculateSameLayerNodeRoutePair();
     const unsigned nodesCount = parse.getEffectiveNodes().size();

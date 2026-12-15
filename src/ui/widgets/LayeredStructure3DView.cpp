@@ -1,4 +1,5 @@
 #include "ui/widgets/LayeredStructure3DView.h"
+#include "ui/view/WheelZoom.h"
 
 #include <QBrush>
 #include <QFont>
@@ -673,12 +674,12 @@ void LayeredStructure3DView::resizeEvent(QResizeEvent *event)
 
 void LayeredStructure3DView::wheelEvent(QWheelEvent *event)
 {
-    const int delta = event->angleDelta().isNull() ? event->pixelDelta().y() : event->angleDelta().y();
-    if (delta == 0) {
+    const auto factor = WheelZoom::factor(*event);
+    if (factor == 1.0) {
         QGraphicsView::wheelEvent(event);
         return;
     }
 
-    zoomBy(std::pow(1.08, std::clamp(delta / 120.0, -3.0, 3.0)));
+    zoomBy(factor);
     event->accept();
 }

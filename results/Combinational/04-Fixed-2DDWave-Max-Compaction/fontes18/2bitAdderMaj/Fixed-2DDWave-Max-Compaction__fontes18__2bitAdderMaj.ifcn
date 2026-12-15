@@ -8,7 +8,7 @@
 #primary output nodes: 5,6
 #input sync: Misaligned
 #input cycle conflicts: 1
-#mapped qca cells: 6822
+#mapped qca cells: 6819
 #physical output check: not_run
 #area reduction: 53.4%
 #gate level placement and routing infomation
@@ -17,7 +17,6 @@
 #edges number: 64
 #total layers: 19
 #layout area: width: 105, height: 48, area: 5040
-#mapped unique xy sites: 6535
 #cross count: 59
 #critical path: 148
 #clocks: 37.0

@@ -18,9 +18,9 @@ import itertools
 import heapq
 
 class NormalGraphDraw:
-    def __init__(self, v_file_path):
+    def __init__(self, v_file_path, *, keep_fanout=False):
 
-        self.parse = CircuitParser(v_file_path)
+        self.parse = CircuitParser(v_file_path, keep_fanout=keep_fanout)
 
         (
         self.embeddings, self.barycenter_opt_layers, self.crossings_per_layer, self.edges
@@ -3153,10 +3153,11 @@ class NormalGraphDraw:
         return (-1, 0)
 
     def validate_gate_port_directions(self):
-        """Verify that every routed fanin owns one distinct physical port."""
+        """Check independent fanins and the launch port of each gate net."""
         violations = []
         bad_edges = set()
         sink_port_owners = defaultdict(list)
+        source_ports = defaultdict(dict)
         routes = getattr(self.mapChessboard, "nodePairRoutes", {})
 
         for edge, raw_path in routes.items():
@@ -3167,6 +3168,7 @@ class NormalGraphDraw:
                 violations.append(((src, dst), "route has no physical sink port"))
                 continue
 
+            source_ports[src][(src, dst)] = path[1]
             sink_x, sink_y = path[-1]
             port_x, port_y = path[-2]
             actual_direction = (port_x - sink_x, port_y - sink_y)
@@ -3192,8 +3194,125 @@ class NormalGraphDraw:
             )
             violations.extend((edge, message) for edge in owners)
 
+        for src, launches in source_ports.items():
+            if len(launches) < 2 or len(set(launches.values())) == 1:
+                continue
+            if self.parse.getNodeTypeString(src) in CircuitParser.SINGLE_OUTPUT_GATES:
+                bad_edges.update(launches)
+                message = f"gate {src} needs one output port before fanout"
+                violations.extend((edge, message) for edge in launches)
+
         self.last_port_direction_violations = list(violations)
         return not violations, violations, bad_edges
+
+    def route_on_tracks(self, *, max_compaction=False):
+        """Recover an exhausted 2DDWave search using explicit fanout tiles.
+
+        Edges sharing a source or a sink must use opposite ports. With at
+        most two fanins and fanouts the conflict graph consists of paths
+        and even cycles. Two colors assign one horizontal-first and one
+        vertical-first route, so each net needs at most one bend.
+        """
+        self.max_compaction = max_compaction
+        self.caculate_rough_placement()
+        self._ensure_coord_cache()
+        placement = self._node_coord
+        nodes = list(map(int, self.node_ids))
+        edges = sorted((int(u), int(v)) for u, v in self.parse.effective_edges)
+        incoming, outgoing = defaultdict(list), defaultdict(list)
+        for edge in edges:
+            outgoing[edge[0]].append(edge)
+            incoming[edge[1]].append(edge)
+        if not edges or any(len(group) > 2 for group in (*incoming.values(), *outgoing.values())):
+            return False
+
+        color = {}
+        for edge in edges:
+            if edge in color:
+                continue
+            pending = [(edge, 0)]
+            while pending:
+                arc, direction = pending.pop()
+                if arc in color:
+                    if color[arc] != direction:
+                        return False
+                    continue
+                color[arc] = direction
+                for other in outgoing[arc[0]] + incoming[arc[1]]:
+                    if other != arc:
+                        pending.append((other, 1 - direction))
+
+        # Keep all primary inputs on a common launch diagonal. Give every
+        # gate a distinct row and column in the existing LGD order.
+        inputs = sorted(map(int, self.parse.getInputNodesIndex),
+                        key=lambda i: (placement[i][0], -placement[i][1], i))
+        internal = set(nodes).difference(inputs)
+        axes = []
+        for axis, launch in enumerate((inputs, inputs[::-1])):
+            order = sorted(internal, key=lambda i: (placement[i][axis], placement[i][1-axis], i))
+            axes.append({node: index for index, node in enumerate(launch + order)})
+        if any(a[u] >= a[v] for a in axes for u, v in edges):
+            return False
+
+        # span[0] describes vertical segments in a column, span[1]
+        # horizontal segments in a row. Merge only disjoint intervals.
+        span = [defaultdict(list), defaultdict(list)]
+        for (u, v), direction in color.items():
+            span[1-direction][u].append(v)
+            span[direction][v].append(u)
+        previous = None
+        for iteration in range(5):
+            if iteration and previous == axes:
+                break
+            previous = axes.copy()
+            for axis in (0, 1):
+                fixed, old = axes[1-axis], axes[axis]
+                frontier = defaultdict(lambda: -1)
+                packed = {}
+                for node in sorted(nodes, key=lambda i: (old[i], fixed[i])):
+                    ends = [fixed[i] for i in [node] + span[axis][node]]
+                    lanes = range(min(ends), max(ends) + 1)
+                    start = max(frontier[p] for p in lanes) + 1
+                    for driver, _ in incoming[node]:
+                        start = max(start, packed[driver] + 1)
+                    if node in inputs and (not max_compaction or iteration == 0):
+                        start = old[node]
+                    if start > old[node]:
+                        return False
+                    packed[node] = start
+                    for p in lanes:
+                        frontier[p] = start
+                axes[axis] = packed
+            if iteration == 0 and max_compaction:
+                previous = None  # The next pass can also move input tiles.
+
+        self.coords = np.asarray([[a[i] for a in axes] for i in nodes], dtype=np.int32)
+        self._coord_cache_dirty = True
+        self.place_all_nodes_on_chessboard()
+        occupied = {}
+        for (u, v), direction in color.items():
+            x, y = self.get_node_coord(u)
+            dst_x, dst_y = self.get_node_coord(v)
+            if direction == 0:
+                path = ([(i, y) for i in range(x, dst_x)] +
+                        [(dst_x, j) for j in range(y, dst_y + 1)])
+            else:
+                path = ([(x, j) for j in range(y, dst_y)] +
+                        [(i, dst_y) for i in range(x, dst_x + 1)])
+            for before, point, after in zip(path, path[1:], path[2:]):
+                orientation = 'H' if before[1] == after[1] else 'V' if before[0] == after[0] else 'bend'
+                if point in occupied and {occupied[point], orientation} != {'H', 'V'}:
+                    return False
+                if not self.mapChessboard.canPlaceWire(point):
+                    return False
+                self.mapChessboard.placeWire(point)
+                occupied[point] = orientation
+            self.mapChessboard.savePath((u, v), path)
+        if not self.has_complete_2ddwave_routes():
+            return False
+        valid, _ = self.verify_clock_template_consistency(
+            verbose=False, require_input_sync=not max_compaction)
+        return valid
 
     def has_complete_2ddwave_routes(self):
         """A geometry preview must still route every edge on the fixed template."""

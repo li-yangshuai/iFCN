@@ -1,6 +1,7 @@
 import os
 import io
 import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -36,7 +37,7 @@ def _compute_mapping_metrics_from_file(filename):
 
     try:
         result = subprocess.run(
-            [str(executable), str(filename)],
+            [str(executable), str(filename), "--no-io-contraction"],
             cwd=str(_project_root()),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -44,18 +45,20 @@ def _compute_mapping_metrics_from_file(filename):
             timeout=120,
             check=False,
         )
-    except Exception:
-        return None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Device mapping check could not finish: {exc}") from exc
 
     if result.returncode != 0:
-        return None
+        reason = result.stderr.strip() or f"exit code {result.returncode}"
+        raise RuntimeError(f"Device mapping rejected the layout: {reason}")
     parts = result.stdout.strip().split()
-    if len(parts) < 2:
-        return None
     try:
-        return int(parts[0]), int(parts[1])
-    except ValueError:
-        return None
+        cells, crossings = int(parts[0]), int(parts[1])
+    except (IndexError, ValueError) as exc:
+        raise RuntimeError("Invalid device mapping metrics") from exc
+    if cells <= 0 or crossings < 0:
+        raise RuntimeError("Invalid device cell or crossover count")
+    return cells, crossings
 
 
 def _insert_or_update_mapping_metrics(filename, verbose=False):
@@ -66,10 +69,7 @@ def _insert_or_update_mapping_metrics(filename, verbose=False):
         return None
 
     path = Path(filename)
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return None
+    lines = path.read_text(encoding="utf-8").splitlines()
 
     filtered = [
         line
@@ -96,10 +96,7 @@ def _insert_or_update_mapping_metrics(filename, verbose=False):
         f"#cross count: {cross_count}",
     ]
 
-    try:
-        path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
-    except OSError:
-        return None
+    path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
     return metrics
 
 
@@ -398,7 +395,7 @@ def generate_gate_level_mapping_file(
                 for edge, message in violations[:8]
             )
             raise RuntimeError(
-                "refusing to export IFCN with invalid gate fanin ports: " + details
+                "refusing to export IFCN with invalid gate ports: " + details
             )
 
     # ----------------------------------------
@@ -444,6 +441,11 @@ def generate_gate_level_mapping_file(
         if algorithm_id:
             f.write(f"#algorithm: {algorithm_id}\n")
             f.write("#mapping mode: combinational\n")
+            # An observed output can also drive another gate. A leaf-only
+            # reader would silently drop that terminal (e.g. cm151a).
+            outputs = sorted(getattr(graphDraw.parse, "getOutputNodesIndex", ()))
+            if outputs:
+                f.write("#primary output nodes: " + ",".join(map(str, outputs)) + "\n")
         if max_compaction:
             input_conflicts = graphDraw._primary_launch_conflicts()
             f.write(f"#input sync: {'Misaligned' if input_conflicts else 'Aligned'}\n")
@@ -562,8 +564,13 @@ def generate_gate_level_mapping_file(
         f.write("#phase map\n")
         content = f.getvalue()
 
-    Path(filename).write_text(content, encoding="utf-8")
-    _insert_or_update_mapping_metrics(filename, verbose=verbose)
+    # The native checker reads an IFCN file. Close it first on Windows and
+    # only replace the previous result after the mapping has passed.
+    with tempfile.TemporaryDirectory(dir=output_dir, prefix=".ifcn-") as work:
+        staged = Path(work) / "layout.ifcn"
+        staged.write_text(content, encoding="utf-8")
+        _insert_or_update_mapping_metrics(staged.resolve(), verbose=verbose)
+        staged.replace(filename)
     if verbose:
         print(f"[IFCN] Gate-level mapping file generated -> {filename}")
     # Keep the keyword accepted for existing callers. There is now one

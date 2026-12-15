@@ -107,6 +107,9 @@ namespace fcngraph{
         void layerDivision() { graphLink->layerDivision(vec_input, vec_output);}
         void optimizeAIOG_DRC(int _limit_input, int _limit_and, int _limit_or, int _limit_not, 
                               int _limit_majority, int _limit_redundancy);
+        // The 5x5 AND/OR/MAJ template has just one signal output arm.
+        // Insert branch nodes before placement, while the graph is mutable.
+        void prepareQcaFanout() { optimizeAIOG_DRC(2, 1, 1, 2, 1, 2); }
         void optimizeBufferNode();
         void optimizeNOTNode();
         const auto& getHide_node_place_pair() {return hide_not_place_pair;}

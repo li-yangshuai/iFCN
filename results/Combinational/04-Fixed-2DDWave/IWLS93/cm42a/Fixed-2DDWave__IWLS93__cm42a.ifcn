@@ -1,6 +1,8 @@
 #circuit name: cm42a
 #algorithm: regular_2ddwave_2DDWave
 #mapping mode: combinational
+#physical output check: passed_sampled
+#trace provenance: Bistable, 128 samples per cycle, 60 cycles per vector
 #primary output nodes: 4,5,6,7,8,9,10,11,12,13
 #phase count: 4
 #clock scheme: 2DDWave
@@ -946,4 +948,3 @@ tile(31,25):0x24390e00;
 #phase map
 #fixed clock template original origin: (0, 0)
 #source sha256: 93181165d2da811cbe508cc0c1b8c46827a5b7b9bf0ebfb41b8de286ae8611d4
-#physical output check: failed_drc_only

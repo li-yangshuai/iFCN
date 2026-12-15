@@ -39,6 +39,14 @@ class LayoutValidationTests(unittest.TestCase):
         self.assertFalse(result['passed'])
         self.assertIn('Routes do not exactly cover the effective DAG edges',result['errors'])
 
+    def test_majority_cross_must_branch_after_the_output_port(self):
+        for gate in ('and', 'or', 'maj'):
+            # Source 1 drives two routes on distinct first steps. This is
+            # legal for a PI, but a majority cross has just one output arm.
+            self.candidate['nodes'][1].update(type=gate, is_input=False)
+            result=validate_candidate(self.candidate)
+            self.assertIn('Gate 1 needs one physical output port before fanout',result['errors'])
+
     def test_phase_metadata_cannot_hide_backward_step(self):
         for cell in self.candidate['cells']:
             if (cell['x'],cell['y'])==(1,1):

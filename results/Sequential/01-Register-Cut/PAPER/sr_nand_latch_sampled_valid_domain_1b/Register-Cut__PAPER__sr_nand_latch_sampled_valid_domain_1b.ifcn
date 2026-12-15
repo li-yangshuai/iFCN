@@ -11,7 +11,7 @@
 #observed max same phase tile run: 4
 #initiation interval epochs: 8
 #mapped unique xy sites: 284
-#mapped qca cells: 284
+#mapped qca cells: 289
 #mapped layer cell records: 289
 #state arc: d0(t) -> q0(t+1), distance=1, latency=0
 

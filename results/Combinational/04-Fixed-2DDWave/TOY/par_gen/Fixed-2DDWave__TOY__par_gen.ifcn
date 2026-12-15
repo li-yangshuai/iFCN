@@ -1,56 +1,71 @@
-#circuit name: par_gen
-#algorithm: regular_2ddwave_2DDWave
+#circuit name: par_gen.v
+
+#designed by 2DDWave-LGD (Layered Graph Drawing) based on Graphviz dot/mincross + exact-gain sifting, right-down reachable initialization, structural-feature-guided node reposition, failure-directed row/column expansion, legality-verified recursive top-down/bottom-up phase-aware node-to-wire contraction, fixed-point blank-row/column deletion, and post-routing 2DDWave template consistency verification.
+
+#algorithm: normal_2ddwave
 #mapping mode: combinational
+#physical output check: passed_exhaustive
+#trace provenance: Bistable, 128 samples per cycle, 16 cycles per vector
 #primary output nodes: 3
+#source sha256: 9b345754736a4fff843aee1499631f401cd5fe39214c7e649343a880eb028762
+#mapped qca cells: 273
+#gate level placement and routing infomation
+#gates number: 12
+#input/output: 3 / 1
+#edges number: 15
+#total layers: 8
+#layout area: width: 8, height: 10, area: 80
+#cross count: 6
+#critical path: 13
+#clocks: 3.25
+#run time: 0.374880 s
 #phase count: 4
 #clock scheme: 2DDWave
 #clock scheme consistency: success
-#layout area: width: 9, height: 10, area: 90
-#mapped qca cells: 310
-#physical output check: failed_drc_only
-#source sha256: 9b345754736a4fff843aee1499631f401cd5fe39214c7e649343a880eb028762
+#clock scheme conflicts: 0
+#random phase scheme consistency: success
+#random phase scheme conflicts: 0
+
 #nodes info
 ### nodeIndex, nodeName, nodeType, nodePosition ###
 0, a, input, (0,4);
 1, b, input, (2,2);
 2, c, input, (4,0);
-3, parity, and, (8,9);
+3, parity, and, (7,9);
 4, ps1, or, (5,5);
-5, ps2, and, (7,5);
-6, ~ps2, not, (7,6);
-8, ps4, and, (7,7);
-9, ps5, or, (7,8);
-10, ps6, and, (8,7);
-11, ~ps6, not, (8,8);
+5, ps2, and, (6,4);
+6, ~ps2, not, (6,5);
+8, ps4, and, (6,6);
+9, ps5, or, (6,8);
+10, ps6, and, (7,7);
+11, ~ps6, not, (7,8);
+13, 8_10_9, fanout, (6,7);
 #nodes info
+
 #paths info
 ### {node1, node2} : path ###
-(2,9): (4,0),(4,1),(4,2),(4,3),(4,4),(4,5),(4,6),(4,7),(4,8),(5,8),(6,8),(7,8);
-(4,8): (5,5),(5,6),(5,7),(6,7),(7,7);
-(9,3): (7,8),(7,9),(8,9);
-(11,3): (8,8),(8,9);
-(10,11): (8,7),(8,8);
-(8,10): (7,7),(8,7);
-(8,9): (7,7),(7,8);
-(2,10): (4,0),(4,1),(5,1),(6,1),(6,2),(7,2),(7,3),(8,3),(8,4),(8,5),(8,6),(8,7);
-(6,8): (7,6),(7,7);
-(0,5): (0,4),(1,4),(2,4),(3,4),(4,4),(5,4),(6,4),(7,4),(7,5);
-(1,5): (2,2),(2,3),(3,3),(4,3),(5,3),(6,3),(6,4),(6,5),(7,5);
+(2,9): (4,0),(4,1),(4,2),(4,3),(4,4),(4,5),(4,6),(4,7),(5,7),(5,8),(6,8);
+(9,3): (6,8),(6,9),(7,9);
+(4,8): (5,5),(5,6),(6,6);
+(11,3): (7,8),(7,9);
+(10,11): (7,7),(7,8);
+(13,10): (6,7),(7,7);
+(13,9): (6,7),(6,8);
+(8,13): (6,6),(6,7);
+(2,10): (4,0),(4,1),(5,1),(6,1),(7,1),(7,2),(7,3),(7,4),(7,5),(7,6),(7,7);
+(6,8): (6,5),(6,6);
+(0,5): (0,4),(1,4),(2,4),(3,4),(4,4),(5,4),(6,4);
 (0,4): (0,4),(1,4),(2,4),(3,4),(4,4),(5,4),(5,5);
-(5,6): (7,5),(7,6);
+(1,5): (2,2),(2,3),(3,3),(4,3),(5,3),(6,3),(6,4);
+(5,6): (6,4),(6,5);
 (1,4): (2,2),(2,3),(2,4),(2,5),(3,5),(4,5),(5,5);
 #paths info
 #phase map
 #phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
-### tile(x,y) : packed_hex for a 4x4 phase block ###
-tile(0,0):0x00000090;
-tile(1,0):0x00394293;
-tile(2,0):0x00000003;
-tile(0,1):0xE4300000;
-tile(1,1):0xE4394E93;
-tile(2,1):0x00010203;
-tile(1,2):0xE4000000;
-tile(2,2):0x00010000;
+tile(0,0):0xe4394e93;
+tile(1,0):0xe4394e93;
+tile(0,1):0xe4394e93;
+tile(1,1):0xe4394e93;
+tile(0,2):0xe4390000;
+tile(1,2):0xe4390000;
 #phase map
-#fixed clock template original origin: (0, 0)
-#validation limitation: source/DAG and DRC pass; Bistable source-truth check failed. Not a functionally verified example.

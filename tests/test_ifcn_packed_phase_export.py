@@ -92,6 +92,21 @@ def production_writers(binary: Path, root: Path) -> list[Path]:
             classic = Path(toolkit.generate_gate_level_mapping_file(
                 draw, output_dir=str(root), filename_stem=f'classic_{count}', verbose=False))
         assert not list(root.glob('*_encoded.ifcn'))
+        # Re-running into the same directory must not replace a valid
+        # layout when native device DRC rejects the new candidate.
+        previous = classic.read_bytes()
+        with patch.object(toolkit, '_estimate_critical_path_metrics', return_value=(5, 2)), \
+             patch.object(toolkit, '_mapping_metrics_executable', return_value=Path('metrics')), \
+             patch.object(toolkit.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                 [], 5, '', 'gate needs one output port')):
+            try:
+                toolkit.generate_gate_level_mapping_file(
+                    draw, output_dir=str(root), filename_stem=f'classic_{count}', verbose=False)
+            except RuntimeError as error:
+                assert 'one output port' in str(error)
+            else:
+                raise AssertionError('Device DRC failure was ignored')
+        assert classic.read_bytes() == previous and not list(root.glob('.ifcn-*'))
         for name, artifact in [('native', native), ('classic', classic)]:
             text = artifact.read_text()
             assert 'block_size=4, encoding=packed_hex_2bit_row_major' in text

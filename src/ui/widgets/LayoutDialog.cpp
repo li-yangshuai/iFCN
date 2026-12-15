@@ -1,4 +1,7 @@
 #include "LayoutDialog.h"
+#include "config.h"
+#include "layout/FixedClock.h"
+#include "layout/grid/grid.h"
 #include "layout/SequentialLayout.h"
 #include "layout/VerilogHandler.h"
 #include "ui/UiScale.h"
@@ -188,13 +191,13 @@ void scaleCard(QWidget *button, LayoutMethod method, int scale)
     grid->setContentsMargins(px(12), px(8), px(12), px(8));
     grid->setHorizontalSpacing(px(9));
     grid->setVerticalSpacing(px(2));
-    image->setPixmap(icon(method).pixmap(px(34), px(34)));
+    image->setPixmap(icon(method).pixmap(px(40), px(40)));
     button->setStyleSheet(UiScale::style(QStringLiteral(
         "QPushButton { padding: 0; background: #ffffff; border: 1px solid #c1cad6; border-radius: 4px; }"
         "QPushButton:hover, QPushButton:focus { background: #f6faff; border-color: #6695e5; }"
         "QPushButton:checked { background: #eef5ff; border: 2px solid #2563eb; }"
-        "QLabel { background: transparent; color: #52647a; font-size: 12px; }"
-        "QLabel#methodTitle { color: #142b49; font-weight: 600; font-size: 15px; }"), scale));
+        "QLabel { background: transparent; color: #52647a; font-size: @uiFont; }"
+        "QLabel#methodTitle { color: #142b49; font-weight: 600; }"), scale));
 }
 
 int arrangeCard(QWidget *button, bool compact)
@@ -207,6 +210,43 @@ int arrangeCard(QWidget *button, bool compact)
 } // namespace LayoutMethods
 
 namespace {
+// The main window also houses the editor and inspectors. A dialog needs
+// less room for the same type size, so use the actual two-column footprint.
+int dialogScale(QSize size)
+{
+    // Scale in 5% steps against the 740 x 500 logical minimum at 100%.
+    const int fit = 5 * qMin(size.width() * 20 / 740, size.height() * 20 / 500);
+    return qMin(UiScale::px(115), qBound(80, fit, 155));
+}
+
+// Draw the router's actual phase matrix at high resolution. The numbers
+// follow the same zero-based convention and shading as the design canvas.
+QIcon clockPreview(fcngraph::CLOCK_SCHEME scheme)
+{
+    const fcngraph::GridChessboard grid(scheme, {0, 0}, {4, 4});
+    const QColor zones[] = {CLOCK_ZONE_0, CLOCK_ZONE_1, CLOCK_ZONE_2, CLOCK_ZONE_3};
+    constexpr int tile = 96;
+    QPixmap image(4 * tile, 4 * tile);
+    QPainter painter(&image);
+    auto font = UiScale::uiFont(100);
+    font.setPixelSize(58);
+    font.setWeight(QFont::DemiBold);
+    painter.setFont(font);
+    painter.setPen(QColor("#192635"));
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const int phase = grid.getCoorPos_Phase(x, y) - 1;
+            const QRect cell(x * tile, y * tile, tile, tile);
+            painter.fillRect(cell, zones[phase]);
+            painter.drawText(cell, Qt::AlignCenter, QString::number(phase));
+        }
+    }
+    painter.setPen(QPen(QColor(68, 78, 89, 175), 4));
+    painter.drawRect(image.rect().adjusted(2, 2, -2, -2));
+    painter.end();
+    return QIcon(image);
+}
+
 // Keep the source extension visible even when the dialog is narrower than
 // the file name. The popup and the selected path retain the original text.
 class SourceComboBox final : public QComboBox
@@ -236,8 +276,8 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
 {
     setWindowTitle(tr("Place & Route"));
     setObjectName("layoutDialog");
-    const auto target = UiScale::windowSize(this, QSize(744, 510));
-    controlScale = UiScale::workspacePercent(target);
+    const auto target = UiScale::windowSize(this, QSize(924, 616));
+    controlScale = dialogScale(target);
     auto *outer = new QVBoxLayout(this);
     auto *input = new QHBoxLayout;
     input->addWidget(new QLabel(tr("Verilog source"), this));
@@ -383,7 +423,7 @@ void LayoutDialog::applyScale(int scale)
     controlScale = scale;
     setFont(UiScale::uiFont(scale));
     setStyleSheet(UiScale::style(QStringLiteral(
-        "QLabel, QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox, QCheckBox, QRadioButton { font-size: 15px; }"
+        "QLabel, QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox, QCheckBox, QRadioButton, QTabBar { font-size: @uiFont; }"
         "QPushButton { padding: 3px 9px; min-height: 18px; }"
         "QToolButton { padding: 2px 5px; min-height: 18px; }"
         "QComboBox, QLineEdit, QSpinBox { padding: 2px 6px; min-height: 18px; }"
@@ -392,11 +432,12 @@ void LayoutDialog::applyScale(int scale)
         "QDialog#layoutDialog, QScrollArea, QWidget#layoutContents { background: #f5f8fc; }"
         "QWidget#methodPanel { background: #ffffff; border: 1px solid #dbe3ed; border-radius: 4px; }"
         "QStackedWidget, QStackedWidget > QWidget, QLabel, QCheckBox, QRadioButton { background: transparent; }"
-        "QLabel#heading { color: #142b49; font-size: 18px; font-weight: 600; }"
+        "QLabel#heading { color: #142b49; font-size: 16px; font-weight: 600; }"
+        "QToolButton#clockPreview { border: 1px solid #dbe3ed; border-radius: 4px; }"
+        "QToolButton#clockPreview:checked { border: 2px solid @primary; font-weight: 600; }"
         "QLabel#description { color: #52647a; }"
         "QLabel#sequentialGuide { color: #52647a; background: #eaf1fb; border-radius: 4px; padding: 8px; }"
-        "QLabel#exportHeading { font-weight: 600; color: #142b49; padding-top: 6px; }"
-        "QTabBar#circuitFamily { font-size: 14px; }"
+        "QLabel#exportHeading { font-weight: 500; color: #142b49; padding-top: 6px; }"
         "QTabBar#circuitFamily::tab { min-width: 0; padding: 6px 5px; background: #e7edf5; color: #52647a; border: none; border-radius: 3px; }"
         "QTabBar#circuitFamily::tab:selected { background: @primary; color: white; }"
         "QRadioButton::indicator { width: 12px; height: 12px; border: 1px solid #94a3b8; border-radius: 7px; background: #ffffff; }"
@@ -423,8 +464,9 @@ void LayoutDialog::applyScale(int scale)
         LayoutMethods::scaleCard(methodButtons.at(i), LayoutMethods::all.at(i), scale);
     }
     for (auto *scheme : heuristicPage->findChildren<QToolButton *>()) {
-        scheme->setIconSize(QSize(px(34), px(34)));
-        scheme->setMinimumHeight(px(46) + scheme->fontMetrics().height());
+        const int side = px(scale < 90 ? 80 : 96);
+        scheme->setIconSize(QSize(side, side));
+        scheme->setMinimumHeight(side + px(14) + scheme->fontMetrics().height());
     }
     backendStatus->setMargin(px(8));
     backendStatus->setMinimumHeight(backendStatus->fontMetrics().height() + px(16));
@@ -434,7 +476,7 @@ void LayoutDialog::resizeEvent(QResizeEvent *event)
 {
     QDialog::resizeEvent(event);
     if (!body) return;
-    const int scale = UiScale::workspacePercent(size());
+    const int scale = dialogScale(size());
     if (scale != controlScale) applyScale(scale);
     // The layout can still have its previous geometry during a scale change.
     const int available = contentsRect().width() - 2 * layout()->contentsMargins().left() - body->spacing()
@@ -651,8 +693,6 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
     auto *grid = new QGridLayout(page);
     grid->setContentsMargins(0, 0, 0, 0);
     auto *schemes = new QButtonGroup(page);
-    const QStringList names = {"USE", "RES", "2DDWave"};
-    const QStringList images = {":/use.svg", ":/res.svg", ":/2dd.svg"};
     auto *shortcut = new QLabel(tr("For layered graph drawing, <a href=\"lgd\">switch to %1</a>.")
                                .arg(LayoutMethods::title(LayoutMethod::Fixed2DDWave)), page);
     shortcut->setObjectName("lgdShortcut");
@@ -660,19 +700,22 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
     shortcut->setTextInteractionFlags(Qt::TextBrowserInteraction);
     connect(shortcut, &QLabel::linkActivated, fixedChoice, &QPushButton::click);
     auto *row = new QHBoxLayout;
-    for (int i = 0; i < names.size(); ++i) {
+    using Scheme = fcngraph::CLOCK_SCHEME;
+    for (auto type : {Scheme::USE, Scheme::RES, Scheme::TDD}) {
+        const auto name = FixedClock::name(type);
         auto *scheme = new QToolButton(page);
+        scheme->setObjectName("clockPreview");
         scheme->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
         scheme->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-        scheme->setText(names.at(i));
-        scheme->setIcon(QIcon(images.at(i)));
+        scheme->setText(name);
+        scheme->setIcon(clockPreview(type));
         scheme->setCheckable(true);
-        scheme->setToolTip(tr("Use the %1 clock grid for genetic placement and A* routing.").arg(names.at(i)));
-        if (names.at(i) == "2DDWave") {
-            shortcut->setVisible(settings.clockScheme == names.at(i));
+        scheme->setToolTip(tr("Use the %1 clock grid for genetic placement and A* routing.").arg(name));
+        if (type == Scheme::TDD) {
+            shortcut->setVisible(settings.clockScheme == name);
             connect(scheme, &QToolButton::toggled, shortcut, &QLabel::setVisible);
         }
-        scheme->setChecked(settings.clockScheme == names.at(i));
+        scheme->setChecked(settings.clockScheme == name);
         schemes->addButton(scheme);
         row->addWidget(scheme);
         connect(scheme, &QToolButton::clicked, this, [this, scheme] { settings.clockScheme = scheme->text(); });

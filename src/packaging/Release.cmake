@@ -40,6 +40,9 @@ if(IFCN_BUILD_LAYOUT_BINDINGS)
         PATTERN "tests" EXCLUDE)
     install(FILES "${PROJECT_SOURCE_DIR}/src/layout/backend/requirements.txt"
         DESTINATION src/layout/backend)
+    install(FILES "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/logic.py"
+        "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/__init__.py"
+        DESTINATION src/layout/python/ifcn)
 endif()
 
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/doc/"

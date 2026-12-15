@@ -1,39 +1,48 @@
 #circuit name: xor2
 #algorithm: irregular
 #mapping mode: combinational
+#physical output check: passed_exhaustive
+#trace provenance: Bistable, 128 samples per cycle, 8 cycles per vector
 #primary output nodes: 2
 #phase count: 4
 #clock scheme: irregular
 #clock scheme consistency: success
-#layout area: width: 4, height: 7, area: 28
-#mapped qca cells: 121
-#physical output check: passed_exhaustive
+#layout area: width: 3, height: 8, area: 24
 #source sha256: 9e9945ea2d76036ecd3f60c9103b50e16e06ac85785348da517f2c18b694b15e
+#gates number: 9
+#edges number: 11
+#input/output: 2 / 1
+#run time: 8.336120 s
+#mapped qca cells: 133
+#cross count: 1
 #nodes info
-0, x0, input, (3,1);
-1, x1, input, (1,1);
-2, y0, output, (2,6);
-3, n3, or, (2,1);
-4, ~n3, not, (2,2);
-5, n4, maj, (2,3);
-6, ~n4, not, (2,4);
-8, n5, and, (2,5);
+### nodeIndex, nodeName, nodeType, nodePosition ###
+0, x0, input, (2,0);
+1, x1, input, (1,0);
+2, y0, output, (1,7);
+3, n3, or, (1,1);
+4, ~n3, not, (1,3);
+5, n4, maj, (1,4);
+6, ~n4, not, (1,5);
+8, n5, and, (1,6);
+9, 3_8_4, fanout, (1,2);
 #nodes info
 #paths info
-(0,3): (3,1),(2,1);
-(0,5): (3,1),(3,2),(3,3),(2,3);
-(1,3): (1,1),(2,1);
-(1,5): (1,1),(1,2),(1,3),(2,3);
-(3,4): (2,1),(2,2);
-(3,8): (2,1),(2,0),(1,0),(0,0),(0,1),(0,2),(0,3),(0,4),(0,5),(1,5),(2,5);
-(4,5): (2,2),(2,3);
-(5,6): (2,3),(2,4);
-(6,8): (2,4),(2,5);
-(8,2): (2,5),(2,6);
+### {node1, node2} : path ###
+(0,3): (2,0),(2,1),(1,1);
+(0,5): (2,0),(2,1),(2,2),(2,3),(2,4),(1,4);
+(1,3): (1,0),(1,1);
+(1,5): (1,0),(0,0),(0,1),(0,2),(0,3),(0,4),(1,4);
+(3,9): (1,1),(1,2);
+(4,5): (1,3),(1,4);
+(5,6): (1,4),(1,5);
+(6,8): (1,5),(1,6);
+(8,2): (1,6),(1,7);
+(9,4): (1,2),(1,3);
+(9,8): (1,2),(0,2),(0,3),(0,4),(0,5),(0,6),(1,6);
 #paths info
 #phase map
 #phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
-### tile(x,y) : packed_hex for a 4x4 phase block ###
-tile(0,0):0x2F1367B8;
-tile(0,1):0x00102000;
+tile(0,0):0x01061b2f;
+tile(0,1):0x3304090c;
 #phase map

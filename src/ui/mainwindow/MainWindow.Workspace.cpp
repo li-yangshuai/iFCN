@@ -12,7 +12,9 @@
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QSignalBlocker>
-#include <QStyle>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTabBar>
 #include <QTimer>
 
 void MainWindow::setupWorkspace()
@@ -244,7 +246,7 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
 
     // Automatic folds never write preferences. An explicit click can show a
     // panel on a small screen until the next change of size band.
-    const auto display = [](QWidget *widget, bool relevant, bool space) {
+    const auto display = [](QWidget *widget, bool relevant, bool space, bool fits = true) {
         auto *action = widget->property("panelAction").value<QAction *>();
         if (!action) return false;
         if (auto *dock = qobject_cast<QDockWidget *>(widget))
@@ -253,9 +255,9 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
         widget->setProperty("hadSpace", space);
         const bool wanted = UiScale::settings().value("panels/" + action->data().toString(),
                                                        action->property("defaultVisible")).toBool();
-        const bool pinned = widget->property("pinnedOpen").toBool()
-            && (space || widget->property("forceCompact").toBool());
-        const bool show = wanted && (relevant || pinned);
+        const bool pinned = space && widget->property("pinnedOpen").toBool();
+        const bool show = fits && (widget->property("forceCompact").toBool() ||
+                                   (wanted && (relevant || pinned)));
         widget->setProperty("autoFolded", wanted && !show);
         if (show == !widget->isHidden()) return false;
         QSignalBlocker blocker(action);
@@ -263,8 +265,24 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
         action->setChecked(show);
         return true;
     };
-    const bool libraryChanged = display(toolBox, showLibrary, room >= (design ? 590 : 800));
-    const bool sourceChanged = display(verilogSourceDock, showSource, source || room >= 590);
+    // A manually opened inspector needs room for its tools and the canvas.
+    // Let it temporarily take the left panels' space on very narrow windows.
+    bool leftFits = true;
+    if (!inspectorRoom) {
+        for (auto *dock : {circuitSchematicDock, phaseCodecDock, layoutInfoDock, structure3DDock}) {
+            if (!dock->widget() || !dock->property("forceCompact").toBool()) continue;
+            const int canvas = qMax(view->minimumWidth(), UiScale::px(160, scale));
+            int reserve = centralWidget->x() + canvas + 3 * splitter->handleWidth();
+            if (showLibrary || toolBox->property("pinnedOpen").toBool())
+                reserve += toolBox->minimumWidth();
+            if (showSource || verilogSourceDock->property("pinnedOpen").toBool())
+                reserve += verilogSourceDock->minimumWidth();
+            leftFits = width() >= dock->minimumSizeHint().width() + reserve;
+            break;
+        }
+    }
+    const bool libraryChanged = display(toolBox, showLibrary, room >= (design ? 590 : 800), leftFits);
+    const bool sourceChanged = display(verilogSourceDock, showSource, source || room >= 590, leftFits);
     if (auto *active = visibleInspectorTab()) lastInspectorTab = active;
     display(circuitSchematicDock, showCircuit, inspectorRoom);
     const bool phaseChanged = display(phaseCodecDock, showInfo, inspectorRoom);
@@ -287,12 +305,17 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
     }
     if (rescaled || panelsNeedLayout || libraryChanged || sourceChanged) {
         const int tileScale = qMin(110, scale);
-        const auto metrics = QFontMetrics(UiScale::font(10, tileScale));
-        // Reserve room for a scrollbar while the palette switches from one column to two.
-        const int twoColumns = 2 * metrics.horizontalAdvance(tr("Crossover")) + 22
-                             + toolBox->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
-        const int target = libraryWidth ? UiScale::px(libraryWidth, tileScale)
-                                       : qMin(182, qMax(twoColumns, UiScale::px(160, tileScale)));
+        // Size both pages together so switching between cells and clocks
+        // never resizes the canvas. Each column fits its own longest label.
+        int twoColumns = 0;
+        for (int i = 0; i < toolBox->count(); ++i) {
+            auto *page = qobject_cast<QScrollArea *>(toolBox->widget(i));
+            const auto grid = page->widget()->layout()->sizeHint();
+            const bool scrolls = grid.height() + toolBox->tabBar()->sizeHint().height() > splitter->height();
+            twoColumns = qMax(twoColumns, grid.width() + (scrolls ? page->verticalScrollBar()->sizeHint().width() : 0));
+        }
+        toolBox->setMinimumWidth(twoColumns);
+        const int target = libraryWidth ? UiScale::px(libraryWidth, tileScale) : twoColumns;
         const int library = qMin(target, qRound(width() * 0.28));
         const int sourcePart = qRound(1000 * sourceFraction);
         splitter->setSizes({library, sourcePart, 1000 - sourcePart});

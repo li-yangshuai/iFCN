@@ -16,7 +16,12 @@ public:
     EnergySettings settings() const;
 
 private:
+    void resizeEvent(QResizeEvent *event) override;
+    void fitControls(int scale);
+    int controlScale = 0;
     QComboBox *mode;
     QDoubleSpinBox *period;
     QSpinBox *cycles;
+    QDoubleSpinBox *temperature;
+    QDoubleSpinBox *relaxation;
 };

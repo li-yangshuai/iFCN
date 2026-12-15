@@ -301,7 +301,7 @@ bool fallbackLogicGateMapping(
         return true;
     }
 
-    return true;
+    return false;
 }
 
 int portDirection(const position& gatePos, const position& neighborGate)
@@ -311,6 +311,67 @@ int portDirection(const position& gatePos, const position& neighborGate)
     if (neighborGate.second < gatePos.second && neighborGate.first == gatePos.first) return 2; // up
     if (neighborGate.second > gatePos.second && neighborGate.first == gatePos.first) return 3; // down
     return -1;
+}
+
+// One majority cross implements MAJ, or AND/OR with a fixed third input.
+// Assign the four arms together so the fixed cell can never be a net's
+// launch point. Multiple sinks may share a trunk outside this gate tile.
+void mapMajorityCross(std::map<std::string, std::vector<position>>& cells,
+                      const position& gate, const std::string& type,
+                      const std::vector<position>& inputs,
+                      const std::vector<position>& outputs, MappingMode mode)
+{
+    const auto reject = [&](const char* reason) {
+        throw std::runtime_error(type + " gate at (" + std::to_string(gate.first)
+            + "," + std::to_string(gate.second) + ") " + reason);
+    };
+    bool used[4] = {};
+    for (const auto& neighbor : inputs) {
+        const int dir = portDirection(gate, neighbor);
+        if (dir < 0 || used[dir]) reject("requires distinct cardinal input ports");
+        used[dir] = true;
+    }
+    int launch = -1;
+    for (const auto& neighbor : outputs) {
+        const int dir = portDirection(gate, neighbor);
+        if (dir < 0 || used[dir]) reject("has an invalid or shared input/output port");
+        if (launch >= 0 && dir != launch)
+            reject("needs one output port. Re-route with a separate fanout tile.");
+        launch = dir;
+    }
+    if (launch >= 0) used[launch] = true;
+
+    const bool majority = type == "maj";
+    if (inputs.size() != (majority ? 3u : 2u)) {
+        // A partial sequential cut can terminate at one arm of the gate.
+        if (!majority && mode == MappingMode::Sequential && inputs.size() == 1 &&
+            fallbackLogicGateMapping(cells, gate, inputs, outputs, type == "and" ? "fix0" : "fix1"))
+            return;
+        reject("has the wrong number of input ports");
+    }
+    // Preserve the original orientation of terminal gates. For a driven net
+    // there is exactly one free arm after reserving the launch direction.
+    int fixed = -1;
+    if (!majority) {
+        for (int dir : {2, 3, 1, 0}) {
+            if (!used[dir]) {
+                fixed = dir;
+                used[dir] = true;
+                break;
+            }
+        }
+        if (fixed < 0) reject("has no free port for its fixed input");
+    }
+
+    const unsigned int x = gate.first * 5, y = gate.second * 5;
+    const position endpoints[] = {{x, y+2}, {x+4, y+2}, {x+2, y}, {x+2, y+4}};
+    auto& normal = cells["normal"];
+    normal.insert(normal.end(), {{x+2, y+2}, {x+1, y+2}, {x+3, y+2}, {x+2, y+1}, {x+2, y+3}});
+    for (int dir = 0; dir < 4; ++dir) {
+        if (dir == fixed) cells[type == "and" ? "fix0" : "fix1"].push_back(endpoints[dir]);
+        else if (!used[dir]) cells["output"].push_back(endpoints[dir]);
+        else normal.push_back(endpoints[dir]);
+    }
 }
 
 position transformLocalCell(const position& localCell, int transformIndex)
@@ -2298,13 +2359,30 @@ std::set<PhysicalCellSite> Mapping::physicalCellSites(
     MappingMode mode) const
 {
     std::set<PhysicalCellSite> sites;
+    std::unordered_set<position, MappingPositionHash> fixedInputs;
     for (const auto& bucket : nodecell_list) {
+        const bool fixed = bucket.first == "fix0" || bucket.first == "fix1";
         for (const position& cell : bucket.second) {
             sites.emplace(cell, 0);
+            if (fixed) fixedInputs.insert(cell);
         }
     }
     for (const auto& route : orderedLayerAwarePhysicalRoutes(coarseRoutes, mode)) {
-        sites.insert(route.begin(), route.end());
+        // The path finder includes the nominal sink boundary for its
+        // connectivity check. A forked inverter couples diagonally to
+        // the preceding cell. Filling that gap turns it into a wire.
+        auto end = route.end();
+        if (!route.empty() && route.back().layer == 0 &&
+            multi_output_not_input_boundaries.count(route.back().xy)) {
+            --end;
+        }
+        for (auto it = route.begin(); it != end; ++it) {
+            if (it->layer == 0 && fixedInputs.count(it->xy)) {
+                throw std::runtime_error("signal route crosses a fixed input at (" +
+                    std::to_string(it->xy.first) + "," + std::to_string(it->xy.second) + ")");
+            }
+            sites.insert(*it);
+        }
     }
     return sites;
 }
@@ -5874,438 +5952,10 @@ void Mapping::node_mapping(
                 mapSequentialTerminalPort(temppos, temppos1, outputPort);
             }
         }
-        else if (node.first.second == "maj")
+        else if (node.first.second == "maj" || node.first.second == "and" || node.first.second == "or")
         {
-            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-            nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-            nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-            nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-            nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-            if (node.second.second.empty())
-            {
-                // A leaf majority still has its fourth, passive output arm.
-                // Observe that existing endpoint without adding a cell or
-                // changing the three-input majority template.
-                std::set<int> inputDirections;
-                for (const position& inputPort : node.second.first)
-                {
-                    if (inputPort.second == temppos.second && inputPort.first < temppos.first)
-                        inputDirections.insert(0);
-                    else if (inputPort.second == temppos.second && inputPort.first > temppos.first)
-                        inputDirections.insert(1);
-                    else if (inputPort.first == temppos.first && inputPort.second < temppos.second)
-                        inputDirections.insert(2);
-                    else if (inputPort.first == temppos.first && inputPort.second > temppos.second)
-                        inputDirections.insert(3);
-                    else
-                        throw std::runtime_error("Majority input does not use a cardinal gate port");
-                }
-                if (node.second.first.size() != 3 || inputDirections.size() != 3)
-                    throw std::runtime_error("Leaf majority requires three distinct input ports");
-                const position armEnds[] = {
-                    {temppos1.first, temppos1.second+2},
-                    {temppos1.first+4, temppos1.second+2},
-                    {temppos1.first+2, temppos1.second},
-                    {temppos1.first+2, temppos1.second+4}};
-                for (int direction = 0; direction < 4; ++direction)
-                {
-                    if (inputDirections.count(direction) != 0) continue;
-                    auto& normalCells = nodecell_list["normal"];
-                    const auto endpoint = std::find(normalCells.begin(), normalCells.end(), armEnds[direction]);
-                    if (endpoint == normalCells.end())
-                        throw std::runtime_error("Leaf majority output endpoint is missing from its template");
-                    normalCells.erase(endpoint);
-                    nodecell_list["output"].push_back(armEnds[direction]);
-                }
-            }
-        }
-        else if (node.first.second == "and")
-        {
-            const auto normalBefore = nodecell_list["normal"].size();
-            const auto fix0Before = nodecell_list["fix0"].size();
-            const auto fix1Before = nodecell_list["fix1"].size();
-            const auto outputBefore = nodecell_list["output"].size();
-            if (node.second.first.size() == 2)
-            {
-                if (((node.second.first.front().first < temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second < temppos.second))
-                    || ((node.second.first.back().first < temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second < temppos.second)))//左上
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second+4);
-                        nodecell_list["output"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first > temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["fix0"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        }
-                        
-                    }
-                }
-                else if (((node.second.first.front().first > temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second < temppos.second))
-                    || ((node.second.first.back().first > temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second < temppos.second)))//右上
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second+4);
-                        nodecell_list["output"].emplace_back(temppos1.first, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first < temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["fix0"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                    }
-                }
-                else if (((node.second.first.front().first < temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second > temppos.second))
-                    || ((node.second.first.back().first < temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second > temppos.second)))//左下
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                    nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second);
-                        nodecell_list["output"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first > temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second);
-                            nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                            nodecell_list["fix0"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        }
-                    }
-                }
-                else if (((node.second.first.front().first > temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second > temppos.second))
-                    || ((node.second.first.back().first > temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second > temppos.second)))//右下
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second);
-                        nodecell_list["output"].emplace_back(temppos1.first, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first < temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second);
-                            nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                            nodecell_list["fix0"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                    }
-                }
-                else if (((node.second.first.front().first == temppos.first)&&(node.second.first.front().second < temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second > temppos.second))
-                    || ((node.second.first.back().first == temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second > temppos.second)))//上下
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix0"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        nodecell_list["output"].emplace_back(temppos1.first, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first < temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix0"].emplace_back(temppos1.first+4, temppos1.second+2);
-                            nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                            nodecell_list["fix0"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                    }
-                }
-                else if (((node.second.first.front().first < temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first > temppos.first)&&(node.second.first.back().second == temppos.second))
-                    || ((node.second.first.back().first < temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second == temppos.second)))//左右
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second);
-                        nodecell_list["output"].emplace_back(temppos1.first+2, temppos1.second+4);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first == temppos.first)&&(node.second.second.front().second < temppos.second))
-                        {
-                            nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["fix0"].emplace_back(temppos1.first+2, temppos1.second);
-                        }
-                    }
-                }
-            }
-            if (nodecell_list["normal"].size() == normalBefore &&
-                nodecell_list["fix0"].size() == fix0Before &&
-                nodecell_list["fix1"].size() == fix1Before &&
-                nodecell_list["output"].size() == outputBefore)
-            {
-                fallbackLogicGateMapping(nodecell_list, temppos, node.second.first, node.second.second, "fix0");
-            }
-        }
-        else if (node.first.second == "or")
-        {
-            const auto normalBefore = nodecell_list["normal"].size();
-            const auto fix0Before = nodecell_list["fix0"].size();
-            const auto fix1Before = nodecell_list["fix1"].size();
-            const auto outputBefore = nodecell_list["output"].size();
-            if (node.second.first.size() == 2)
-            {
-                if (((node.second.first.front().first < temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second < temppos.second))
-                    || ((node.second.first.back().first < temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second < temppos.second)))//左上
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second+4);
-                        nodecell_list["output"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first > temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["fix1"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        }
-                        
-                    }
-                }
-                else if (((node.second.first.front().first > temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second < temppos.second))
-                    || ((node.second.first.back().first > temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second < temppos.second)))//右上
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second+4);
-                        nodecell_list["output"].emplace_back(temppos1.first, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first < temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["fix1"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                    }
-                }
-                else if (((node.second.first.front().first < temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second > temppos.second))
-                    || ((node.second.first.back().first < temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second > temppos.second)))//左下
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                    nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second);
-                        nodecell_list["output"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first > temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second);
-                            nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                            nodecell_list["fix1"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        }
-                    }
-                }
-                else if (((node.second.first.front().first > temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second > temppos.second))
-                    || ((node.second.first.back().first > temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second > temppos.second)))//右下
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second);
-                        nodecell_list["output"].emplace_back(temppos1.first, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first < temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second);
-                            nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                            nodecell_list["fix1"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                    }
-                }
-                else if (((node.second.first.front().first == temppos.first)&&(node.second.first.front().second < temppos.second)&&(node.second.first.back().first == temppos.first)&&(node.second.first.back().second > temppos.second))
-                    || ((node.second.first.back().first == temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second > temppos.second)))//上下
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix1"].emplace_back(temppos1.first+4, temppos1.second+2);
-                        nodecell_list["output"].emplace_back(temppos1.first, temppos1.second+2);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first < temppos.first)&&(node.second.second.front().second == temppos.second))
-                        {
-                            nodecell_list["fix1"].emplace_back(temppos1.first+4, temppos1.second+2);
-                            nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                            nodecell_list["fix1"].emplace_back(temppos1.first, temppos1.second+2);
-                        }
-                    }
-                }
-                else if (((node.second.first.front().first < temppos.first)&&(node.second.first.front().second == temppos.second)&&(node.second.first.back().first > temppos.first)&&(node.second.first.back().second == temppos.second))
-                    || ((node.second.first.back().first < temppos.first)&&(node.second.first.back().second == temppos.second)&&(node.second.first.front().first == temppos.first)&&(node.second.first.front().second == temppos.second)))//左右
-                {
-                    nodecell_list["normal"].emplace_back(temppos1.first, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+1, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+3, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+4, temppos1.second+2);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+1);
-                    nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+3);
-                    if(node.second.second.empty())
-                    {
-                        nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second);
-                        nodecell_list["output"].emplace_back(temppos1.first+2, temppos1.second+4);
-                    }
-                    else
-                    {
-                        if ((node.second.second.front().first == temppos.first)&&(node.second.second.front().second < temppos.second))
-                        {
-                            nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second);
-                        }
-                        else
-                        {
-                            nodecell_list["normal"].emplace_back(temppos1.first+2, temppos1.second+4);
-                            nodecell_list["fix1"].emplace_back(temppos1.first+2, temppos1.second);
-                        }
-                    }
-                }
-            }
-            if (nodecell_list["normal"].size() == normalBefore &&
-                nodecell_list["fix0"].size() == fix0Before &&
-                nodecell_list["fix1"].size() == fix1Before &&
-                nodecell_list["output"].size() == outputBefore)
-            {
-                fallbackLogicGateMapping(nodecell_list, temppos, node.second.first, node.second.second, "fix1");
-            }
+            mapMajorityCross(nodecell_list, temppos, node.first.second,
+                             node.second.first, node.second.second, mode);
         }
         else if (node.first.second == "not")
         {
@@ -6954,10 +6604,25 @@ void Mapping::node_mapping(
         }
         else
         {
-            continue;
+            throw std::runtime_error("unsupported IFCN node type '" + node.first.second +
+                "' at (" + std::to_string(temppos.first) + "," +
+                std::to_string(temppos.second) + ")");
         }
         
     }
+    }
+    // Two otherwise valid terminal templates can face each other across
+    // a tile boundary. Reject the candidate before either output is used.
+    const auto& outputs = nodecell_list.at("output");
+    const std::unordered_set<position, MappingPositionHash> terminals(
+        outputs.begin(), outputs.end());
+    for (const auto& cell : outputs) {
+        if (terminals.count({cell.first + 1, cell.second}) ||
+            terminals.count({cell.first, cell.second + 1})) {
+            throw std::runtime_error("independent output cells touch at (" +
+                std::to_string(cell.first) + "," + std::to_string(cell.second) +
+                "). Re-route with separated output ports.");
+        }
     }
 }
 

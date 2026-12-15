@@ -17,7 +17,7 @@ class WaveformWindow final : public QMainWindow
 {
     Q_OBJECT
 public:
-    explicit WaveformWindow(QWidget *parent, const QString &filePath);
+    explicit WaveformWindow(QWidget *parent, const QString &filePath, Qt::WindowFlags flags = Qt::Window);
     void setRunBar(QWidget *bar);
     static void openStandalone(const QString &filePath);
     static void populateRecentFiles(QMenu *menu);

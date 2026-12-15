@@ -1,3 +1,4 @@
+#include "WorkspaceMenu.h"
 #include "layout/VerilogHandler.h"
 #include "power/EnergyRun.h"
 #include "ui/mainwindow/MainWindow.h"
@@ -229,8 +230,9 @@ int main(int argc, char **argv)
 
     auto *simulation = editorMenu(*editor, "Simulation");
     auto *energy = editorMenu(*editor, "Energy Analysis");
-    assert(host.menuBar()->actions().contains(simulation->menuAction()));
-    assert(host.menuBar()->actions().contains(energy->menuAction()));
+    const auto menus = workspaceMenus(host.menuBar());
+    assert(menus.contains(simulation->menuAction()));
+    assert(menus.contains(energy->menuAction()));
     action(simulation, "Start Bistable Simulation")->trigger();
     WaveformWindow *viewer = nullptr;
     waitFor("bistable simulation", [&] {
@@ -289,14 +291,12 @@ int main(int argc, char **argv)
     assert(editor->currentFilePath() == layout && contents(layout) == mapped);
     assert(contents(base + ".rst") == bistable && metric(*editor, "Current cells").toInt() == cells);
     child<QPushButton>(results, "openEnergyWaveform")->click();
-    WaveformWindow *energyWave = nullptr;
-    for (auto *widget : QApplication::topLevelWidgets())
-        if (widget->isVisible()) {
-            if (auto *window = qobject_cast<WaveformWindow *>(widget)) energyWave = window;
-        }
-    assert(energyWave && energyWave != viewer && energyWave->windowTitle().contains("_energy.rst"));
-    assert(energyWave->windowFilePath() == base + "_energy.rst");
-    energyWave->close();
+    auto *energyWave = results->findChild<WaveformWindow *>();
+    auto *cycleChart = child<QWidget>(results, "energyCycleChart");
+    assert(energyWave && !energyWave->isWindow() && energyWave->isVisible() && !cycleChart->isVisible());
+    assert(energyWave->windowFilePath() == base + "_energy.rst" && energyWave->traceCount() > 0);
+    child<QPushButton>(results, "openEnergyWaveform")->click();
+    assert(!energyWave->isVisible() && cycleChart->isVisible());
     results->close();
     action(simulation, "Simulation Waveform")->trigger();
     assert(viewer->isVisible() && !results->isVisible());

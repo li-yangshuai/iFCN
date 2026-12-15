@@ -188,7 +188,13 @@ void MappingExecutor::executeMapping()
         return;
     }
 
-    mapping.node_mapping(Nodelink, gatelevelmapping->resolvedMappingMode());
+    try {
+        mapping.node_mapping(Nodelink, gatelevelmapping->resolvedMappingMode());
+    } catch (const std::exception &error) {
+        mainWindow->customStatusBar->addMessage(
+            QStringLiteral("Cell mapping rejected: %1").arg(QString::fromUtf8(error.what())));
+        return;
+    }
     auto routeexample = mapping.mapping_line(
         circle_line,
         gatelevelmapping->resolvedMappingMode(),

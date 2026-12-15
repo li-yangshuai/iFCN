@@ -1,6 +1,7 @@
 #include "ui/UiScale.h"
 #include <QApplication>
 #include <QFile>
+#include <QFileDialog>
 #include <QFontDatabase>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -15,6 +16,14 @@
 
 namespace UiScale {
 namespace {
+QSize availableWindowSize(QWidget *widget)
+{
+    auto *handle = widget ? widget->window()->windowHandle() : nullptr;
+    if (!handle && widget && widget->parentWidget()) handle = widget->parentWidget()->window()->windowHandle();
+    const auto *screen = handle ? handle->screen() : qApp->primaryScreen();
+    return screen->availableGeometry().size() - QSize(28, 56);
+}
+
 class Appearance : public QObject {
     Q_OBJECT
 public:
@@ -23,6 +32,18 @@ public:
     bool systemDark = false;
     QString sheet;
     QPalette defaults;
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        // Qt can restore a file picker sized for a larger monitor. This
+        // applies to exports from standalone waveform windows as well.
+        if (event->type() == QEvent::Show) {
+            if (auto *dialog = qobject_cast<QFileDialog *>(watched)) {
+                const auto size = dialog->size().boundedTo(availableWindowSize(dialog));
+                if (size != dialog->size()) dialog->resize(size);
+            }
+        }
+        return false;
+    }
 signals:
     void changed();
 };
@@ -58,13 +79,27 @@ private:
 QFont interfaceFont()
 {
     auto result = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
-#ifdef Q_OS_WIN
-    if (QFontDatabase().hasFamily("Segoe UI")) result = QFont("Segoe UI");
-#endif
     if (result.styleHint() == QFont::Serif || QFontInfo(result).fixedPitch())
         result = QFont("sans-serif");
+    // Keep the same Latin face for both languages. Qt resolves Chinese
+    // glyphs through the platform's UI font before its general fallback.
+#ifdef Q_OS_WIN
+    result = QFont("Segoe UI");
+    result.setFamilies({"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"});
+#elif defined(Q_OS_MACOS)
+    result.setFamilies({result.family(), "PingFang SC"});
+#else
+    result.setFamilies({result.family(), "Noto Sans CJK SC", "WenQuanYi Micro Hei"});
+#endif
     result.setStyleHint(QFont::SansSerif);
+    result.setWeight(QFont::Normal);
     return result;
+}
+
+int uiFontPixels(int scale)
+{
+    // Qt scales logical pixels for the display. Only apply the user's zoom here.
+    return qMax(12, px(13, scale));
 }
 
 QFont editorFont()
@@ -75,6 +110,9 @@ QFont editorFont()
 #endif
     // Some Qt platform plugins return the general UI font for FixedFont.
     if (!QFontInfo(result).fixedPitch()) result = QFont("monospace");
+    // Qt 5 resolves family and families independently. Inheriting the UI's
+    // fallback list can make a generic "monospace" request render as sans.
+    result.setFamilies({result.family()});
     result.setStyleHint(QFont::Monospace);
     return result;
 }
@@ -117,11 +155,8 @@ QSettings &settings()
 
 int defaultPercent(QSize available)
 {
-    // Qt already reports logical pixels, including any desktop DPI scaling.
+    // Desktop DPI scaling is already applied, even on large monitors.
     const int w = available.width(), h = available.height();
-    if (w >= 2304 && h >= 1240) return 140;
-    if (w >= 1850 && h >= 960) return 120;
-    if (w >= 1560 && h >= 820) return 110;
     if (w < 760 || h < 500) return 80;
     if (w < 1200 || h < 670) return 90;
     return 100;
@@ -130,6 +165,7 @@ int defaultPercent(QSize available)
 void initialize()
 {
     auto &s = state();
+    qApp->installEventFilter(&s);
     s.defaults = qApp->palette();
     s.systemDark = s.defaults.color(QPalette::Window).lightness() < 128;
     QFile sheet(":/interface.qss");
@@ -187,7 +223,10 @@ QFont font(int pointSize, int scale)
 
 QFont uiFont(int scale)
 {
-    return font(10, scale);
+    static const auto base = interfaceFont();
+    QFont result = base;
+    result.setPixelSize(uiFontPixels(scale));
+    return result;
 }
 
 QFont codeFont(int pointSize, int scale)
@@ -198,11 +237,8 @@ QFont codeFont(int pointSize, int scale)
 
 QSize windowSize(QWidget *widget, QSize base)
 {
-    auto *handle = widget ? widget->window()->windowHandle() : nullptr;
-    if (!handle && widget && widget->parentWidget()) handle = widget->parentWidget()->window()->windowHandle();
-    const QScreen *screen = handle ? handle->screen() : qApp->primaryScreen();
     return QSize(px(base.width()), px(base.height())).boundedTo(
-        screen->availableGeometry().size() - QSize(28, 56));
+        availableWindowSize(widget));
 }
 
 QString theme() { return state().scheme; }
@@ -249,7 +285,7 @@ QString style(const QString &css, int scale)
             result += color(QColor(part.captured())).name();
         } else {
             int value = px(part.captured(2).toInt(), scale);
-            if (!part.captured(1).isEmpty()) value = qMax(11, value);
+            if (!part.captured(1).isEmpty()) value = qMax(12, value);
             if (part.captured(2) == "1") value = 1;
             result += part.captured(1) + QString::number(value) + "px";
         }
@@ -258,10 +294,10 @@ QString style(const QString &css, int scale)
     result += css.mid(from);
     if (result.contains('@')) {
         const bool dark = isDark();
-        result.replace("@accent", dark ? "#528bff" : "#007acc")
+        result.replace("@uiFont", QString::number(uiFontPixels(scale)) + "px")
+              .replace("@accent", dark ? "#528bff" : "#007acc")
               .replace("@primaryHover", dark ? "#2f6ae0" : "#007fd0")
               .replace("@primary", dark ? "#3668c6" : "#006bb1")
-              .replace("@activity", dark ? "#2f333d" : "#f5f6f8")
               .replace("@tabs", dark ? "#1d1f23" : "#e9edf2")
               .replace("@tabActive", dark ? "#383e4a" : "#ffffff")
               .replace("@tabInactive", dark ? "#21252b" : "#eff1f4")
@@ -280,11 +316,13 @@ void setAppearance(const QString &themeName, int zoom)
 {
     auto &s = state();
     zoom = qBound(70, zoom, 150);
+    // Applying the suggested zoom is still an explicit choice. Save it even
+    // if this screen's first-run default happens to be the same value.
+    settings().setValue("appearance/zoom", zoom);
+    settings().setValue("appearance/theme", themeName);
     if (s.zoom == zoom && s.scheme == themeName) return;
     s.zoom = zoom;
     s.scheme = themeName;
-    settings().setValue("appearance/zoom", zoom);
-    settings().setValue("appearance/theme", themeName);
     apply();
 }
 

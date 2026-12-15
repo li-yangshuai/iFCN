@@ -5,6 +5,7 @@
 #include <QDockWidget>
 #include <QPlainTextEdit>
 #include <QTextCursor>
+#include <QSignalBlocker>
 #include <algorithm>
 #include <limits>
 #include <tuple>
@@ -205,10 +206,7 @@ void MainWindow::slotDeleteItem()
                 return regular.contains(item);
             }), layer.end());
         }
-        for (auto *item : regular) {
-            scene->removeItem(item);
-            delete item;
-        }
+        qDeleteAll(regular);
         scene->placeCellLabels();
     }
     if (!indices.isEmpty()) {
@@ -271,6 +269,7 @@ void MainWindow::slotPasteItems()
         scene->finalizeFastRenderBuild();
         scene->selectFastCells(active, first);
     } else {
+        const QSignalBlocker selection(scene);
         for (const auto &cell : cellClipboard) {
             const int layer = cell.layer + shift;
             auto *item = new QCADCellItem(cell.x + offset, cell.y + offset, layer,

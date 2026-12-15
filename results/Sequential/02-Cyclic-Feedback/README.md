@@ -1,6 +1,6 @@
 # Cyclic Feedback
 
-[All methods](../../README.md) · 30 layouts · 6 without a layout
+[All methods](../../README.md) · 30 layouts · 6 without a layout · All layouts passed mapping DRC
 
 [PAPER](PAPER/) · [REV](REV/) · [RTL](RTL/) · [SV](SV/)
 

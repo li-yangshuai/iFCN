@@ -26,6 +26,7 @@
 #include <QTableWidget>
 #include <QSet>
 #include "ui/widgets/waveformwindow.h"
+#include "ui/widgets/typewindow.h"
 #include "simulation/SimulationManager.h"
 #include <QPainter>
 #include <QPair>
@@ -69,8 +70,10 @@ public:
         void beginSceneBatchUpdate();
         void endSceneBatchUpdate(bool recenter = true);
         void setInputNames(const QVector<QString> &names);
+        void refreshInputNames();
         QString currentFilePath() const;
         bool maybeSave();
+        bool hasModifiedVectors() const;
         void setHighQualityMode(bool on);
         void setTabHost(TabbedMainWindow *host);
         void pushUndoSnapshot();
@@ -256,7 +259,8 @@ private:
 
         /********各项工具栏********/
         QToolBar *workspaceTool = nullptr;
-        QAction *moreLayoutTools = nullptr;
+        QToolButton *workspaceEncodeButton = nullptr;
+        QToolButton *workspaceStructureButton = nullptr;
         QAction *viewStructureAction = nullptr;
 
         /********各项菜单项*********************************/
@@ -294,7 +298,9 @@ private:
         QAction *energyAnalysisAction;
         QAction *showSimulationResultsAction;
         QAction *showEnergyResultsAction;
-        QAction *SimWithSelective;
+        QAction *editVectorsAction;
+        QAction *simulationSettingsAction;
+        QPointer<Typewindow> vectorEditor;
         // QThread *sthread;              // 线程指针  
         /********帮助菜单项********/
         //添加帮助action
@@ -313,6 +319,7 @@ private:
         void writeQcaDesign(QTextStream &out) const;
         QString createAnalysisSnapshot(QString &sourceFileName);
         bool prepareSimulationInput(QAction *engine);
+        void inputVectors(QAction *engine = nullptr);
         void clearAnalysisResults();
         void analysisDesignChanged();
         struct AnalysisResult {
@@ -366,6 +373,7 @@ private:
             QVector<QString> layerNames;
             QVector<bool> layerVisible;
             int activeLayer = 0;
+            int insertedLayer = -1; // Set only when the previous snapshot differs by one append.
             QVector<QVector<SnapshotCell>> cellsByLayer;
             bool fastRender = false;
             QVector<QVector<QCADScene::FastCellRecord>> fastCellsByLayer;
@@ -407,9 +415,10 @@ private:
         void connectEditActions();
         bool editingSource() const;
         bool copySelectedCells();
-        void refreshInputNames();
         DesignSnapshot captureDesignSnapshot(int insertedLayer = -1) const;
         void recordCellInsertion(int layer);
+        bool restoreCellInsertion(const DesignSnapshot &before, const DesignSnapshot &after, bool undo);
+        void stepHistory(int direction);
         void appendUndoSnapshot(const DesignSnapshot &snapshot);
         void markDesignModified();
         bool refreshCellCount();
@@ -429,6 +438,7 @@ private:
         int selectedPhaseCodecCount(const QVector<QCADScene::ClockRegionRecord> &regions) const;
         QPoint clockRegionGridCoord(const QCADScene::ClockRegionRecord &region) const;
         QRectF phaseCodecTileSceneRect(const PhaseCodecTilePreview &tile) const;
+        void resizePhaseTable();
         void updatePhaseCodecPreview();
         void updateStructure3DView();
         void showStructure3DView();
@@ -498,6 +508,7 @@ private slots:
         void slotCellItemInserted(QCADCellItem* cellItem, int layerIndex);
 
 signals:
+        void designEdited();
         void savedname(QString fileName);
         void savedinputname(QVector<QString> inputname);
 

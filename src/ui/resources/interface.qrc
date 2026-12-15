@@ -5,6 +5,7 @@
     <file>check.svg</file>
     <file>icons/ifcn.png</file>
     <file>icons/ifcn-small.png</file>
+    <file>icons/ifcn.ico</file>
     <file>translations/desktop.json</file>
     <file>translations/editor.json</file>
     <file>translations/layout.json</file>

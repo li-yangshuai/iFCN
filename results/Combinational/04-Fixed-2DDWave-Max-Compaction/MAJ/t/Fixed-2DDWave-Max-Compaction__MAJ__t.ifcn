@@ -1,75 +1,76 @@
 #circuit name: t.v
 
-#designed by 2DDWave Max Compaction with aligned initial placement and relaxed input launch cycles during row, column and layer contraction.
+#designed by 2DDWave-LGD Max (Max Compaction) with aligned initial placement and relaxed input launch cycles during row, column and layer contraction.
 
 #algorithm: 2ddwave_max_compaction
 #mapping mode: combinational
-#source sha256: 08ec0c9ef76813cd5805a7a04ca9196453f8d72795f92319cd9f132d63274c53
 #primary output nodes: 5,6
-#input sync: Misaligned
-#input cycle conflicts: 2
-#mapped qca cells: 457
+#source sha256: 08ec0c9ef76813cd5805a7a04ca9196453f8d72795f92319cd9f132d63274c53
+#mapped qca cells: 505
+#input sync: Aligned
+#input cycle conflicts: 0
 #physical output check: not_run
-#area reduction: 73.9%
+#area reduction: 45.8%
 #gate level placement and routing infomation
-#gates number: 16
+#gates number: 17
 #input/output: 5 / 2
-#edges number: 19
-#total layers: 9
-#layout area: width: 12, height: 11, area: 132
-#mapped unique xy sites: 413
+#edges number: 20
+#total layers: 10
+#layout area: width: 12, height: 13, area: 156
 #cross count: 13
-#critical path: 19
-#clocks: 4.75
-#run time: 0.152054 s
+#critical path: 21
+#clocks: 5.25
+#run time: 0.274167 s
 #phase count: 4
 #clock scheme: 2DDWave
-#clock scheme consistency: failed
-#clock scheme conflicts: 2
-#random phase scheme consistency: failed
-#random phase scheme conflicts: 2
+#clock scheme consistency: success
+#clock scheme conflicts: 0
+#random phase scheme consistency: success
+#random phase scheme conflicts: 0
 
 #nodes info
 ### nodeIndex, nodeName, nodeType, nodePosition ###
-0, x0, input, (0,3);
-1, x1, input, (2,0);
+0, x0, input, (0,4);
+1, x1, input, (4,0);
 2, x2, input, (1,2);
-3, x3, input, (1,1);
-4, x4, input, (5,1);
-5, y0, output, (9,10);
-6, y1, output, (11,9);
-7, n6, and, (5,4);
-8, n8, and, (3,4);
-9, ~n6, not, (6,4);
-11, n7, and, (6,5);
-12, n9, or, (6,6);
-13, n10_expr_0, and, (9,6);
-14, n10_expr_1, or, (11,6);
-15, n10_expr_2, and, (11,7);
-16, n10, or, (11,8);
+3, x3, input, (3,0);
+4, x4, input, (5,0);
+5, y0, output, (9,11);
+6, y1, output, (11,12);
+7, n6, and, (8,4);
+8, ~n6, not, (8,5);
+9, n7, and, (9,6);
+10, n8, and, (6,4);
+11, n9, or, (9,8);
+12, n10_expr_0, and, (10,9);
+13, n10_expr_1, or, (11,8);
+14, n10_expr_2, and, (11,10);
+15, n10, or, (11,11);
+17, 9_16_11, fanout, (9,7);
 #nodes info
 
 #paths info
 ### {node1, node2} : path ###
-(4,15): (5,1),(6,1),(7,1),(7,2),(8,2),(8,3),(8,4),(8,5),(8,6),(8,7),(9,7),(10,7),(11,7);
-(1,11): (2,0),(2,1),(2,2),(2,3),(2,4),(2,5),(3,5),(4,5),(5,5),(6,5);
-(11,14): (6,5),(7,5),(8,5),(9,5),(10,5),(10,6),(11,6);
-(11,13): (6,5),(7,5),(7,6),(8,6),(9,6);
-(16,6): (11,8),(11,9);
-(9,13): (6,4),(7,4),(8,4),(9,4),(9,5),(9,6);
-(11,12): (6,5),(6,6);
-(9,11): (6,4),(6,5);
-(9,14): (6,4),(7,4),(8,4),(9,4),(10,4),(11,4),(11,5),(11,6);
-(7,9): (5,4),(6,4);
-(2,7): (1,2),(2,2),(3,2),(4,2),(5,2),(5,3),(5,4);
-(8,12): (3,4),(3,5),(3,6),(4,6),(5,6),(6,6);
-(13,16): (9,6),(9,7),(9,8),(10,8),(11,8);
-(14,15): (11,6),(11,7);
-(0,8): (0,3),(1,3),(2,3),(3,3),(3,4);
-(15,16): (11,7),(11,8);
-(2,8): (1,2),(1,3),(1,4),(2,4),(3,4);
-(3,7): (1,1),(2,1),(3,1),(4,1),(4,2),(4,3),(4,4),(5,4);
-(12,5): (6,6),(6,7),(6,8),(6,9),(7,9),(8,9),(9,9),(9,10);
+(11,5): (9,8),(9,9),(9,10),(9,11);
+(4,14): (5,0),(5,1),(5,2),(5,3),(5,4),(5,5),(5,6),(5,7),(5,8),(5,9),(6,9),(6,10),(7,10),(8,10),(9,10),(10,10),(11,10);
+(1,9): (4,0),(4,1),(4,2),(5,2),(6,2),(7,2),(8,2),(9,2),(9,3),(9,4),(9,5),(9,6);
+(10,11): (6,4),(6,5),(6,6),(6,7),(7,7),(7,8),(8,8),(9,8);
+(8,13): (8,5),(9,5),(10,5),(11,5),(11,6),(11,7),(11,8);
+(12,15): (10,9),(10,10),(10,11),(11,11);
+(17,13): (9,7),(10,7),(10,8),(11,8);
+(17,12): (9,7),(10,7),(10,8),(10,9);
+(15,6): (11,11),(11,12);
+(8,12): (8,5),(8,6),(8,7),(8,8),(8,9),(9,9),(10,9);
+(14,15): (11,10),(11,11);
+(13,14): (11,8),(11,9),(11,10);
+(17,11): (9,7),(9,8);
+(9,17): (9,6),(9,7);
+(8,9): (8,5),(8,6),(9,6);
+(7,8): (8,4),(8,5);
+(3,7): (3,0),(3,1),(4,1),(5,1),(6,1),(7,1),(7,2),(7,3),(7,4),(8,4);
+(2,7): (1,2),(1,3),(2,3),(3,3),(4,3),(5,3),(6,3),(7,3),(8,3),(8,4);
+(2,10): (1,2),(1,3),(2,3),(3,3),(4,3),(5,3),(6,3),(6,4);
+(0,10): (0,4),(1,4),(2,4),(3,4),(4,4),(5,4),(6,4);
 #paths info
 #phase map
 #phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
@@ -79,7 +80,10 @@ tile(2,0):0x394e93e4;
 tile(0,1):0x394e93e4;
 tile(1,1):0x394e93e4;
 tile(2,1):0x394e93e4;
-tile(0,2):0x394e9300;
-tile(1,2):0x394e9300;
-tile(2,2):0x394e9300;
+tile(0,2):0x394e93e4;
+tile(1,2):0x394e93e4;
+tile(2,2):0x394e93e4;
+tile(0,3):0x39000000;
+tile(1,3):0x39000000;
+tile(2,3):0x39000000;
 #phase map

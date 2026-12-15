@@ -132,14 +132,20 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     });
     // Follow the workspace when a large saved zoom is opened on a small
     // screen. A dialog remains scrollable even below its preferred height.
-    UiScale::onChanged(this, [this, editor] {
+    UiScale::onChanged(this, [this, editor, body, buttons, layout, scroll] {
         const auto available = UiScale::windowSize(this, QSize(2400, 1600));
         const int scale = UiScale::workspacePercent(available.boundedTo(editor->window()->size()));
+        setFont(UiScale::uiFont(scale));
         setStyleSheet(scale == UiScale::percent() ? QString() : UiScale::style(
-            "QWidget { font-size: 15px; }"
+            "QWidget { font-size: @uiFont; }"
             "QCheckBox::indicator { width: 12px; height: 12px; }"
             "QComboBox, QPushButton { min-height: 18px; padding: 2px 6px; }"
             "QComboBox::drop-down { width: 18px; }", scale));
-        resize(QSize(UiScale::px(520, scale), UiScale::px(476, scale)).boundedTo(available));
+        // Use spare height before introducing a scrollbar on short displays.
+        const auto margins = layout->contentsMargins();
+        const int content = body->sizeHint().height() + 2 * scroll->frameWidth()
+                          + buttons->sizeHint().height() + layout->spacing() + margins.top() + margins.bottom();
+        const int height = qMax(UiScale::px(476, scale), content);
+        resize(QSize(UiScale::px(520, scale), height).boundedTo(available));
     });
 }

@@ -464,7 +464,7 @@ int evaluateExactCandidate(int argc, char** argv) {
         trial->parseVerilog(argv[2]);
         if (!trial->get_input_num() || !trial->get_output_num())
             throw std::invalid_argument("source requires primary inputs and outputs");
-        trial->optimizeAIOG_DRC(2, 2, 2, 2, 2, 2);
+        trial->prepareQcaFanout();
         if (buffered) trial->addLayerRedundancyNode(); else trial->optimizeBufferNode();
         trial->caculateSameLayerNodeRoutePair();
         const auto effectiveEdges = trial->getEffectiveEdges();
@@ -757,7 +757,7 @@ int main(int argc, char** argv) {
                 parse.parseVerilog(argv[2]);
                 if (!parse.get_input_num() || !parse.get_output_num())
                     throw std::runtime_error("Circuit must have primary inputs and outputs");
-                parse.optimizeAIOG_DRC(2, 2, 2, 2, 2, 2);
+                parse.prepareQcaFanout();
                 if (buffered) parse.addLayerRedundancyNode();
                 else parse.optimizeBufferNode();
                 parse.caculateSameLayerNodeRoutePair();

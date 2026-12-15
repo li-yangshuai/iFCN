@@ -186,8 +186,9 @@ jobs:
       - name: Build application and full runtime
         shell: msys2 {0}
         run: |
-          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DIFCN_BUILD_TESTS=OFF -DIFCN_BUILD_TOOLS=ON -DIFCN_BUILD_LAYOUT_BINDINGS=ON -DIFCN_BUNDLE_WINDOWS_RUNTIME=ON
+          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DIFCN_BUILD_TESTS=OFF -DIFCN_BUILD_ANALYSIS_OUTPUT_TEST=ON -DIFCN_BUILD_TOOLS=ON -DIFCN_BUILD_LAYOUT_BINDINGS=ON -DIFCN_BUNDLE_WINDOWS_RUNTIME=ON
           cmake --build build-release --parallel 4
+          ctest --test-dir build-release --no-tests=error --output-on-failure -R '^analysis_output_regression$' || exit 1
           cmake --install build-release --prefix "$PWD/stage/iFCN-windows-x86_64"
       - name: Relocate and verify without development PATH
         shell: pwsh

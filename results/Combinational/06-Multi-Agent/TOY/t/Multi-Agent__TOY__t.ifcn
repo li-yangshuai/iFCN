@@ -1,12 +1,14 @@
 #circuit name: t
 #algorithm: multi_agent
 #mapping mode: combinational
+#physical output check: passed_exhaustive
+#trace provenance: Bistable, 128 samples per cycle, 8 cycles per vector
 #primary output nodes: 5,6
 #phase count: 4
 #clock scheme: irregular
 #clock scheme consistency: success
 #layout area: width: 11, height: 9, area: 99
-#physical output check: failed_drc_only
+#clock refinement: PI launch wires (0,5) to phase 0
 #source sha256: 65580cb4a769d403f1955b0e20dd0992cbabe70951d7e5b3c2965cfc34bde2f9
 #nodes info
 ### nodeIndex, nodeName, nodeType, nodePosition ###
@@ -52,7 +54,7 @@
 tile(0,0):0x00e514e4;
 tile(1,0):0x00e4f8e4;
 tile(2,0):0x00001527;
-tile(0,1):0xe4350039;
+tile(0,1):0xe4340039;
 tile(1,1):0xf4394000;
 tile(2,1):0x04251500;
 tile(0,2):0x00000000;

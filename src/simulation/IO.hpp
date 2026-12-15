@@ -29,6 +29,7 @@
 #include <set>
 #include <algorithm>
 #include <fstream>
+#include <filesystem>
 #include <cstdlib>
 #include <cassert>
 #include <sstream>
@@ -464,7 +465,7 @@ namespace x3 = boost::spirit::x3;
     }
 
     inline bool parse_vector_table(const std::string &test_vector_file_path, VectorTable &vector_table) {
-        std::ifstream ifs(test_vector_file_path);
+        std::ifstream ifs(std::filesystem::u8path(test_vector_file_path));
         return parse_vector_table(ifs, vector_table);
     }
 
@@ -509,7 +510,7 @@ namespace x3 = boost::spirit::x3;
 
     inline bool parse_design(const std::string &design_file_path, QCADesign &design) {
         namespace x3 = boost::spirit::x3;
-        std::ifstream ifs(design_file_path);
+        std::ifstream ifs(std::filesystem::u8path(design_file_path));
         if (!ifs.is_open()) {
             return false;
         }

@@ -1,6 +1,6 @@
 # Random Clocking
 
-[All methods](../../README.md) · 47 layouts · 0 without a layout
+[All methods](../../README.md) · 47 layouts · 47/47 mapping DRC · 39/47 waveform checks passed
 
 [fontes18](fontes18/) · [ISCAS85](ISCAS85/) · [IWLS93](IWLS93/) · [MAJ](MAJ/) · [TOY](TOY/) · [trindade16](trindade16/)
 
@@ -25,8 +25,8 @@
 | [MAJ / par_gen](MAJ/par_gen/) | 10 | 13 | 3/1 | 5 × 11 | 55 | 270 | 8/8 | [Layout](MAJ/par_gen/Random-Clocking__MAJ__par_gen.png) · [Wave](MAJ/par_gen/Random-Clocking__MAJ__par_gen__wave.png) |
 | [MAJ / RCA2](MAJ/RCA2/) | 92 | 103 | 5/3 | 23 × 34 | 782 | 1775 | 32/32 | [Layout](MAJ/RCA2/Random-Clocking__MAJ__RCA2.png) · [Wave](MAJ/RCA2/Random-Clocking__MAJ__RCA2__wave.png) |
 | [MAJ / t](MAJ/t/) | 26 | 27 | 5/2 | 7 × 9 | 63 | 254 | 32/32 | [Layout](MAJ/t/Random-Clocking__MAJ__t.png) · [Wave](MAJ/t/Random-Clocking__MAJ__t__wave.png) |
-| [MAJ / xnor2](MAJ/xnor2/) | 8 | 10 | 2/1 | 4 × 7 | 28 | 125 | 4/4 | [Layout](MAJ/xnor2/Random-Clocking__MAJ__xnor2.png) · [Wave](MAJ/xnor2/Random-Clocking__MAJ__xnor2__wave.png) |
-| [MAJ / xor2](MAJ/xor2/) | 8 | 10 | 2/1 | 4 × 7 | 28 | 121 | 4/4 | [Layout](MAJ/xor2/Random-Clocking__MAJ__xor2.png) · [Wave](MAJ/xor2/Random-Clocking__MAJ__xor2__wave.png) |
+| [MAJ / xnor2](MAJ/xnor2/) | 9 | 11 | 2/1 | 3 × 8 | 24 | 137 | 4/4 | [Layout](MAJ/xnor2/Random-Clocking__MAJ__xnor2.png) · [Wave](MAJ/xnor2/Random-Clocking__MAJ__xnor2__wave.png) |
+| [MAJ / xor2](MAJ/xor2/) | 9 | 11 | 2/1 | 3 × 8 | 24 | 133 | 4/4 | [Layout](MAJ/xor2/Random-Clocking__MAJ__xor2.png) · [Wave](MAJ/xor2/Random-Clocking__MAJ__xor2__wave.png) |
 | [MAJ / xor5_r1](MAJ/xor5_r1/) | 18 | 25 | 5/1 | 9 × 29 | 261 | 961 | 32/32 | [Layout](MAJ/xor5_r1/Random-Clocking__MAJ__xor5_r1.png) · [Wave](MAJ/xor5_r1/Random-Clocking__MAJ__xor5_r1__wave.png) |
 | [MAJ / xor5R](MAJ/xor5R/) | 18 | 25 | 5/1 | 9 × 29 | 261 | 961 | 32/32 | [Layout](MAJ/xor5R/Random-Clocking__MAJ__xor5R.png) · [Wave](MAJ/xor5R/Random-Clocking__MAJ__xor5R__wave.png) |
 | [TOY / 1bitAdderAOIG](TOY/1bitAdderAOIG/) | 12 | 16 | 3/2 | 6 × 14 | 84 | 420 | 8/8 | [Layout](TOY/1bitAdderAOIG/Random-Clocking__TOY__1bitAdderAOIG.png) · [Wave](TOY/1bitAdderAOIG/Random-Clocking__TOY__1bitAdderAOIG__wave.png) |
@@ -51,7 +51,7 @@
 | [TOY / xor2](TOY/xor2/) | 6 | 7 | 2/1 | 3 × 4 | 12 | 80 | 4/4 | [Layout](TOY/xor2/Random-Clocking__TOY__xor2.png) · [Wave](TOY/xor2/Random-Clocking__TOY__xor2__wave.png) |
 | [TOY / xor2_demo](TOY/xor2_demo/) | 6 | 7 | 2/1 | 3 × 4 | 12 | 80 | 4/4 | [Layout](TOY/xor2_demo/Random-Clocking__TOY__xor2_demo.png) · [Wave](TOY/xor2_demo/Random-Clocking__TOY__xor2_demo__wave.png) |
 | [TOY / xor2_source](TOY/xor2_source/) | 6 | 7 | 2/1 | 3 × 4 | 12 | 80 | 4/4 | [Layout](TOY/xor2_source/Random-Clocking__TOY__xor2_source.png) · [Wave](TOY/xor2_source/Random-Clocking__TOY__xor2_source__wave.png) |
-| [TOY / xor5R](TOY/xor5R/) | 41 | 51 | 5/1 | 18 × 54 | 972 | 2318 | **31/32** | [Layout](TOY/xor5R/Random-Clocking__TOY__xor5R.png) · [Wave](TOY/xor5R/Random-Clocking__TOY__xor5R__wave.png) |
-| [trindade16 / HA](trindade16/HA/) | 10 | 12 | 2/2 | 5 × 9 | 45 | 261 | **1/4** | [Layout](trindade16/HA/Random-Clocking__trindade16__HA.png) · [Wave](trindade16/HA/Random-Clocking__trindade16__HA__wave.png) |
+| [TOY / xor5R](TOY/xor5R/) | 41 | 51 | 5/1 | 18 × 54 | 972 | 2318 | 32/32 | [Layout](TOY/xor5R/Random-Clocking__TOY__xor5R.png) · [Wave](TOY/xor5R/Random-Clocking__TOY__xor5R__wave.png) |
+| [trindade16 / HA](trindade16/HA/) | 18 | 20 | 2/2 | 8 × 9 | 72 | 305 | 4/4 | [Layout](trindade16/HA/Random-Clocking__trindade16__HA.png) · [Wave](trindade16/HA/Random-Clocking__trindade16__HA__wave.png) |
 
 Vectors passed / tested. Bold fractions indicate mismatches. ¹ Sampled inputs.

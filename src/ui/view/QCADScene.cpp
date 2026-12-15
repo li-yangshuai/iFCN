@@ -204,36 +204,66 @@ QPointF QCADScene::clockCenterForPosition(const QPointF &pos) const
     return QPointF(x, y);
 }
 
-QCADScene::ClockHit QCADScene::clockSchemeAt(const QPointF &pos) const
+void QCADScene::indexHiddenClock(const QCADClockScheme *clock)
 {
-    // A mapped zone exists even when its optional graphics item is hidden
-    // or the scene is too large for an overlay. Its centre may be indexed
-    // in the tile next to the queried point.
-    if (!fastClocks.isEmpty()) {
+    const int x = qRound(clock->x());
+    const int y = qRound(clock->y());
+    hiddenClockTiles[packTileKey(fastTileIndex(x), fastTileIndex(y))].append({x, y, clock->phase()});
+}
+
+void QCADScene::addItem(QCADClockScheme *clock)
+{
+    // Some importers add clock items directly, including while zones are hidden.
+    if (clock && !clockGridVisible && !clock->data(FastClockRole).toBool()) {
+        clock->setVisible(false);
+        indexHiddenClock(clock);
+    }
+    QGraphicsScene::addItem(clock);
+}
+
+QCADScene::ClockHit QCADScene::clockSchemeAt(const QPointF &pos, const QList<QGraphicsItem *> *hits) const
+{
+    // A zone's centre may be in the tile next to the queried point. Exclude
+    // pen margins and make each shared edge belong to exactly one zone.
+    const auto contains = [&](const QRectF &region) {
+        return region.contains(pos) && pos.x() < region.right() && pos.y() < region.bottom();
+    };
+    const auto lookup = [&](const auto &tiles, auto recordAt) -> ClockHit {
+        if (tiles.isEmpty()) return {};
         for (int x = fastTileIndex(pos.x() - kClockHalfSize); x <= fastTileIndex(pos.x() + kClockHalfSize); ++x) {
             for (int y = fastTileIndex(pos.y() - kClockHalfSize); y <= fastTileIndex(pos.y() + kClockHalfSize); ++y) {
-                const auto tile = fastClockTiles.constFind(packTileKey(x, y));
-                if (tile == fastClockTiles.constEnd()) continue;
-                for (int index : tile.value()) {
-                    const auto &clock = fastClocks.at(index);
-                    const auto region = clockRectForPosition(clock.x, clock.y);
-                    if (!region.contains(pos) || pos.x() == region.right() || pos.y() == region.bottom()) continue;
-                    auto *item = static_cast<QCADClockScheme *>(fastClockOverlayItems.value(index));
-                    return {item, index, region, clock.phase};
+                const auto tile = tiles.constFind(packTileKey(x, y));
+                if (tile == tiles.constEnd()) continue;
+                for (const auto &entry : tile.value()) {
+                    const auto clock = recordAt(entry);
+                    if (contains(clock.region)) return clock;
                 }
             }
         }
+        return {};
+    };
+    auto hit = lookup(fastClockTiles, [this](int index) -> ClockHit {
+        const auto &clock = fastClocks.at(index);
+        return {nullptr, index, clockRectForPosition(clock.x, clock.y), clock.phase};
+    });
+    if (hit) {
+        hit.item = static_cast<QCADClockScheme *>(fastClockOverlayItems.value(hit.fastIndex));
+        return hit;
     }
-    // A move may need to look up many cells. Use the scene index whenever
-    // the clock items are visible, retaining hidden manual clock assignments.
-    const auto allItems = clockGridVisible ? items(pos) : items();
-    for (QGraphicsItem *item : allItems) {
+    // Qt's position query skips hidden items. Index manual zones once when
+    // hiding them so a cell placement or move never needs a scene-wide sort.
+    if (!clockGridVisible) {
+        return lookup(hiddenClockTiles, [](const ClockRegionRecord &clock) -> ClockHit {
+            return {nullptr, -1, clockRectForPosition(clock.x, clock.y), clock.phase};
+        });
+    }
+    const auto candidates = hits ? *hits : items(pos, Qt::IntersectsItemBoundingRect);
+    for (QGraphicsItem *item : candidates) {
         if (item == nullptr || item->type() != QCADClockScheme::Type || item->data(FastClockRole).toBool()) {
             continue;
         }
-        // Ignore the pen margin and use the same half-open tiles as the indexed grid.
         const auto region = clockRectForPosition(qRound(item->x()), qRound(item->y()));
-        if (region.contains(pos) && pos.x() < region.right() && pos.y() < region.bottom()) {
+        if (contains(region)) {
             auto *clock = static_cast<QCADClockScheme *>(item);
             return {clock, -1, region, clock->phase()};
         }
@@ -241,9 +271,9 @@ QCADScene::ClockHit QCADScene::clockSchemeAt(const QPointF &pos) const
     return {};
 }
 
-int QCADScene::phaseAtPosition(const QPointF &pos, int fallbackPhase) const
+int QCADScene::phaseAtPosition(const QPointF &pos, int fallbackPhase, const QList<QGraphicsItem *> *hits) const
 {
-    const int phase = clockSchemeAt(pos).phase;
+    const int phase = clockSchemeAt(pos, hits).phase;
     return phase >= 0 ? phase : normalizedCellPhase(fallbackPhase);
 }
 
@@ -426,6 +456,7 @@ bool QCADScene::placeClockScheme(const int phases[4][4])
 
 
 void QCADScene::clearPhaseRecord(){
+    hiddenClockTiles.clear();
     clearFastClockOverlay();
     const bool hadFastClocks = !fastClocks.isEmpty();
     fastClocks.clear();
@@ -588,11 +619,17 @@ void QCADScene::placeCellLabels(QCADCellItem *inserted)
 {
     // Scan just the affected labels on a single edit. Bulk imports call this
     // once after rebuilding the scene index. Keep user-moved labels in place.
-    const auto candidates = inserted ? items(inserted->sceneBoundingRect()) : items();
+    const auto candidates = inserted
+        ? items(inserted->sceneBoundingRect(), Qt::IntersectsItemBoundingRect)
+        : items();
     for (auto *item : candidates) {
         auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
-        if (!cell && item->parentItem())
+        // On insertion only neighbouring text can overlap the new cell.
+        // During a bulk pass each label is handled with its owner, once.
+        if (inserted && item != inserted) {
+            if (item->type() != QGraphicsSimpleTextItem::Type || item->parentItem() == inserted) continue;
             cell = qgraphicsitem_cast<QCADCellItem *>(item->parentItem());
+        }
         auto *label = cell ? cell->nameLabel : nullptr;
         if (!label || label->pos() != QPointF(kCellLabelOffsetX, kCellLabelOffsetY)) continue;
         const auto bounds = label->boundingRect();
@@ -600,8 +637,13 @@ void QCADScene::placeCellLabels(QCADCellItem *inserted)
             const auto rect = cell->mapRectToScene(bounds.translated(position));
             for (auto *other : items(rect, Qt::IntersectsItemBoundingRect)) {
                 if (other == label || other == cell) continue;
-                if (other->type() == QCADCellItem::Type ||
-                    other->type() == QGraphicsSimpleTextItem::Type) return false;
+                if (other->type() == QCADCellItem::Type) {
+                    // Removing this obstacle should restore the label's default
+                    // position, even after a reload or a full history restore.
+                    if (position == label->pos()) other->setData(DisplacedLabelRole, true);
+                    return false;
+                }
+                if (other->type() == QGraphicsSimpleTextItem::Type) return false;
             }
             return true;
         };
@@ -859,6 +901,48 @@ void QCADScene::updateFastCellName(int layer, int index, const QString &name)
     update(cellRectForPosition(cells[index].x, cells[index].y).adjusted(-4, -4, 48, 20));
 }
 
+bool QCADScene::undoFastInsertion(int layer, const QVector<FastCellRecord> &before)
+{
+    if (!fastRenderEnabled || layer != currentLayerIndex || layer < 0 ||
+        layer >= fastCellsPerLayer.size() || !isFastLayerVisible(layer)) return false;
+    const int index = before.size();
+    const auto &cells = fastCellsPerLayer.at(layer);
+    if (cells.size() != index + 1 || cells.last().type != CellType::NormalCell) return false;
+    const auto cell = cells.last();
+    const int tx = fastTileIndex(cell.x), ty = fastTileIndex(cell.y);
+    auto &tiles = fastCellTilesPerLayer[layer];
+    auto tile = tiles.find(packTileKey(tx, ty));
+    if (tile == tiles.end() || tile->isEmpty() || tile->last() != index) return false;
+    const bool interactive = interactiveFastLayerIndex == layer;
+    if (interactive && (interactiveFastLayerItems.size() != index + 1 ||
+                        interactiveFastLayerItems.last()->data(DisplacedLabelRole).toBool())) return false;
+
+    // Only the final index disappears. Reuse the saved vector, leaving
+    // other cells, selection handles and the clock overlay in place.
+    fastCellsPerLayer[layer] = before;
+    tile->removeLast();
+    if (tile->isEmpty()) tiles.erase(tile);
+    fastCellOccupancyPerLayer[layer].remove(packSceneKey(cell.x, cell.y));
+    if (interactive) {
+        delete interactiveFastLayerItems.takeLast();
+    } else if (shouldUseInteractiveFastLayer()) {
+        rebuildInteractiveFastLayer();
+        placeCellLabels();
+        update(); // Also erase the deleted cell in the former tiled layer.
+    }
+    const auto rect = cellRectForPosition(cell.x, cell.y);
+    if (rect.left() <= fastBounds.left() || rect.right() >= fastBounds.right() ||
+        rect.top() <= fastBounds.top() || rect.bottom() >= fastBounds.bottom()) updateFastBounds();
+    if (interactiveFastLayerIndex != layer) update(rect);
+    for (auto *view : views()) {
+        if (QStyleOptionGraphicsItem::levelOfDetailFromTransform(view->viewportTransform()) < kFastRenderAggregateLod) {
+            update(tileRectForIndex(tx, ty));
+            break;
+        }
+    }
+    return true;
+}
+
 void QCADScene::removeFastCell(int layer, int index)
 {
     if (layer < 0 || layer >= fastCellsPerLayer.size()) {
@@ -898,10 +982,12 @@ void QCADScene::setClockGridVisible(bool visible)
     }
 
     clockGridVisible = visible;
+    hiddenClockTiles.clear();
     const auto allItems = items();
     for (QGraphicsItem *item : allItems) {
         if (item != nullptr && item->type() == QCADClockScheme::Type &&
             !item->data(FastClockRole).toBool()) {
+            if (!visible) indexHiddenClock(static_cast<QCADClockScheme *>(item));
             item->setVisible(visible);
         }
     }
@@ -1042,38 +1128,16 @@ void QCADScene::drawForeground(QPainter *painter, const QRectF &rect)
     }
 }
 
-// 鼠标点击布局空间，能够获取离鼠标最近的网格点的位置，来放置cell
-QPointF QCADScene::caculateRealPostion(int _posx, int _posy){
-    
-    int temp_x = qAbs(_posx % GRID_SIZE);
-    int temp_y = qAbs(_posy % GRID_SIZE);
-
-    int index_x = _posx / GRID_SIZE;
-    int index_y = _posy / GRID_SIZE;
-
-    int pos_x, pos_y;
-
-    if(temp_x <= GRID_SIZE/2){
-        pos_x = index_x * GRID_SIZE;
-    }else{
-        if(_posx >=0){
-            pos_x = (index_x + 1) * GRID_SIZE;
-        }else{
-            pos_x = (index_x -1) * GRID_SIZE;
-        }
-    }
-
-    if(temp_y <= GRID_SIZE/2){
-        pos_y = index_y * GRID_SIZE;
-    }else{
-        if(_posy >=0){
-            pos_y = (index_y + 1) * GRID_SIZE;
-        }else{
-            pos_y = (index_y -1) * GRID_SIZE;
-        }
-    }
-    return QPointF(pos_x, pos_y);
-
+QPointF QCADScene::snapToGrid(const QPointF &position)
+{
+    // Keep fractional scene coordinates at non-integer zoom. Only an exact
+    // midpoint belongs to the site closer to the origin on both axes.
+    const auto snap = [](qreal coordinate) {
+        const qreal base = std::trunc(coordinate / GRID_SIZE) * GRID_SIZE;
+        return std::abs(coordinate - base) <= GRID_SIZE / 2.0
+            ? base : base + std::copysign(qreal(GRID_SIZE), coordinate);
+    };
+    return {snap(position.x()), snap(position.y())};
 }
 
 /* 冲突检测*/
@@ -1096,23 +1160,26 @@ void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
         }
     } else if(currentMode == EditMode::Insert && event->button() == Qt::LeftButton){
 
-        QPointF scenePoint = event->scenePos();
-        QPointF realPos = caculateRealPostion(scenePoint.x(),scenePoint.y());
+        const QPointF realPos = snapToGrid(event->scenePos());
         if (currentLayerIndex < 0 || !isFastLayerVisible(currentLayerIndex)
             || isFastCellOccupied(currentLayerIndex, realPos.x(), realPos.y())) {
             event->accept();
             return;
         }
-        QList<QGraphicsItem*> itemsAtPos = items(realPos, Qt::IntersectsItemShape, Qt::DescendingOrder, QTransform());
-        
-        for(QGraphicsItem* item : itemsAtPos){
-            if(item->type() == QCADCellItem::Type){
-                if(currentLayerIndex == item->zValue())
+        // Mapped layers already checked their occupancy index. For manual
+        // cells one spatial query handles both conflicts and visible zones.
+        QList<QGraphicsItem *> hits;
+        if (!usesFastCells()) {
+            hits = items(realPos, Qt::IntersectsItemBoundingRect);
+            for (auto *item : std::as_const(hits)) {
+                if (item->type() == QCADCellItem::Type && currentLayerIndex == item->zValue()) {
+                    event->accept();
                     return;
+                }
             }
         }
 
-        const int phase = phaseAtPosition(realPos, currentClockIndex);
+        const int phase = phaseAtPosition(realPos, currentClockIndex, usesFastCells() ? nullptr : &hits);
         QCADCellItem * cellItem = new QCADCellItem( realPos.x(), realPos.y(), currentLayerIndex, phase, myCellType);
         cellItem->setPos(simon::x(*cellItem), simon::y(*cellItem));     //在scene层添加
 
@@ -1128,6 +1195,17 @@ void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
             if (item->type() == QCADCellItem::Type) item->setFlag(QGraphicsItem::ItemIsMovable);
     }
     QGraphicsScene::mousePressEvent(event);
+}
+
+void QCADScene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event)
+{
+    // At low zoom two adjacent sites can fall inside Qt's double-click radius.
+    // The usual insertion checks also reject a second press on the same site.
+    if (event->button() == Qt::LeftButton && currentMode == EditMode::Insert) {
+        mousePressEvent(event);
+        return;
+    }
+    QGraphicsScene::mouseDoubleClickEvent(event);
 }
 
 void QCADScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event){
@@ -1157,7 +1235,7 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
         const QPointF origin(simon::x(*cell), simon::y(*cell));
         const QPointF delta = item->pos() - origin;
         if (delta.isNull()) continue;
-        const QPointF offset = caculateRealPostion(qRound(delta.x()), qRound(delta.y()));
+        const QPointF offset = snapToGrid(delta);
         if (offset.isNull()) {
             item->setPos(origin);
             continue;
@@ -1510,12 +1588,10 @@ void QCADScene::rebuildFastClockOverlay()
 
 void QCADScene::clearInteractiveFastLayer()
 {
-    for (QGraphicsItem *item : interactiveFastLayerItems) {
-        if (item != nullptr) {
-            removeItem(item);
-            delete item;
-        }
-    }
+    // Let Qt remove each item during destruction. Its BSP index then purges
+    // the item and child labels by identity, even if a label's effect changed
+    // the indexed bounds since the last paint.
+    qDeleteAll(interactiveFastLayerItems);
     interactiveFastLayerItems.clear();
     interactiveFastLayerIndex = -1;
 }

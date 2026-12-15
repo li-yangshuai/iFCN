@@ -97,11 +97,12 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
         layout->setSpacing(UiScale::px(14, scale));
         const int edge = UiScale::px(24, scale);
         logo->setPixmap(QIcon(":/icons/ifcn-small.png").pixmap(edge, edge));
+        setFont(UiScale::uiFont(scale));
         setStyleSheet(UiScale::style(QStringLiteral(
-            "QLabel, QPushButton { font-size: 13px; }"
-            "QLabel#contactTitle { font-size: 16px; font-weight: 600; }"
+            "QLabel, QPushButton { font-size: @uiFont; }"
+            "QLabel#contactTitle { font-size: 15px; font-weight: 500; }"
             "QPushButton { padding: 4px 10px; min-height: 20px; }"
-            "QPushButton#reportBug, QPushButton#suggestFeature { min-height: 27px; font-weight: 600; }"
+            "QPushButton#reportBug, QPushButton#suggestFeature { min-height: 27px; font-weight: 500; }"
             "QPushButton#browseIssues, QPushButton#copyIssuesLink { background: transparent; color: #165cb6; border: none; }"
             "QPushButton#browseIssues:hover, QPushButton#copyIssuesLink:hover { background: #e2e7ed; }"), scale));
         const int width = qMin(UiScale::px(432, scale), UiScale::windowSize(this, {432, 260}).width());

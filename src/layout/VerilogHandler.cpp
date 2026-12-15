@@ -463,7 +463,7 @@ HeuristicLayoutResult runHeuristicLayoutSearch(
         progress(QObject::tr("Optimizing circuit graph"), 2, 7);
     }
 
-    parse.optimizeAIOG_DRC(2,2,2,2,2,2);
+    parse.prepareQcaFanout();
     parse.optimizeBufferNode();
     // Keep NOT gates explicit for heuristic layouts. Hiding them can collapse
     // a NOT edge to a two-point route, leaving no legal grid point to restore.
@@ -714,118 +714,7 @@ QString findIfcnMetricsExecutable()
     }
     return QString();
 }
-
-bool writeMappingMetricsToIfcn(const QString &ifcnPath)
-{
-    if (!QFileInfo(ifcnPath).isFile()) {
-        return false;
-    }
-
-    const QString executable = findIfcnMetricsExecutable();
-    if (executable.isEmpty()) {
-        qWarning() << "[Layout] ifcn_mapping_metrics executable was not found.";
-        return false;
-    }
-
-    QProcess process;
-    process.setProgram(executable);
-    process.setArguments(QStringList() << ifcnPath);
-    process.start();
-    if (!process.waitForStarted(3000) || !process.waitForFinished(120000)) {
-        qWarning() << "[Layout] ifcn_mapping_metrics timed out for" << ifcnPath;
-        process.kill();
-        return false;
-    }
-    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-        qWarning() << "[Layout] ifcn_mapping_metrics failed for" << ifcnPath
-                   << QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
-        return false;
-    }
-
-    const QString output = QString::fromLocal8Bit(process.readAllStandardOutput()).trimmed();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-    const QStringList parts = output.split(
-        QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
-#else
-    const QStringList parts = output.split(
-        QRegularExpression(QStringLiteral("\\s+")), QString::SkipEmptyParts);
-#endif
-    if (parts.size() < 2) {
-        qWarning() << "[Layout] ifcn_mapping_metrics returned invalid output:" << output;
-        return false;
-    }
-
-    bool okCell = false;
-    bool okCross = false;
-    const qulonglong cellCount = parts[0].toULongLong(&okCell);
-    const qulonglong crossCount = parts[1].toULongLong(&okCross);
-    if (!okCell || !okCross) {
-        qWarning() << "[Layout] ifcn_mapping_metrics returned non-numeric output:" << output;
-        return false;
-    }
-
-    QFile file(ifcnPath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return false;
-    }
-
-    QStringList lines;
-    QTextStream in(&file);
-    while (!in.atEnd()) {
-        const QString line = in.readLine();
-        const QString trimmed = line.trimmed().toLower();
-        if (trimmed.startsWith(QStringLiteral("#cell count:")) ||
-            trimmed.startsWith(QStringLiteral("#cross count:")) ||
-            trimmed.startsWith(QStringLiteral("#phase cycle:"))) {
-            continue;
-        }
-        lines.push_back(line);
-    }
-    file.close();
-
-    int insertAfter = -1;
-    for (int i = 0; i < lines.size(); ++i) {
-        const QString trimmed = lines[i].trimmed().toLower();
-        if (trimmed.startsWith(QStringLiteral("#layout area:"))) {
-            insertAfter = i;
-            break;
-        }
-        if (insertAfter < 0 &&
-            (trimmed.startsWith(QStringLiteral("#total layers:")) ||
-             trimmed.startsWith(QStringLiteral("#edges number:")))) {
-            insertAfter = i;
-        }
-    }
-    if (insertAfter < 0) {
-        insertAfter = 0;
-    }
-
-    lines.insert(insertAfter + 1, QStringLiteral("#cross count: %1").arg(crossCount));
-    lines.insert(insertAfter + 1, QStringLiteral("#cell count: %1").arg(cellCount));
-
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-        return false;
-    }
-    QTextStream out(&file);
-    for (const QString &line : lines) {
-        out << line << '\n';
-    }
-    return true;
 }
-
-void writeMappingMetricsToLayoutArtifacts(const QString &ifcnPath)
-{
-    writeMappingMetricsToIfcn(ifcnPath);
-
-    const QFileInfo info(ifcnPath);
-    const QString encodedPath = info.absoluteDir().filePath(info.completeBaseName() + QStringLiteral("_encoded.ifcn"));
-    if (QFileInfo(encodedPath).isFile()) {
-        writeMappingMetricsToIfcn(encodedPath);
-    }
-}
-}
-
-
 
 VerilogHandler::VerilogHandler(MainWindow *parent)
     : QObject(parent), mainWindow(parent)
@@ -886,6 +775,10 @@ bool VerilogHandler::configureFixedClockProcess(QProcess &process)
     process.setWorkingDirectory(rootPath);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     prependPythonPath(environment, QDir(rootPath).filePath("src/algorithm"));
+    // Check the staged result once in the backend. The GUI must not rewrite
+    // a validated file or launch a second mapping process on its event loop.
+    const QString metrics = findIfcnMetricsExecutable();
+    if (!metrics.isEmpty()) environment.insert(QStringLiteral("IFCN_MAPPING_METRICS_EXE"), metrics);
     if (environment.value(QStringLiteral("IFCN_GRAPHVIZ_TIMEOUT")).isEmpty()) {
         environment.insert(QStringLiteral("IFCN_GRAPHVIZ_TIMEOUT"), QStringLiteral("60"));
     }
@@ -1009,7 +902,6 @@ void VerilogHandler::runNormalGraphDrawLayoutForFile(const QString &filePath,
                              .arg(method, summary.fileName()));
         return;
     }
-    writeMappingMetricsToLayoutArtifacts(ifcnPath);
     if (!mainWindow->mapIfcnFile(ifcnPath, false)) {
         emit operationFailed(tr("%1 cell mapping failed for %2.").arg(method, ifcnPath));
         return;
@@ -1959,7 +1851,13 @@ void VerilogHandler::mappingCellItem(std::map<unsigned int, position>& _node_pos
         return;
     }
 
-    mapping.node_mapping(Nodelink);
+    try {
+        mapping.node_mapping(Nodelink);
+    } catch (const std::exception &error) {
+        mainWindow->customStatusBar->addMessage(
+            tr("Cell mapping rejected: %1").arg(QString::fromUtf8(error.what())));
+        return;
+    }
     auto nodeexample = mapping.nodecell_list;
     if(nodeexample.empty())
     {

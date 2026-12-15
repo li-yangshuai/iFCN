@@ -1,60 +1,71 @@
-#ifndef TYPEWINDOW_H
-#define TYPEWINDOW_H
+#pragma once
+
 #include <QMainWindow>
 #include <QVector>
-#include <QTableView>
-#include <QStandardItemModel>
-#include <QAction>
-#include <QFileDialog>
-#include <QMessageBox>
-#include <QTextStream>
-#include <QFile>
-#include <QDebug>
-#include <QStringList>
 
-class Typewindow : public QMainWindow
+class QComboBox;
+class QLabel;
+class QPushButton;
+class QTableView;
+class VectorModel;
+namespace simon { class VectorTable; }
+
+// One non-modal editor per design. Closing the window hides its working table.
+class Typewindow final : public QMainWindow
 {
-     Q_OBJECT
+    Q_OBJECT
 public:
-    Typewindow(QWidget *parent, const QVector<QString>& lablename);
-    ~Typewindow();
-
-private:
-    void createToolBar();
-    void createCentralWidget();
-
-    int selectedVectorColumn() const;
-    void insertVector(int column);
-    void updateHeaderLabels();
-    void updateActions();
-
-    bool saveFile(const QString &fileName);    //保存.vt文件
-
-    QTableView *tableView;
-    QStandardItemModel *model;
-
-    QAction *openAction;
-    QAction *saveAction;
-    QAction *insertBeforeAction;
-    QAction *insertAfterAction;
-    QAction *deleteAction;
+    explicit Typewindow(QWidget *parent, const QVector<QString> &names);
+    void setInputs(const QVector<QString> &names);
+    void setDesignName(const QString &name);
+    void setCoherence(bool coherence);
+    void setBusy(bool busy);
+    bool canRun() const;
+    void requireReview();
+    bool needsReview() const { return review; }
+    bool maybeSave();
+    simon::VectorTable snapshot() const;
 
 signals:
-    void sendvtnames(const QString &fileName);
-
+    void settingsRequested();
+    void runRequested(bool coherence);
 
 private slots:
-    void loadDataFromFile(const QString &filePath);
-    void slotOpenFile();
-    void slotSaveFile();        
-    void slotInsertBefore();
-    void slotInsertAfter();
-    void slotDeleteColumn();
-    void onItemChanged(QStandardItem *item);
+    void loadDataFromFile(const QString &path);
 
 private:
-    QVector<QString> inputname;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void fitControls();
+    void updateActions();
+    void updateTitle();
+    void selectVector(int index);
+    int selectedVector() const;
+    void insertVector(int index, bool duplicate = false);
+    void pasteVectors();
+    void showMessage(const QString &message, bool error = false);
+    bool saveAs();
 
+    VectorModel *model;
+    QTableView *table;
+    QComboBox *engine;
+    QPushButton *run;
+    QPushButton *settings;
+    QLabel *summary;
+    QLabel *hint;
+    QLabel *fileLabel;
+    QAction *openAction;
+    QAction *saveAction;
+    QAction *insertAction;
+    QAction *beforeAction;
+    QAction *duplicateAction;
+    QAction *deleteAction;
+    QAction *pasteAction;
+    QAction *generateAction;
+    QString filePath;
+    QString designName;
+    QString inputError;
+    bool running = false;
+    bool review = false;
+    int scale = -1;
 };
-
-#endif // TYPEWINDOW_H

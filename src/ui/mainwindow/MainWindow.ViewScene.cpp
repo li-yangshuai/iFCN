@@ -9,6 +9,7 @@
 #include <layout/algorithms/phase_codec.h>
 #include <QAbstractButton>
 #include <QCheckBox>
+#include <QCursor>
 #include <QDir>
 #include <QGraphicsRectItem>
 #include <QGraphicsSimpleTextItem>
@@ -56,16 +57,36 @@
 #include <limits>
 #include <map>
 
-namespace {
-void resizePhaseTable(QTableWidget *table, int blockSize)
+void MainWindow::resizePhaseTable()
 {
     // A tile contains one packed byte per row, followed by the decoded rows.
     // Stretch into spare space, but scroll before any matrix has to wrap.
-    const auto metrics = table->fontMetrics();
-    const QString code = QStringLiteral("0x") + QString(blockSize * 2, QLatin1Char('8'));
-    const int height = metrics.height() + metrics.lineSpacing() * blockSize;
-    table->horizontalHeader()->setMinimumSectionSize(metrics.horizontalAdvance(code) + UiScale::px(12));
-    table->verticalHeader()->setMinimumSectionSize(height + UiScale::px(10));
+    const int scale = UiScale::workspacePercent(phaseCodecTable->window()->size());
+    const auto metrics = phaseCodecTable->fontMetrics();
+    const QString code = QStringLiteral("0x") + QString(phaseCodecBlockSize * 2, QLatin1Char('8'));
+    const int height = metrics.height() + metrics.lineSpacing() * phaseCodecBlockSize;
+    phaseCodecTable->horizontalHeader()->setMinimumSectionSize(metrics.horizontalAdvance(code) + UiScale::px(12, scale));
+    phaseCodecTable->verticalHeader()->setMinimumSectionSize(height + UiScale::px(10, scale));
+}
+
+namespace {
+QCursor placementCursor(qreal pixelRatio)
+{
+    // A native cursor tracks the pointer without repainting the canvas.
+    // Leave the middle open so the newly placed cell remains visible.
+    constexpr int radius = 12;
+    const int size = qRound((2 * radius + 1) * pixelRatio);
+    QPixmap image(size, size);
+    image.setDevicePixelRatio(pixelRatio);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    for (const QRect &tick : {QRect(1, 12, 5, 1), QRect(19, 12, 5, 1),
+                              QRect(12, 1, 1, 5), QRect(12, 19, 1, 5)}) {
+        painter.fillRect(tick.adjusted(-1, -1, 1, 1), Qt::white);
+        painter.fillRect(tick, QColor(26, 39, 54));
+    }
+    painter.end();
+    return QCursor(image, radius, radius);
 }
 
 class LayoutInfoTable final : public QTableWidget
@@ -371,10 +392,6 @@ QWidget* MainWindow::createPhaseCodecPanel()
     phaseCodecTable->verticalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     phaseCodecTable->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     phaseCodecTable->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    UiScale::onChanged(phaseCodecTable, [this] {
-        phaseCodecTable->setFont(UiScale::font(9));
-        resizePhaseTable(phaseCodecTable, phaseCodecBlockSize);
-    });
 
     phaseCodecStatusLabel = new QLabel(tr("Encode clock phases to preview hex codes and phase matrices."), panel);
     phaseCodecStatusLabel->setObjectName(QStringLiteral("phaseCodecStatusLabel"));
@@ -1150,7 +1167,7 @@ void MainWindow::createStructure3DDock()
     connect(structure3DDock, &QDockWidget::visibilityChanged, refresh, [refresh](bool visible) {
         if (visible) refresh->start(0);
     });
-    connect(scene, &QCADScene::cellItemInserted, refresh, [this, refresh] {
+    connect(this, &MainWindow::designEdited, refresh, [this, refresh] {
         if (!structure3DView->visibleRegion().isEmpty()) refresh->start(100);
     });
 }
@@ -1404,73 +1421,6 @@ void MainWindow::endSceneBatchUpdate(bool recenter)
 }
 
 namespace {
-// Report the height for the available width so a narrow palette scrolls
-// only in the vertical axis.
-class LibraryLayout final : public QLayout
-{
-public:
-    explicit LibraryLayout(QWidget *page) : QLayout(page)
-    {
-        setContentsMargins(3, 5, 3, 5);
-        setSpacing(4);
-    }
-
-    ~LibraryLayout() override
-    {
-        while (auto *item = takeAt(0)) delete item;
-    }
-
-    void addItem(QLayoutItem *item) override { items.append(item); }
-    int count() const override { return items.size(); }
-    QLayoutItem *itemAt(int index) const override { return items.value(index); }
-    QLayoutItem *takeAt(int index) override
-    {
-        return itemAt(index) ? items.takeAt(index) : nullptr;
-    }
-
-    QSize minimumSize() const override { return tileSize().grownBy(contentsMargins()); }
-    QSize sizeHint() const override
-    {
-        const int width = minimumSize().width() + tileSize().width() + spacing();
-        return {width, heightForWidth(width)};
-    }
-    bool hasHeightForWidth() const override { return true; }
-    int heightForWidth(int width) const override
-    {
-        const auto tile = tileSize();
-        const auto margins = contentsMargins();
-        const int cols = columns(width - margins.left() - margins.right(), tile.width());
-        const int rows = (count() + cols - 1) / cols;
-        return margins.top() + margins.bottom() + rows * tile.height() + qMax(0, rows - 1) * spacing();
-    }
-    void setGeometry(const QRect &rect) override
-    {
-        QLayout::setGeometry(rect);
-        const auto area = contentsRect();
-        const auto tile = tileSize();
-        const int cols = columns(area.width(), tile.width());
-        const int stride = (area.width() + spacing()) / cols;
-        for (int i = 0; i < count(); ++i) {
-            const int x = area.left() + (i % cols) * stride;
-            const int y = area.top() + (i / cols) * (tile.height() + spacing());
-            items.at(i)->setGeometry(QRect(x, y, stride - spacing(), tile.height()));
-        }
-    }
-
-private:
-    QSize tileSize() const
-    {
-        QSize tile(1, 1);
-        for (auto *item : items) tile = tile.expandedTo(item->sizeHint());
-        return tile;
-    }
-    int columns(int width, int tileWidth) const
-    {
-        return qMax(1, qMin(count(), (width + spacing()) / (tileWidth + spacing())));
-    }
-    QList<QLayoutItem *> items;
-};
-
 class LibraryTile final : public QToolButton
 {
 public:
@@ -1481,21 +1431,37 @@ public:
         setToolTip(label);
         setCheckable(true);
         setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
+    QSize minimumSizeHint() const override { return sizeHint(); }
     QSize sizeHint() const override
     {
         // Tool buttons normally reserve extra space on both sides of text.
         // Share that space between neighbours via the palette layout instead.
         return {qMax(iconSize().width(), fontMetrics().horizontalAdvance(text())) + 4,
-                iconSize().height() + fontMetrics().height() + 12};
+                iconSize().height() + fontMetrics().height() + 10};
     }
 };
 
-QScrollArea *libraryPage(QWidget *contents)
+QScrollArea *libraryPage(std::initializer_list<QWidget *> tiles)
 {
+    auto *contents = new QWidget;
+    auto *grid = new QGridLayout(contents);
+    grid->setContentsMargins(2, 4, 2, 4);
+    grid->setHorizontalSpacing(2);
+    grid->setVerticalSpacing(4);
+    grid->setColumnStretch(0, 1);
+    grid->setColumnStretch(1, 1);
+    int index = 0;
+    for (auto *tile : tiles) {
+        grid->addWidget(tile, index / 2, index % 2);
+        ++index;
+    }
+    grid->setRowStretch((index + 1) / 2, 1);
+
     auto *page = new QScrollArea;
+    page->setFrameShape(QFrame::NoFrame);
     page->setWidgetResizable(true);
     page->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     page->setWidget(contents);
@@ -1535,23 +1501,23 @@ void MainWindow::createToolBox(){
     buttonGroup = new QButtonGroup(this);
     connect(buttonGroup, SIGNAL(buttonClicked(int)), this, SLOT(buttonGroupClicked(int)));
 
-    auto *itemWidget = new QWidget;
-    auto *layout = new LibraryLayout(itemWidget);
-    layout->addWidget(createCellWidget(tr("Normal"), CellType::NormalCell,
-                                       tr("Place a standard QCA cell to carry a signal")));
-    layout->addWidget(createCellWidget(tr("Fixed 0"), CellType::FixedCell_0,
-                                       tr("Place a constant logic 0 with polarization −1")));
-    layout->addWidget(createCellWidget(tr("Fixed 1"), CellType::FixedCell_1,
-                                       tr("Place a constant logic 1 with polarization +1")));
-    layout->addWidget(createCellWidget(tr("Input"), CellType::InputCell,
-                                       tr("Place an input cell to drive the circuit during simulation")));
-    layout->addWidget(createCellWidget(tr("Output"), CellType::OutputCell,
-                                       tr("Place an output cell to observe its signal during simulation")));
-    layout->addWidget(createCellWidget(tr("Vertical"), CellType::VerticalCell,
-                                       tr("Place a vertical cell for a connection between layers")));
-    layout->addWidget(createCellWidget(tr("Crossover"), CellType::CrossoverCell,
-                                       tr("Place a crossover cell where signal paths cross")));
-    const int standardLibraryIndex = toolBox->addTab(libraryPage(itemWidget), tr("Cell Library"));
+    auto *cells = libraryPage({
+        createCellWidget(tr("Normal"), CellType::NormalCell,
+                         tr("Place a standard QCA cell to carry a signal")),
+        createCellWidget(tr("Fixed 0"), CellType::FixedCell_0,
+                         tr("Place a constant logic 0 with polarization −1")),
+        createCellWidget(tr("Fixed 1"), CellType::FixedCell_1,
+                         tr("Place a constant logic 1 with polarization +1")),
+        createCellWidget(tr("Input"), CellType::InputCell,
+                         tr("Place an input cell to drive the circuit during simulation")),
+        createCellWidget(tr("Output"), CellType::OutputCell,
+                         tr("Place an output cell to observe its signal during simulation")),
+        createCellWidget(tr("Vertical"), CellType::VerticalCell,
+                         tr("Place a vertical cell for a connection between layers")),
+        createCellWidget(tr("Crossover"), CellType::CrossoverCell,
+                         tr("Place a crossover cell where signal paths cross"))
+    });
+    const int standardLibraryIndex = toolBox->addTab(cells, tr("Cell Library"));
     toolBox->setTabToolTip(standardLibraryIndex, tr("Choose a cell type to place on the canvas"));
     connect(insertModeButton, &QToolButton::toggled, this, [this](bool active) {
         if (active && !buttonGroup->checkedButton())
@@ -1566,19 +1532,18 @@ void MainWindow::createToolBox(){
 
     clockSchemeGroup = new QButtonGroup(this);
     connect(clockSchemeGroup, SIGNAL(buttonClicked(QAbstractButton*)),  this, SLOT(slotClockSchemeGroupClicked(QAbstractButton*)));
-    auto *clockSchemeWidget = new QWidget;
-    auto *clockSchemeLayout = new LibraryLayout(clockSchemeWidget);
     clearClockButton = createClockSchemeWidget(tr("Clear"), ":/cleanCS.svg");
     clearClockButton->setToolTip(tr("Clear all clock zones and keep cell phases"));
     paintClockButton = createClockSchemeWidget(tr("Paint"), ":/custom.svg");
     paintClockButton->setToolTip(tr("Click to paint a zone. Right-click to edit. Press Esc to finish."));
-    clockSchemeLayout->addWidget(clearClockButton);
-    clockSchemeLayout->addWidget(paintClockButton);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("ONE-D"), {}));
-    clockSchemeLayout->addWidget(createClockSchemeWidget(QStringLiteral("2DDWave"), {}));
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("USE"), {}));
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("RES"), {}));
-    const int clockSchemeIndex = toolBox->addTab(libraryPage(clockSchemeWidget), tr("Clocking"));
+    auto *clocks = libraryPage({
+        clearClockButton, paintClockButton,
+        createClockSchemeWidget(tr("ONE-D"), {}),
+        createClockSchemeWidget(QStringLiteral("2DDWave"), {}),
+        createClockSchemeWidget(tr("USE"), {}),
+        createClockSchemeWidget(tr("RES"), {})
+    });
+    const int clockSchemeIndex = toolBox->addTab(clocks, tr("Clocking"));
     toolBox->setTabToolTip(clockSchemeIndex, tr("Paint individual clock zones or apply a scheme to the entire canvas"));
 
     // Use the same commands as the library, even when it is folded.
@@ -2032,7 +1997,7 @@ void MainWindow::updatePhaseCodecPreview()
     int phaseCount = selectedPhaseCodecCount(regions);
     const int blockSize = phaseCount;
     phaseCodecBlockSize = blockSize;
-    resizePhaseTable(phaseCodecTable, blockSize);
+    resizePhaseTable();
 
     int minGridX = std::numeric_limits<int>::max();
     int minGridY = std::numeric_limits<int>::max();
@@ -2376,7 +2341,7 @@ void MainWindow::setEditMode(EditMode mode) {
         case EditMode::Insert:
             view->setDragMode(QGraphicsView::NoDrag);
             view->setInteractive(true);  // 不允许交互，以便在鼠标点击时插入新item
-            view->unsetCursor();
+            view->setCursor(placementCursor(view->devicePixelRatioF()));
             break;
         case EditMode::ClockScheme:
             view->setDragMode(QGraphicsView::NoDrag);
@@ -2397,16 +2362,23 @@ void MainWindow::slotCellItemInserted(QCADCellItem *cellItem){
         return;
     }
     const QPointF pos = cellItem->pos();
+    const auto type = cellItem->getCellType();
     if (scene->usesFastCells()) {
-        const bool input = cellItem->getCellType() == CellType::InputCell;
         if (!scene->insertFastCell(cellItem, idx)) return;
-        if (input) refreshInputNames();
+        if (type == CellType::InputCell) refreshInputNames();
     } else {
         addCellToScene(cellItem, idx);
     }
+    // Show the committed cell on mouse-down, before the history and dock
+    // updates. Qt still handles any displaced labels in its normal paint pass.
+    if (type == CellType::NormalCell && view->isVisible()) {
+        const QRectF site(pos.x() - GRID_SIZE / 2, pos.y() - GRID_SIZE / 2, GRID_SIZE, GRID_SIZE);
+        const auto area = view->mapFromScene(site).boundingRect().adjusted(-1, -1, 1, 1);
+        view->viewport()->repaint(area);
+    }
     recordCellInsertion(idx);
 
-    customStatusBar->addMessage(tr("Placed cell on layer %1 at (%2, %3)").arg(idx).arg(pos.x()).arg(pos.y()));
+    customStatusBar->addPlacementMessage(tr("Placed cell on layer %1 at (%2, %3)").arg(idx).arg(pos.x()).arg(pos.y()));
 }
 
 
@@ -2548,7 +2520,10 @@ MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot(int insertedLayer) 
         }
     }
 
-    if (previous) snapshot.clockRegions = previous->clockRegions;
+    if (previous) {
+        snapshot.clockRegions = previous->clockRegions;
+        snapshot.insertedLayer = insertedLayer;
+    }
     else if (scene) snapshot.clockRegions = scene->clockRegions();
     snapshot.clockButtonId = clockSchemeGroup->checkedId();
     snapshot.layoutClockScheme = layoutOptions.clockScheme;
@@ -2571,14 +2546,7 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
             visible[layer] = layerComboBox->GetItem(layer)->checkState() == Qt::Checked;
     }
 
-    for (auto &layer : layers) {
-        for (QGraphicsItem *item : layer) {
-            if (item != nullptr) {
-                scene->removeItem(item);
-                delete item;
-            }
-        }
-    }
+    for (auto &layer : layers) qDeleteAll(layer);
     layers.clear();
     inputname.clear();
 
@@ -2704,28 +2672,78 @@ void MainWindow::appendUndoSnapshot(const DesignSnapshot &snapshot)
     updateEditActions();
 }
 
+// Undo a simple wire-cell placement without rebuilding the circuit or its
+// clocks. Keep the full restore path for ports, layer edits and clock changes.
+bool MainWindow::restoreCellInsertion(const DesignSnapshot &before, const DesignSnapshot &after, bool undo)
+{
+    // A drag can move a graphics item before mouse release commits its
+    // coordinates. Restore that transient position from the snapshot too.
+    if (scene->mouseGrabberItem()) return false;
+    const int layer = after.insertedLayer;
+    if (layer < 0 || layer >= layers.size() || layer != layerComboBox->currentIndex() ||
+        before.fastRender != after.fastRender || after.fastRender != scene->usesFastCells() ||
+        before.layerNames != after.layerNames || before.clockButtonId != after.clockButtonId ||
+        before.layoutClockScheme != after.layoutClockScheme || !scene->isFastLayerVisible(layer)) return false;
+
+    const auto apply = [&](const auto &oldCells, const auto &newCells) {
+        if (newCells.size() != oldCells.size() + 1) return false;
+        const auto &cell = newCells.last();
+        if (cell.type != CellType::NormalCell || !cell.name.isEmpty()) return false;
+        const int expected = undo ? newCells.size() : oldCells.size();
+        if (after.fastRender) {
+            const auto &records = scene->fastCellsByLayer();
+            if (layer >= records.size() || records.at(layer).size() != expected) return false;
+        } else {
+            if (layers.at(layer).size() != expected) return false;
+            if (undo && layers.at(layer).last()->data(QCADScene::DisplacedLabelRole).toBool()) return false;
+        }
+        scene->clearSelection();
+        if (undo) {
+            if (after.fastRender) return scene->undoFastInsertion(layer, before.fastCellsByLayer.at(layer));
+            delete layers[layer].takeLast();
+        } else {
+            auto *item = new QCADCellItem(cell.x, cell.y, layer, cell.phase, cell.type, cell.name);
+            if (after.fastRender) return scene->insertFastCell(item, layer);
+            addCellToScene(item, layer);
+        }
+        return true;
+    };
+    if (after.fastRender) {
+        if (layer >= before.fastCellsByLayer.size() || layer >= after.fastCellsByLayer.size()) return false;
+        return apply(before.fastCellsByLayer.at(layer), after.fastCellsByLayer.at(layer));
+    }
+    if (layer >= before.cellsByLayer.size() || layer >= after.cellsByLayer.size()) return false;
+    return apply(before.cellsByLayer.at(layer), after.cellsByLayer.at(layer));
+}
+
+void MainWindow::stepHistory(int direction)
+{
+    const int next = undoSnapshotIndex + direction;
+    if (undoSnapshotIndex < 0 || next < 0 || next >= undoSnapshots.size()) return;
+    const int earlier = qMin(next, undoSnapshotIndex);
+    undoSnapshotIndex = next;
+    if (restoreCellInsertion(undoSnapshots.at(earlier), undoSnapshots.at(earlier + 1), direction < 0)) {
+        markDesignModified();
+        if (!refreshCellCount()) refreshLayoutInfoPanel();
+        view->setEmptyStateVisible(!currentCanvasHasItemsOrData());
+    } else {
+        restoreDesignSnapshot(undoSnapshots.at(next), true);
+    }
+    if (next == savedSnapshotIndex) setDirty(false);
+    canAppendCellToSnapshot = true;
+    updateEditActions();
+}
+
 void MainWindow::slotUndo()
 {
     if (editingSource()) return verilogSourceEditor->undo();
-    if (undoSnapshotIndex <= 0 || undoSnapshotIndex >= undoSnapshots.size()) {
-        return;
-    }
-    --undoSnapshotIndex;
-    restoreDesignSnapshot(undoSnapshots[undoSnapshotIndex], true);
-    if (undoSnapshotIndex == savedSnapshotIndex) setDirty(false);
-    updateEditActions();
+    stepHistory(-1);
 }
 
 void MainWindow::slotRedo()
 {
     if (editingSource()) return verilogSourceEditor->redo();
-    if (undoSnapshotIndex < 0 || undoSnapshotIndex >= undoSnapshots.size() - 1) {
-        return;
-    }
-    ++undoSnapshotIndex;
-    restoreDesignSnapshot(undoSnapshots[undoSnapshotIndex], true);
-    if (undoSnapshotIndex == savedSnapshotIndex) setDirty(false);
-    updateEditActions();
+    stepHistory(1);
 }
 
 void MainWindow::checkCellInserted(QVector<QVector<QGraphicsItem*>> &_layers, QCADCellItem* cellItem, int cell_layer, int x_coord, int y_coord)

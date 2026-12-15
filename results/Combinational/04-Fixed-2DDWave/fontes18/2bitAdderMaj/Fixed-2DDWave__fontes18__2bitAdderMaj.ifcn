@@ -1,6 +1,8 @@
 #circuit name: 2bitAdderMaj
 #algorithm: regular_2ddwave_2DDWave
 #mapping mode: combinational
+#physical output check: passed_sampled
+#trace provenance: Bistable, 128 samples per cycle, 48 cycles per vector
 #primary output nodes: 5,6
 #phase count: 4
 #clock scheme: 2DDWave
@@ -699,4 +701,3 @@ tile(23,22):0x04000000;
 #phase map
 #fixed clock template original origin: (0, 0)
 #source sha256: 9b19284828d17d66371ef94d2e502127ec44613b2f47392cf8b59ed867787eab
-#physical output check: failed_drc_only

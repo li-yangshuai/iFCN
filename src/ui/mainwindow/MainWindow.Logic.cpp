@@ -518,8 +518,14 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();  // 如果取消了保存，则忽略窗口关闭事件
     }
 }
+bool MainWindow::hasModifiedVectors() const
+{
+    return vectorEditor && vectorEditor->isWindowModified();
+}
+
 bool MainWindow::maybeSave()
 {
+    if (hasModifiedVectors() && !vectorEditor->maybeSave()) return false;
     if (verilogSourceEditor && verilogSourceEditor->document()->isModified()) {
         const auto choice = QMessageBox::warning(this, tr("Unsaved Verilog"),
             tr("Save changes to the Verilog source?"),
@@ -545,6 +551,7 @@ bool MainWindow::maybeSave()
 void MainWindow::setCurrentFile(const QString &fileName)
 {
     curFile = fileName;
+    if (vectorEditor) vectorEditor->setDesignName(QFileInfo(fileName).fileName());
     if (!preserveIoContractionPreviewOnSetCurrentFile) {
         clearIoContractionPreviewState();
     }
@@ -764,10 +771,7 @@ void MainWindow::slotDeleteLayer()
     if (isBatchUpdating || restoringSnapshot || ioContractionPreviewActive ||
         layers.size() <= 1 || index < 0 || index >= layers.size()) return;
 
-    for (auto *item : layers.takeAt(index)) {
-        scene->removeItem(item);
-        delete item;
-    }
+    qDeleteAll(layers.takeAt(index));
     layerComboBox->RemoveItem(index);
     updateLayerAndCellZValue();
     if (scene->usesFastCells()) {
@@ -821,10 +825,11 @@ void MainWindow::updateAnalysisMenus()
 
 void MainWindow::setAnalysisBusy(bool busy)
 {
+    if (vectorEditor) vectorEditor->setBusy(busy);
     for (auto *action : {startBistableSimAction, startAcceleratedBistableSimAction,
                          starBistableSimWithSelectiveAction, startCoherenceSimAction,
                          startAcceleratedCoherenceSimAction, startCoherenceSimWithSelectiveAction,
-                         energyAnalysisAction})
+                         energyAnalysisAction, simulationSettingsAction})
         action->setEnabled(!busy);
     for (auto *history : {&waveformHistory, &energyHistory}) {
         history->runAgain->setEnabled(!busy);
@@ -852,6 +857,9 @@ void MainWindow::analysisDesignChanged()
 
 void MainWindow::clearAnalysisResults()
 {
+    // A remap in this tab can preserve the stimuli for the same named pins.
+    // Require review even if all names match the previous circuit.
+    if (vectorEditor) vectorEditor->requireReview();
     // Ignore the previous document's worker even if it finishes after a reload.
     analysisForCurrentDesign = false;
     for (auto *history : {&waveformHistory, &energyHistory}) {
@@ -934,6 +942,14 @@ void MainWindow::addAnalysisResult(AnalysisHistory &history, QWidget *window,
 void MainWindow::onSimulationFinished(const QString &outputFileName)
 {
     if (!analysisForCurrentDesign) return;
+    const auto options = simulationManager->simulationSettings();
+    const bool coherence = simulationEngine == startCoherenceSimAction ||
+                           simulationEngine == startAcceleratedCoherenceSimAction ||
+                           simulationEngine == startCoherenceSimWithSelectiveAction;
+    analysisTitle += coherence
+        ? tr(" · %1 K · %2 fs relaxation").arg(options.temperatureK).arg(options.relaxationFs)
+        : tr(" · %1 samples · %2 iterations max · tolerance %3")
+              .arg(options.samples).arg(options.maxIterations).arg(options.tolerance);
     auto *window = new WaveformWindow(this, outputFileName);
     addAnalysisResult(waveformHistory, window,
                       qobject_cast<QVBoxLayout *>(window->centralWidget()->layout()), simulationEngine);
@@ -1010,23 +1026,10 @@ void MainWindow::configureEnergyAnalysis(const EnergySettings &initial)
 void MainWindow::onEnergyAnalysisFinished(const EnergyReport &report)
 {
     if (!analysisForCurrentDesign) return;
-    analysisTitle = tr("%1 ps period · %2 cycles").arg(energySettings.clockPeriodPs).arg(energySettings.cycles);
+    analysisTitle = tr("%1 ps period · %2 cycles").arg(energySettings.clockPeriodPs).arg(energySettings.cycles)
+                  + tr(" · %1 K · %2 fs relaxation").arg(report.info.temperatureK).arg(report.info.relaxationFs);
     auto *dialog = new EnergyResultsDialog(report, this);
     addAnalysisResult(energyHistory, dialog, qobject_cast<QVBoxLayout *>(dialog->layout()), energyAnalysisAction);
-    connect(dialog, &EnergyResultsDialog::waveformRequested, dialog,
-            [dialog, result = energyHistory.results.first(), output = report.waveformFile](const QString &path) {
-        auto *viewer = new WaveformWindow(dialog, path);
-        // Exports belong beside the published run, outside the history cache.
-        viewer->setWindowFilePath(output);
-        viewer->setAttribute(Qt::WA_DeleteOnClose);
-        auto *warning = new QLabel(result.warning->text());
-        warning->setObjectName("analysisWarning");
-        warning->setWordWrap(true);
-        auto *layout = qobject_cast<QVBoxLayout *>(viewer->centralWidget()->layout());
-        layout->insertWidget(0, warning);
-        warning->setVisible(!result.warning->isHidden());
-        viewer->show();
-    });
 }
 
 void MainWindow::onEnergyAnalysisFailed(const QString &message)

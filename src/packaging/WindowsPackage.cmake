@@ -2,6 +2,7 @@
 # development environment is only needed on the build machine.
 enable_language(RC)
 set(IFCN_ICON_DIR "${PROJECT_SOURCE_DIR}/src/ui/resources/icons")
+set_source_files_properties("${IFCN_ICON_DIR}/ifcn.rc" PROPERTIES OBJECT_DEPENDS "${IFCN_ICON_DIR}/ifcn.ico")
 target_sources(fcnx_gui PRIVATE "${IFCN_ICON_DIR}/ifcn.rc")
 target_include_directories(fcnx_gui PRIVATE "${IFCN_ICON_DIR}")
 

@@ -220,6 +220,26 @@ inline bool buildBounds(const CombinationalClockProblem &problem,
     error.clear();
     return true;
 }
+// A clamped input can drive the first wire tile during its own epoch.
+// Shorten a full four-tile hold immediately after that input. Every route
+// using the tile must leave the same launch pattern intact. In particular
+// a crossing, gate port or shorter branch must keep the solved assignment.
+inline void shortenInputHolds(const CombinationalClockProblem &problem,
+                             std::vector<std::int64_t> &epochs)
+{
+    std::vector<bool> input(problem.tileCount, false);
+    for (auto tile : problem.primaryInputs) input[tile] = true;
+    std::vector<bool> eligible(problem.tileCount, true);
+    for (const auto &route : problem.routes) {
+        for (std::size_t i = 0; i < route.size(); ++i) {
+            if (i != 1 || !input[route[0]] || route.size() < 6 ||
+                epochs[route[1]] != 1 || epochs[route[4]] != 1)
+                eligible[route[i]] = false;
+        }
+    }
+    for (const auto &route : problem.routes)
+        if (eligible[route[1]]) epochs[route[1]] = 0;
+}
 } // namespace combinational_clock_detail
 
 // Integer difference constraints are complete for this absolute-epoch model.
@@ -338,6 +358,8 @@ inline bool solveCombinationalClockEpochs(
         if (fixedPhases && epochs[tile] % phaseCount + 1 != (*fixedPhases)[tile])
             return fail("clock phase disagrees with the input-anchored absolute epoch");
     }
+    if (!fixedPhases && phaseCount == 4 && problem.maxSamePhaseTiles == 4)
+        combinational_clock_detail::shortenInputHolds(problem, epochs);
     if (error) error->clear();
     if (feedback) {
         feedback->status = CombinationalClockStatus::Feasible;

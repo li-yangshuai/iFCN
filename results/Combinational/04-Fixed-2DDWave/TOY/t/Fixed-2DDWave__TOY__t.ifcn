@@ -51,22 +51,26 @@
 #phase map
 #phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major
 ### tile(x,y) : packed_hex for a 4x4 phase block ###
-tile(1,0):0x4090E030;
-tile(2,0):0x4E000009;
-tile(3,0):0x0E000408;
-tile(0,1):0x0090E039;
-tile(1,1):0x4293C439;
-tile(2,1):0x0E93E431;
-tile(3,1):0x0C000408;
-tile(0,2):0x40000000;
-tile(1,2):0x4E90C000;
-tile(2,2):0x4E93E030;
-tile(3,2):0x0E030439;
-tile(4,2):0x00000009;
-tile(1,3):0x4080C000;
-tile(2,3):0x0010E039;
-tile(3,3):0x0E930409;
-tile(4,3):0x0C130000;
+tile(0,0):0x4E93E439;
+tile(1,0):0x4E93E439;
+tile(2,0):0x4E93E439;
+tile(3,0):0x4E93E439;
+tile(4,0):0x0E132439;
+tile(0,1):0x4E93E439;
+tile(1,1):0x4E93E439;
+tile(2,1):0x4E93E439;
+tile(3,1):0x4E93E439;
+tile(4,1):0x0E132439;
+tile(0,2):0x4E93E439;
+tile(1,2):0x4E93E439;
+tile(2,2):0x4E93E439;
+tile(3,2):0x4E93E439;
+tile(4,2):0x0E132439;
+tile(0,3):0x4E93E439;
+tile(1,3):0x4E93E439;
+tile(2,3):0x4E93E439;
+tile(3,3):0x4E93E439;
+tile(4,3):0x0E132439;
 #phase map
 #fixed clock template original origin: (0, 2)
 #validation limitation: physical output truth has not been tested.

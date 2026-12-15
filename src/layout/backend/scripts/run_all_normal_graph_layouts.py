@@ -413,6 +413,7 @@ def run_one(index, total, args, benchmark_root, output_root, benchmark):
     # of campaign ordering, retries' selected seed, and resume controls.
     settings = {
         "command": command,
+        "gate_output_rule": "single-launch-v1",
         "timeout_sec": args.timeout_sec,
         "environment": {key: val for key, val in env.items() if key.startswith("IFCN_")},
     }

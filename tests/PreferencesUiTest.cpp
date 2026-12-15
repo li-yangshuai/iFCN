@@ -1,3 +1,4 @@
+#include "WorkspaceMenu.h"
 #include "ui/UiScale.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
@@ -24,6 +25,7 @@
 #include <QSlider>
 #include <QSplitter>
 #include <QTabBar>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextLayout>
@@ -89,20 +91,45 @@ void checkFonts(const TabbedMainWindow &host, const MainWindow *editor)
 {
     const auto ui = QApplication::font();
     assert(ui.styleHint() == QFont::SansSerif && !QFontInfo(ui).fixedPitch());
+    assert(ui.pixelSize() == UiScale::uiFont().pixelSize());
+#ifdef Q_OS_WIN
+    assert(ui.families().first() == "Segoe UI" && ui.families().contains("Microsoft YaHei UI"));
+#endif
     assert(QFontInfo(host.menuBar()->font()).family() == QFontInfo(ui).family());
     assert(QFontInfo(editor->selectModeButton->font()).family() == QFontInfo(ui).family());
     const auto code = editor->verilogSourceEditor->font();
     assert(QFontInfo(code).fixedPitch());
+    assert(QFontInfo(editor->verilogSourceEditor->document()->defaultFont()).fixedPitch());
     const QFontMetrics metrics(code);
     assert(metrics.horizontalAdvance("iiii") == metrics.horizontalAdvance("WWWW"));
 }
 
-// A language change installs the catalog at the next application startup.
-// Exercise the real preferences dialog and settings file across processes.
+void checkMenuAccess(TabbedMainWindow &host, MainWindow *editor)
+{
+    assert(workspaceMenus(host.menuBar()) == editor->menuBar()->actions());
+}
+
+void checkInlineUtilities(QToolBar *bar)
+{
+    assert(bar && !bar->findChild<QToolButton *>("moreLayoutTools"));
+    for (const auto *name : {"workspaceIoContractCheckBox", "workspaceEncodeButton",
+                            "workspaceStructureButton"}) {
+        const auto *button = bar->findChild<QAbstractButton *>(name);
+        if (!button || !button->isVisible() || button->size().isEmpty() ||
+            !bar->rect().contains(QRect(button->mapTo(bar, QPoint()), button->size())))
+            qFatal("%s is missing or clipped at toolbar width %d", name, bar->width());
+        assert(!button->toolTip().isEmpty());
+    }
+}
+
+// Exercise Preferences across three real processes sharing one settings file.
 int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected, QString next)
 {
     const bool chinese = expected == "zh_CN";
     assert(UiScale::language() == expected);
+    checkMenuAccess(host, editor);
+    host.resize(1280, 730);
+    QApplication::processEvents();
     assert(host.menuBar()->actions().first()->text() == (chinese ? QStringLiteral("文件(&F)") : QStringLiteral("&File")));
     const QString routeTitle = chinese ? QStringLiteral("布局布线") : QStringLiteral("Place && Route");
     assert(editor->placeRouteButton->menu()->title() == routeTitle);
@@ -135,7 +162,9 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
     assert(editor->view->backgroundBrush().color() == Qt::white);
     assert(editor->clockComboBox->itemText(0) == (chinese ? QStringLiteral("相位 0") : QStringLiteral("Phase 0")));
     auto *encode = editor->findChild<QToolButton *>("workspaceEncodeButton");
-    assert(encode && encode->text() == (chinese ? QStringLiteral("时钟相位编码") : QStringLiteral("Encode Clock Phases")));
+    const auto encodeTitle = chinese ? QStringLiteral("时钟相位编码") : QStringLiteral("Encode Clock Phases");
+    assert(encode && encode->defaultAction() && encode->defaultAction()->text() == encodeTitle);
+    assert(encode->text() == encodeTitle);
     assert(encode->toolTip().contains(chinese ? QStringLiteral("十六进制") : QStringLiteral("hexadecimal")));
     assert(editor->dragModeButton->text() == (chinese ? QStringLiteral("平移") : QStringLiteral("Pan")));
     for (auto *button : editor->buttonGroup->buttons())
@@ -145,27 +174,60 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
     assert(editor->layerComboBox->GetSelItemText() == "Main Cell Layer");
     const auto fullLayer = chinese ? QStringLiteral("主单元层") : QStringLiteral("Main Cell Layer");
     const auto shortLayer = chinese ? QStringLiteral("主层") : QStringLiteral("Main");
-    assert(editor->layerComboBox->lineEdit()->text() == (host.width() < 720 ? shortLayer : fullLayer));
-    host.resize(1280, 730);
-    QApplication::processEvents();
     assert(editor->layerComboBox->lineEdit()->text() == fullLayer);
+    const bool firstRun = !chinese && next == "zh_CN";
+    if (!firstRun) {
+        assert(UiScale::theme() == (chinese ? "light" : "dark"));
+        assert(UiScale::percent() == (chinese ? 120 : 100));
+        assert(editor->toolBox->isHidden() == chinese);
+        assert(editor->verilogSourceDock->isVisible() == chinese);
+        assert(editor->customStatusBar->isHidden() == chinese);
+    }
     auto *action = editor->findChild<QAction *>("preferences");
     assert(action && action->text() == (chinese ? QStringLiteral("偏好设置…") : QStringLiteral("Preferences…")));
     auto *quality = editor->findChild<QAction *>("highQualityView");
     assert(quality && quality->text() == (chinese ? QStringLiteral("高质量渲染") : QStringLiteral("High-Quality Rendering")));
     auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
     assert(workspace && !workspace->actions().contains(quality));
+    checkInlineUtilities(workspace);
     for (bool on : {true, false}) {
         quality->trigger();
         assert(editor->scene->isHighQualityMode() == on && editor->view->isHighQualityMode() == on);
     }
+    host.resize(480, 320);
+    QApplication::processEvents();
+    checkMenuAccess(host, editor);
+    checkInlineUtilities(workspace);
+    assert(editor->layerComboBox->lineEdit()->text() == shortLayer);
+    // An automatically folded panel must stay enabled in Preferences.
+    host.resize(760, 520);
+    QApplication::processEvents();
+    assert(editor->circuitSchematicDock->isHidden());
     QTimer::singleShot(0, [=] {
         auto *dialog = QApplication::activeModalWidget();
         assert(dialog && dialog->windowTitle() == (chinese ? QStringLiteral("偏好设置") : QStringLiteral("Preferences")));
         auto *language = dialog->findChild<QComboBox *>("interfaceLanguage");
         auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        auto *theme = dialog->findChild<QComboBox *>("colorTheme");
+        auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
+        auto *library = dialog->findChild<QCheckBox *>("show_library");
+        auto *source = dialog->findChild<QCheckBox *>("show_source");
+        auto *status = dialog->findChild<QCheckBox *>("show_status");
         assert(language && buttons && language->currentData() == expected);
+        assert(library->isChecked() == !chinese && source->isChecked() == chinese);
+        assert(status->isChecked() == !chinese);
+        assert(dialog->findChild<QCheckBox *>("show_circuit")->isChecked());
+        if (firstRun) {
+            // Saving an unchanged, screen-dependent default must persist it.
+            buttons->button(QDialogButtonBox::Apply)->click();
+            assert(UiScale::settings().value("appearance/zoom").toInt() == zoom->value() * 10);
+        }
         language->setCurrentIndex(language->findData(next));
+        theme->setCurrentIndex(theme->findData(firstRun ? "light" : "dark"));
+        zoom->setValue(firstRun ? 12 : 10);
+        library->setChecked(!firstRun);
+        source->setChecked(firstRun);
+        status->setChecked(!firstRun);
         buttons->button(QDialogButtonBox::Ok)->click();
     });
     action->trigger();
@@ -201,20 +263,24 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
         host.resize(width, height);
         QApplication::processEvents();
         assert(host.size() == QSize(width, height));
+        checkMenuAccess(host, editor);
         checkTabPosition(host, editor);
         auto *bar = editor->findChild<QToolBar *>("workspaceToolBar");
         assert(bar && editor->clockComboBox->isVisible());
+        checkInlineUtilities(bar);
         for (auto *other : editor->findChildren<QToolBar *>(QString(), Qt::FindDirectChildrenOnly)) {
             if (other->isVisible() && editor->toolBarArea(other) == Qt::TopToolBarArea)
                 assert(other == bar);
         }
-        // All visible toolbar controls share one row.
+        // Keep the commands in one row without an expanding gap between groups.
         int end = 0;
         for (auto *action : bar->actions()) {
             auto *widget = bar->widgetForAction(action);
             if (!widget || !widget->isVisible() || widget->size().isEmpty() || action->isSeparator()) continue;
+            if (!qobject_cast<QAbstractButton *>(widget) && !qobject_cast<QComboBox *>(widget)) continue;
             const QRect bounds(widget->mapTo(bar, QPoint()), widget->size());
             assert(bar->rect().contains(bounds) && bounds.left() >= end);
+            assert(bounds.left() - end <= bar->iconSize().width() + 12);
             assert(bounds.top() <= bar->rect().center().y() && bounds.bottom() >= bar->rect().center().y());
             end = bounds.right() + 1;
         }
@@ -223,13 +289,13 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
             assert(action && !bar->actions().contains(action));
         }
         const QList<QWidget *> workflow{
+            bar->widgetForAction(editor->findChild<QAction *>("addCellLayer")),
+            bar->widgetForAction(editor->findChild<QAction *>("deleteCellLayer")),
+            editor->layerComboBox,
             editor->selectModeButton, editor->insertModeButton, editor->dragModeButton,
             bar->widgetForAction(editor->findChild<QAction *>("cellGrid")),
             bar->widgetForAction(editor->findChild<QAction *>("clockZones")),
-            editor->clockComboBox,
-            bar->widgetForAction(editor->findChild<QAction *>("addCellLayer")),
-            bar->widgetForAction(editor->findChild<QAction *>("deleteCellLayer")),
-            editor->layerComboBox, editor->placeRouteButton};
+            editor->clockComboBox, editor->placeRouteButton};
         int right = 0;
         for (auto *widget : workflow) {
             assert(widget && widget->isVisible() && bar->isAncestorOf(widget));
@@ -237,32 +303,35 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
             assert(x >= right);
             right = x + widget->width();
         }
-        const int left = workflow.first()->mapTo(&host, QPoint()).x();
         assert(right <= width);
-        // The file controls and utilities on either side have different widths.
-        if (width >= 1280) assert(qAbs((left + right) / 2 - width / 2) <= width / 8);
     };
     // Window size changes can compact the controls without changing the user's zoom.
     auto *tabs = qobject_cast<QStackedWidget *>(host.centralWidget());
     assert(tabs);
-    const QList<QWidget *> controls{host.menuBar(), host.findChild<QTabBar *>("editorTabs"), editor->placeRouteButton,
+    const QList<QWidget *> tools{editor->placeRouteButton, editor->selectModeButton,
+                                 editor->clockComboBox, editor->layerComboBox->lineEdit(),
+                                 editor->toolBox->tabBar(), editor->buttonGroup->buttons().first()};
+    const QList<QWidget *> controls{host.menuBar(), host.findChild<QTabBar *>("editorTabs"),
+                                    editor->layoutInfoTable, editor->phaseCodecTable,
                                     editor->customStatusBar->findChild<QToolButton *>("windowZoom")};
-    const auto checkFonts = [&controls](int zoom, qreal minimum, qreal maximum) {
+    const auto checkFonts = [&](int zoom, int textPixels, int toolPixels = 12) {
         assert(UiScale::percent() == zoom);
         assert(UiScale::settings().value("appearance/zoom").toInt() == zoom);
-        QList<qreal> sizes;
-        for (auto *control : controls) {
+        for (auto *control : controls + tools) {
             assert(control);
-            const auto size = control->font().pointSizeF();
-            if (size < minimum || size > maximum)
-                qFatal("Unexpected font size %.2f for %s at zoom %d", double(size),
-                       qPrintable(control->objectName()), zoom);
-            sizes.append(size);
+            const int expectedPixels = tools.contains(control) ? toolPixels : textPixels;
+            const auto size = control->font().pixelSize();
+            if (size != expectedPixels)
+                qFatal("Expected %d px, got %d for %s %s at zoom %d", expectedPixels, size,
+                       control->metaObject()->className(), qPrintable(control->objectName()), zoom);
         }
-        return sizes;
     };
     resize(1280, 750);
-    const auto wideFonts = checkFonts(100, 9.5, 10.5);
+    checkFonts(100, 13);
+    auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
+    auto *activity = editor->findChild<QToolBar *>("activityBar");
+    assert(workspace && workspace->iconSize().width() == 20);
+    assert(activity && activity->width() <= 36 && activity->iconSize().width() == 19);
     // A source buffer initially needs just the editor and algorithm list.
     assert(!editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
     assert(!editor->layoutInfoDock->isVisible() && !editor->circuitSchematicDock->isVisible());
@@ -298,7 +367,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(circuit && circuit->isChecked());
     circuit->trigger();
     resize(800, 560);
-    checkFonts(100, 8.0, 9.0);
+    checkFonts(100, 12);
     assert(editor->circuitSchematicDock->isHidden() && editor->layoutInfoDock->isHidden());
     assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
 
@@ -321,26 +390,35 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(editor->toolBox->isHidden() && editor->verilogSourceDock->isVisible());
     assert(editor->view->width() > host.width() / 3);
     resize(1024, 600);
-    const auto laptopFonts = checkFonts(150, 8.0, 12.5);
+    checkFonts(150, 16);
+    assert(workspace->iconSize().width() <= 21 && activity->iconSize().width() <= 20);
     resize(800, 600);
-    checkFonts(150, 8.0, 11.0);
+    checkFonts(150, 14);
     resize(640, 480);
-    const auto smallFonts = checkFonts(150, 8.0, 10.5);
+    checkFonts(150, 12);
     assert(editor->layerComboBox->lineEdit()->text() == "Main");
     assert(editor->layerComboBox->GetSelItemText() == "Main Cell Layer");
-    assert(smallFonts.first() < laptopFonts.first());
     assert(editor->clockComboBox->isVisible() && editor->layerComboBox->isVisible());
-    auto *activity = editor->findChild<QToolBar *>("activityBar");
     assert(activity && activity->widgetForAction(editor->findChild<QAction *>("preferences"))->isVisible());
     assert(editor->clockComboBox->mapTo(&host, editor->clockComboBox->rect().topRight()).x() < host.width());
     assert(editor->selectModeButton->toolButtonStyle() == Qt::ToolButtonIconOnly);
 
     resize(480, 320);
+    checkFonts(150, 12);
     assert(editor->placeRouteButton->isVisible() && editor->clockComboBox->isVisible());
+    // Logical workspace sizes, including portrait, high DPI and ultrawide.
+    for (const auto size : {QSize(720, 1280), QSize(960, 492), QSize(1093, 566),
+                            QSize(1280, 672), QSize(1366, 720), QSize(1440, 852),
+                            QSize(1536, 816), QSize(1600, 852), QSize(1920, 1032),
+                            QSize(2560, 1392), QSize(3440, 1392), QSize(3840, 2112)}) {
+        resize(size.width(), size.height());
+        assert(UiScale::percent() == 150);
+    }
     resize(2548, 1495);
-    checkFonts(150, 14.5, 15.5);
-    auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
-    assert(workspace && workspace->iconSize().width() >= 38 && activity->iconSize().width() >= 45);
+    checkFonts(150, 20, 20);
+    assert(workspace && workspace->iconSize().width() >= 38);
+    assert(activity->iconSize().width() == UiScale::px(24, 150));
+    assert(activity->iconSize().width() < workspace->iconSize().width());
     assert(editor->selectModeButton->toolButtonStyle() == Qt::ToolButtonTextBesideIcon);
     assert(editor->toolBox->width() < 185);
     for (auto *cell : editor->buttonGroup->buttons()) {
@@ -353,7 +431,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
 
     UiScale::setPercent(100);
     resize(1280, 750);
-    assert(checkFonts(100, 9.5, 10.5) == wideFonts);
+    checkFonts(100, 13);
     assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
     assert(editor->view->width() > editor->verilogSourceDock->width());
     assert(editor->layoutInfoDock->isVisible() && editor->circuitSchematicDock->isHidden());
@@ -367,20 +445,30 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(editor->circuitSchematicDock->isVisible() && editor->layoutInfoDock->isVisible());
     assert(editor->verilogSourceEditor->lineWrapMode() == QPlainTextEdit::WidgetWidth);
 
-    // Both palettes should reflow when dragging just their splitter handle.
+    // Both pages use two columns. Showing clocks cannot take more canvas space.
+    const int libraryWidth = editor->toolBox->width();
+    const int paletteCanvasWidth = editor->view->width();
+    assert(libraryWidth < 160);
+    editor->toolBox->setCurrentIndex(1);
+    QApplication::processEvents();
+    assert(editor->toolBox->width() == libraryWidth && editor->view->width() == paletteCanvasWidth);
     for (int page = 0; page < editor->toolBox->count(); ++page) {
         editor->toolBox->setCurrentIndex(page);
-        const auto columns = [&](int width) {
+        const auto *group = page == 0 ? editor->buttonGroup : editor->clockSchemeGroup;
+        assert(group->buttons().size() == (page == 0 ? 7 : 6));
+        for (int width : {100, 260}) {
             splitter->setSizes({width, 285, 410});
             QApplication::processEvents();
-            const auto *group = page == 0 ? editor->buttonGroup : editor->clockSchemeGroup;
-            QSet<int> positions;
-            for (auto *item : group->buttons())
-                positions.insert(item->mapTo(editor->toolBox, item->rect().center()).x());
-            return positions.size();
-        };
-        assert(columns(100) == 1);
-        assert(columns(260) >= 3);
+            QSet<int> columns, rows;
+            for (auto *item : group->buttons()) {
+                assert(item->isVisible() && item->width() >= item->fontMetrics().horizontalAdvance(item->text()));
+                assert(editor->toolBox->rect().contains(item->mapTo(editor->toolBox, item->rect().bottomRight())));
+                const auto center = item->mapTo(editor->toolBox, item->rect().center());
+                columns.insert(center.x());
+                rows.insert(center.y());
+            }
+            assert(columns.size() == 2 && rows.size() == (page == 0 ? 4 : 3));
+        }
     }
     editor->toolBox->setCurrentIndex(0);
     splitter->setSizes({146, 335, 565});
@@ -507,6 +595,10 @@ void checkDesignWorkspaces()
     auto *sourceAction = editor->findChild<QAction *>("panel_source");
     auto *sourceButton = qobject_cast<QToolButton *>(activity->widgetForAction(sourceAction));
     assert(sourceButton && sourceButton->isVisible() && !sourceAction->isChecked());
+    const auto panelIcon = sourceButton->icon();
+    const auto normal = panelIcon.pixmap(activity->iconSize(), QIcon::Normal, QIcon::Off).toImage();
+    const auto open = panelIcon.pixmap(activity->iconSize(), QIcon::Normal, QIcon::On).toImage();
+    assert(!open.isNull() && !normal.isNull() && normal != open);
     sourceButton->click();
     QApplication::processEvents();
     assert(editor->verilogSourceDock->isVisible() && sourceAction->isChecked());
@@ -548,6 +640,22 @@ void checkDesignWorkspaces()
     editor->findChild<QAction *>("resetWorkspace")->trigger();
     QApplication::processEvents();
     assert(editor->toolBox->isVisible() && !editor->scene->items().isEmpty());
+
+    // Opening a folded inspector must leave all its controls reachable.
+    // The cell palette's preference survives the temporary space constraint.
+    const auto library = UiScale::settings().value("panels/library");
+    host.resize(480, 320);
+    QApplication::processEvents();
+    editor->findChild<QAction *>("panel_phase")->trigger();
+    QApplication::processEvents();
+    // Folding the library posts a second layout request for the dock area.
+    QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    assert(!editor->phaseCodecDock->visibleRegion().isEmpty());
+    assert(host.rect().contains(editor->phaseCodecDock->mapTo(&host, editor->phaseCodecDock->rect().bottomRight())));
+    assert(editor->toolBox->isHidden() && UiScale::settings().value("panels/library") == library);
+    host.resize(1440, 850);
+    QApplication::processEvents();
+    assert(editor->toolBox->isVisible());
 
     const auto source = QStringLiteral("module top(input a, input b, output y); assign y=a&b; endmodule");
     const auto sourcePath = QStringLiteral("examples/a&b.v");
@@ -740,10 +848,12 @@ int main(int argc, char **argv)
         checkLanguage("en", "en");
     }
     UiScale::initialize();
-    assert(UiScale::defaultPercent({2560, 1600}) == 140);
-    assert(UiScale::defaultPercent({1920, 1080}) == 120);
+    assert(UiScale::defaultPercent({2560, 1600}) == 100);
+    assert(UiScale::defaultPercent({1920, 1080}) == 100);
     assert(UiScale::defaultPercent({1280, 800}) == 100);
     assert(UiScale::defaultPercent({1024, 600}) == 90);
+    assert(UiScale::style("font-size: @uiFont;", 100) == "font-size: 13px;");
+    assert(UiScale::style("font-size: @uiFont;", 70) == "font-size: 12px;");
     TabbedMainWindow host;
     auto *tabs = qobject_cast<QStackedWidget *>(host.centralWidget());
     assert(tabs);

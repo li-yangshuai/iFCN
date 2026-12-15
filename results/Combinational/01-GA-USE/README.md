@@ -1,12 +1,10 @@
 # GA+A* · USE
 
-[All methods](../../README.md) · 40/40 layouts · 3/3 archived waveform checks passed
+[All methods](../../README.md) · 40 layouts · 40/40 mapping DRC · 4/4 waveform checks passed
 
 [MAJ](MAJ/) · [TOY](TOY/) · [IWLS93](IWLS93/) · [fontes18](fontes18/) · [Benchmark sources](../../../benchmarks/README.md)
 
 Automatic sizing used a 12 s limit per netlist, a population of 64 and up to 32 generations. Each run stopped at the first legal layout.
-
-All 40 layouts passed source equivalence, clock timing and QCA mapping checks. Waveforms come from earlier runs with identical source and QCA files.
 
 | Circuit | Nodes | Edges | I/O | W × H | Area | Cells | Vectors | Preview |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -34,7 +32,7 @@ All 40 layouts passed source equivalence, clock timing and QCA mapping checks. W
 | [TOY / mux21](TOY/mux21/) | 7 | 7 | 3/1 | 3 × 5 | 15 | 67 | — | [Layout](TOY/mux21/GA-USE__TOY__mux21.png) |
 | [TOY / mux41](TOY/mux41/) | 18 | 21 | 6/1 | 19 × 15 | 285 | 763 | — | [Layout](TOY/mux41/GA-USE__TOY__mux41.png) |
 | [TOY / newtag](TOY/newtag/) | 25 | 26 | 8/1 | 17 × 15 | 255 | 465 | — | [Layout](TOY/newtag/GA-USE__TOY__newtag.png) |
-| [TOY / paper_2ddwave_carry_demo](TOY/paper_2ddwave_carry_demo/) | 9 | 11 | 3/1 | 6 × 5 | 30 | 137 | — | [Layout](TOY/paper_2ddwave_carry_demo/GA-USE__TOY__paper_2ddwave_carry_demo.png) |
+| [TOY / paper_2ddwave_carry_demo](TOY/paper_2ddwave_carry_demo/) | 10 | 12 | 3/1 | 5 × 5 | 25 | 118 | 8/8 | [Layout](TOY/paper_2ddwave_carry_demo/GA-USE__TOY__paper_2ddwave_carry_demo.png) · [Wave](TOY/paper_2ddwave_carry_demo/GA-USE__TOY__paper_2ddwave_carry_demo__wave.png) |
 | [TOY / paper_2ddwave_crossing_demo](TOY/paper_2ddwave_crossing_demo/) | 7 | 8 | 3/1 | 3 × 5 | 15 | 74 | — | [Layout](TOY/paper_2ddwave_crossing_demo/GA-USE__TOY__paper_2ddwave_crossing_demo.png) |
 | [TOY / paper_2ddwave_xor_demo](TOY/paper_2ddwave_xor_demo/) | 6 | 7 | 2/1 | 3 × 3 | 9 | 56 | 4/4 | [Layout](TOY/paper_2ddwave_xor_demo/GA-USE__TOY__paper_2ddwave_xor_demo.png) · [Wave](TOY/paper_2ddwave_xor_demo/GA-USE__TOY__paper_2ddwave_xor_demo__wave.png) |
 | [TOY / par_check](TOY/par_check/) | 18 | 23 | 4/1 | 17 × 11 | 187 | 506 | — | [Layout](TOY/par_check/GA-USE__TOY__par_check.png) |

@@ -73,18 +73,17 @@ void checkReferences(QDialog *dialog)
 {
     assert(dialog->windowTitle() == "Research Timeline");
     const auto links = checkLinks(dialog);
-    bool hasLgdGuide = false;
     for (const auto *label : dialog->findChildren<QLabel *>())
-        if (label->text().contains("2DDWave-LGD Max") && label->text().contains("Input sync"))
-            hasLgdGuide = true;
-    assert(hasLgdGuide);
+        assert(!label->text().contains("2DDWave-LGD"));
+    for (const auto &url : links)
+        assert(!url.endsWith("/test_normal_graph_draw.py"));
     const QStringList dois = {"10.1109/TCSI.2022.3197450", "10.1109/TCSI.2025.3599115", "10.1002/cta.70724",
                               "10.1080/00207217.2026.2630811", "10.1049/el.2019.1861",
                               "10.1109/TNANO.2003.820815", "10.1109/TCAD.2018.2789782", "10.1063/1.1421217",
                               "10.1109/TCSII.2020.3039532"};
     auto *jump = dialog->findChild<QComboBox *>("referenceNavigator");
     const QStringList methods = {"2026 · Sequential circuits", "2026 · Cell-level mapping",
-        "2026 · 2DDWave-LGD", "2025 · iFCN", "2022 · Heuristic (GA+A*)", "2021 · Spars",
+        "2025 · iFCN", "2022 · Heuristic (GA+A*)", "2021 · Spars",
         "2019 · Simulation framework", "2019 · Simulation object model", "2018 · Energy analysis",
         "2004 · QCA simulation", "2002 · Energy dissipation model"};
     assert(jump && jump->count() == methods.size());
@@ -111,30 +110,31 @@ void checkReferences(QDialog *dialog)
         assert(reader->horizontalScrollBar()->maximum() == 0);
     };
     const auto firstRow = timeline->visualRect(timeline->model()->index(0, 0));
-    timeline->setCurrentIndex(timeline->model()->index(3, 0));
-    checkAnchor(3);
+    timeline->setCurrentIndex(timeline->model()->index(2, 0));
+    checkAnchor(2);
     assert(timeline->visualRect(timeline->model()->index(0, 0)) == firstRow);
     reader->verticalScrollBar()->setValue(headings[6]->y() - reader->widget()->layout()->contentsMargins().top());
     checkAnchor(6);
     dialog->resize(425, 530);
     checkAnchor(6);
     assert(!timeline->isVisible() && jump->isVisible());
-    jump->setCurrentIndex(9);
-    jump->activated(9);
-    checkAnchor(9);
+    const int penultimate = methods.size() - 2;
+    jump->setCurrentIndex(penultimate);
+    jump->activated(penultimate);
+    checkAnchor(penultimate);
     dialog->resize(1020, 660);
-    checkAnchor(9);
+    checkAnchor(penultimate);
     reader->verticalScrollBar()->setValue(0);
     checkAnchor(0);
     reader->verticalScrollBar()->setValue(reader->verticalScrollBar()->maximum());
-    checkAnchor(10);
+    checkAnchor(methods.size() - 1);
     reader->verticalScrollBar()->setValue(0);
     checkAnchor(0);
     assert(dialog->findChildren<QLabel *>("keywords").size() == methods.size());
     const auto contributions = dialog->findChildren<QLabel *>("contribution");
     const auto authors = dialog->findChildren<QLabel *>("authors");
     assert(contributions.size() == methods.size());
-    assert(authors.size() == 10); // LGD is an implementation guide.
+    assert(authors.size() == methods.size());
     assert(authors[0]->text().startsWith("Yangshuai Li, Hao Xiao"));
     assert(authors[1]->text().startsWith("Xiansheng Tong, Yangshuai Li"));
     assert(authors[0]->y() > headings[0]->y() && authors[0]->y() < contributions[0]->y());

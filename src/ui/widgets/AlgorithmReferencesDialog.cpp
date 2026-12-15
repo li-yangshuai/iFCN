@@ -1,5 +1,4 @@
 #include "AlgorithmReferencesDialog.h"
-#include "LayoutDialog.h"
 #include "ui/UiScale.h"
 
 #include <QApplication>
@@ -34,7 +33,7 @@ struct Source {
 };
 
 struct Paper {
-    // The timeline uses the first publication or tool release. Citations
+    // The timeline uses the first publication date. Citations
     // use the final issue date, which may be in another year.
     int timelineMonth; // YYYYMM
     const char *method, *keywords, *contribution;
@@ -291,7 +290,7 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
     auto *title = new QLabel(tr("Research Timeline"));
     title->setObjectName("timelineTitle");
     auto *order = new QLabel(tr("Latest first"));
-    order->setToolTip(tr("Sorted by first publication or implementation year. Citations use the journal issue date."));
+    order->setToolTip(tr("Sorted by first publication date. Citations use the journal issue date."));
     header->addWidget(title);
     header->addStretch();
     header->addWidget(order);
@@ -341,14 +340,12 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
         return label;
     };
 
-    // The LGD guide only has an implementation year. Month zero places it
-    // after the dated publications in that year without inventing a date.
-    struct Entry { int month; int paperIndex; };
-    QVector<Entry> entries{{202600, -1}};
-    for (int i = 0; i < int(std::size(papers)); ++i)
-        entries.append({papers[i].timelineMonth, i});
-    std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
-        return a.month > b.month;
+    // Build the timeline exclusively from published references. Keep the
+    // original indices so citation and BibTeX actions stay bound to each paper.
+    QVector<int> entries;
+    for (int i = 0; i < int(std::size(papers)); ++i) entries.append(i);
+    std::stable_sort(entries.begin(), entries.end(), [](int a, int b) {
+        return papers[a].timelineMonth > papers[b].timelineMonth;
     });
 
     const auto addText = [](QVBoxLayout *layout, const QString &text, const QString &role) {
@@ -360,17 +357,16 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
         layout->addWidget(label);
         return label;
     };
-    for (const auto &entry : entries) {
+    for (int index : entries) {
         if (!headings.isEmpty()) {
             auto *line = new QFrame;
             line->setObjectName("divider");
             line->setFixedHeight(1);
             list->addWidget(line);
         }
-        const int index = entry.paperIndex;
-        const Paper *paper = index < 0 ? nullptr : &papers[index];
-        const QString name = paper ? tr(paper->method) : LayoutMethods::title(LayoutMethod::Fixed2DDWave);
-        const int year = entry.month / 100;
+        const auto &paper = papers[index];
+        const QString name = tr(paper.method);
+        const int year = paper.timelineMonth / 100;
         const QString caption = QString::number(year) + " · " + name;
         navigator->addItem(caption, year);
         navigator->setItemData(headings.size(), name, MethodRole);
@@ -383,19 +379,6 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
         bar->setObjectName("referenceHeading");
         bar->addWidget(method, 1);
         list->addLayout(bar);
-
-        if (!paper) {
-            addText(list, tr("iFCN implementation · Layered graph drawing · Row and column compaction"),
-                    "keywords")->setAccessibleName(tr("Keywords"));
-            addText(list, tr("Under Place & Route → Combinational, choose %1 to keep inputs aligned "
-                             "on the four-phase 2DDWave grid. Choose %2 to remove more rows and columns "
-                             "with relaxed input timing. Check Input sync before using the layout.")
-                        .arg(name, LayoutMethods::title(LayoutMethod::MaxCompaction2DDWave)),
-                    "contribution")->setAccessibleName(tr("Contribution"));
-            list->addWidget(links(tr("Source code").toHtmlEscaped() + "&nbsp;&nbsp; " +
-                link(tr("2DDWave layout"), releaseSource + "layout/backend/src/algorithm/main/test_normal_graph_draw.py")));
-            continue;
-        }
 
         auto *actions = new QHBoxLayout;
         bar->addLayout(actions);
@@ -414,27 +397,27 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
             actions->addWidget(button);
         };
         copyButton(tr("Copy citation"), "copyCitation", tr("Copy the formatted reference as plain text."),
-                   paper->citation(), tr("Citation copied."));
+                   paper.citation(), tr("Citation copied."));
         copyButton(tr("Copy BibTeX"), "copyBibTeX", tr("Copy this paper's BibTeX entry for a .bib file."),
-                   paper->bibTeX(), tr("BibTeX copied."));
+                   paper.bibTeX(), tr("BibTeX copied."));
 
-        addText(list, paper->authors.join(", "), "authors")->setAccessibleName(tr("Authors"));
-        addText(list, tr(paper->keywords), "keywords")->setAccessibleName(tr("Keywords"));
-        addText(list, tr(paper->contribution), "contribution")->setAccessibleName(tr("Contribution"));
+        addText(list, paper.authors.join(", "), "authors")->setAccessibleName(tr("Authors"));
+        addText(list, tr(paper.keywords), "keywords")->setAccessibleName(tr("Keywords"));
+        addText(list, tr(paper.contribution), "contribution")->setAccessibleName(tr("Contribution"));
         auto *publication = new QFrame;
         publication->setObjectName("publication");
         auto *details = new QVBoxLayout(publication);
-        addText(details, paper->title, "paperTitle");
-        addText(details, paper->publication(), "journal");
-        QString article = paper->doi.isEmpty() ? link(tr("Journal article"), paper->url())
-                                               : "DOI&nbsp; " + link(paper->doi, paper->url());
-        if (!paper->doi.isEmpty() && !paper->articleUrl.isEmpty())
-            article += " &nbsp;· " + link(tr("HFUT project history"), paper->articleUrl);
+        addText(details, paper.title, "paperTitle");
+        addText(details, paper.publication(), "journal");
+        QString article = paper.doi.isEmpty() ? link(tr("Journal article"), paper.url())
+                                               : "DOI&nbsp; " + link(paper.doi, paper.url());
+        if (!paper.doi.isEmpty() && !paper.articleUrl.isEmpty())
+            article += " &nbsp;· " + link(tr("HFUT project history"), paper.articleUrl);
         details->addWidget(links(article));
         list->addWidget(publication);
 
         QStringList sources;
-        for (const auto &source : paper->sources) {
+        for (const auto &source : paper.sources) {
             const auto url = source.path.startsWith("https://") ? source.path : publishedSource + source.path;
             sources << link(tr(source.label), url);
         }

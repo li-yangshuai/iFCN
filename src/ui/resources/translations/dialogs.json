@@ -1,7 +1,7 @@
 {
     "Research Timeline": "研究时间线",
     "Latest first": "最新在前",
-    "Sorted by first publication or implementation year. Citations use the journal issue date.": "按首次发表时间或实现年份倒序排列。引用使用正式刊期。",
+    "Sorted by first publication date. Citations use the journal issue date.": "按首次发表时间倒序排列。引用使用正式刊期。",
     "iFCN predecessor · Majority-inverter graphs · Logic depth": "iFCN 前身 · 多数反相图 · 逻辑深度",
     "Spars brought QCA synthesis, layout and simulation into one design flow. Its synthesis algorithm targets logic depth in majority-inverter graphs.": "Spars 将 QCA 逻辑综合、版图设计和仿真集成到同一流程中，针对多数反相图的逻辑深度进行综合优化。",
     "HFUT project history": "合肥工业大学项目介绍",
@@ -62,9 +62,6 @@
     "Sequential circuits": "时序电路",
     "Feedback routing": "反馈布线",
     "Clock solver": "时钟求解器",
-    "iFCN implementation · Layered graph drawing · Row and column compaction": "iFCN 实现 · 分层图绘制 · 行列压缩",
-    "2DDWave layout": "2DDWave 布局布线",
-    "Under Place & Route → Combinational, choose %1 to keep inputs aligned on the four-phase 2DDWave grid. Choose %2 to remove more rows and columns with relaxed input timing. Check Input sync before using the layout.": "在“布局布线 → 组合电路”中，选择 %1 可让输入在四相 2DDWave 网格上保持同步。选择 %2 可放宽输入时序要求，移除更多行列。使用版图前，请检查“输入同步”。",
     "iFCN on GitHub": "iFCN 的 GitHub 仓库",
     "Energy Analysis": "功耗分析",
     "Energy analysis": "功耗分析",

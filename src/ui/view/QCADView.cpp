@@ -35,6 +35,12 @@ QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
     createStartPanel();
 }
 
+void QCADView::setDocumentTabHeight(int height)
+{
+    if (viewportMargins().top() != height)
+        setViewportMargins(0, height, 0, 0);
+}
+
 void QCADView::setHighQualityMode(bool enabled)
 {
     highQualityMode = enabled;

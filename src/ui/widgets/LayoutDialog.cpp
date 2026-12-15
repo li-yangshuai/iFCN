@@ -68,7 +68,7 @@ QString description(LayoutMethod method)
         return QObject::tr("Use Max Compaction to explore smaller 2DDWave layouts with relaxed input timing. "
                            "Check Input sync. Misaligned layouts are for preview only. No physical simulation runs.");
     case LayoutMethod::Heuristic:
-        return QObject::tr("Automatic sizing tests clock offsets and can shrink the grid. Manual sizing fixes the grid and clock origin.");
+        return QObject::tr("A genetic algorithm places gates on the selected clock grid. A* routes the connections.");
     case LayoutMethod::MultiAgent:
         return QObject::tr("Local agents share placements, routes and clock checks to refine layouts with random clocking. No online service is required.");
     case LayoutMethod::RegisterCut:
@@ -156,6 +156,7 @@ QPushButton *button(LayoutMethod method, QWidget *parent)
 {
     auto *button = new QPushButton(parent);
     button->setAccessibleName(title(method));
+    button->setAccessibleDescription(description(method));
     button->setToolTip(method == LayoutMethod::Irregular
                        ? title(method) + '\n' + description(method) : description(method));
     button->setAutoDefault(false);
@@ -252,7 +253,8 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
     }
     source->setEnabled(hasEditor);
     input->addWidget(source, 1);
-    auto *browse = new QPushButton(tr("Browse…"), this);
+    auto *browse = new QPushButton(tr("Choose File…"), this);
+    browse->setToolTip(tr("Select a Verilog file (.v) for placement and routing."));
     browse->setAutoDefault(false);
     input->addWidget(browse);
     outer->addLayout(input);
@@ -351,7 +353,7 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
     outer->addWidget(scroll, 1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    runButton = buttons->addButton(tr("Run layout"), QDialogButtonBox::AcceptRole);
+    runButton = buttons->addButton(tr("Place && Route"), QDialogButtonBox::AcceptRole);
     runButton->setObjectName("runLayout");
     runButton->setDefault(true);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -481,8 +483,15 @@ void LayoutDialog::updateRunButton()
         ? SequentialLayout::validate(settings) : QString();
     validationError->setText(issue);
     validationError->setVisible(!issue.isEmpty());
-    runButton->setEnabled(hasInput && issue.isEmpty()
-                          && (pages->currentWidget() != fixedPage || backendReady));
+    const bool needsBackend = pages->currentWidget() == fixedPage && !backendReady;
+    runButton->setEnabled(hasInput && issue.isEmpty() && !needsBackend);
+    QString hint;
+    if (!hasInput) hint = tr("Choose a Verilog file before starting placement and routing.");
+    else if (!issue.isEmpty()) hint = issue;
+    else if (needsBackend) hint = backendStatus->text();
+    else hint = tr("Place gates and route connections for the selected Verilog source.");
+    runButton->setToolTip(hint);
+    runButton->setAccessibleDescription(hint);
 }
 
 void LayoutDialog::selectMethod(LayoutMethod method)
@@ -533,10 +542,13 @@ QWidget *LayoutDialog::searchOptions()
     phases->addItem(tr("4 phases"), 4);
     phases->addItem(tr("3 phases"), 3);
     phases->setCurrentIndex(phases->findData(settings.phaseCount));
+    phases->setToolTip(tr("Choose how many clock phases repeat in one cycle."));
     auto *attempts = integerInput(page, 8, 600, settings.maxAttempts);
     attempts->setSingleStep(8);
+    attempts->setToolTip(tr("Limit the number of candidate layouts to try. The time budget may stop the search earlier."));
     auto *budget = integerInput(page, 1, 3600, static_cast<int>(settings.timeBudgetSeconds));
     budget->setSuffix(tr(" s"));
+    budget->setToolTip(tr("Set the time available for the layout search, in seconds."));
     form->addRow(tr("Clock cycle"), phases);
     form->addRow(tr("Search attempts"), attempts);
     form->addRow(tr("Time budget"), budget);
@@ -586,6 +598,7 @@ QWidget *LayoutDialog::sequentialOptions()
     clock->addItem(tr("Free · 4 phases"), false);
     clock->addItem(tr("USE · 4 phases"), true);
     clock->setCurrentIndex(clock->findData(settings.useFixedClock));
+    clock->setToolTip(tr("Let the solver assign clock phases freely or use the fixed USE grid."));
     sequentialClock->addWidget(clock);
     form->addRow(tr("Clock scheme"), sequentialClock);
     connect(clock, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -603,6 +616,7 @@ QWidget *LayoutDialog::sequentialOptions()
     sequentialSpacing = integerInput(page, 2, 99999, settings.cutSpacing);
     sequentialSpacing->setObjectName("sequentialSpacing");
     sequentialSpacing->setSuffix(tr(" tiles"));
+    sequentialSpacing->setToolTip(tr("Increase the spacing between gates to leave more room for routing."));
     form->addRow(tr("Gate spacing"), sequentialSpacing);
     connect(sequentialSpacing, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
         if (settings.method == LayoutMethod::CyclicFeedback) settings.feedbackSpacing = value;
@@ -617,11 +631,13 @@ QWidget *LayoutDialog::sequentialOptions()
     checks->setContentsMargins(0, 0, 0, 0);
     auto *seed = new QCheckBox(tr("Try feedback-aware placements"), feedbackOptions);
     seed->setObjectName("feedbackPlacementSeeds");
+    seed->setToolTip(tr("Try extra gate arrangements that can shorten feedback paths. This can increase search time."));
     seed->setChecked(settings.feedbackPlacementSeeds);
     connect(seed, &QCheckBox::toggled, this, [this](bool on) { settings.feedbackPlacementSeeds = on; });
     checks->addWidget(seed);
     auto *align = new QCheckBox(tr("Align state outputs to the same epoch"), feedbackOptions);
     align->setObjectName("alignStateOutputs");
+    align->setToolTip(tr("Require all next-state outputs (D) to be ready at the same clock epoch."));
     align->setChecked(settings.alignStateOutputs);
     connect(align, &QCheckBox::toggled, this, [this](bool on) { settings.alignStateOutputs = on; });
     checks->addWidget(align);
@@ -651,8 +667,8 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
         scheme->setText(names.at(i));
         scheme->setIcon(QIcon(images.at(i)));
         scheme->setCheckable(true);
+        scheme->setToolTip(tr("Use the %1 clock grid for genetic placement and A* routing.").arg(names.at(i)));
         if (names.at(i) == "2DDWave") {
-            scheme->setToolTip(tr("Run GA+A* on the 2DDWave clock grid."));
             shortcut->setVisible(settings.clockScheme == names.at(i));
             connect(scheme, &QToolButton::toggled, shortcut, &QLabel::setVisible);
         }
@@ -669,6 +685,8 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
     mode->addWidget(new QLabel(tr("Grid size"), page));
     auto *automatic = new QRadioButton(tr("Automatic"), page);
     auto *manual = new QRadioButton(tr("Manual"), page);
+    automatic->setToolTip(tr("Try different grid sizes and clock offsets to find a routable layout."));
+    manual->setToolTip(tr("Use only the width and height you enter, with the clock origin fixed at (0, 0)."));
     automatic->setObjectName("automaticGrid");
     manual->setObjectName("manualGrid");
     automatic->setChecked(settings.automaticGrid);
@@ -704,6 +722,7 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
     goal->setObjectName("gridGoal");
     goal->addItem(tr("Minimize area"), false);
     goal->addItem(tr("First legal layout"), true);
+    goal->setToolTip(tr("Stop at the first valid layout or keep searching for a smaller one within the time budget."));
     goal->setCurrentIndex(goal->findData(settings.firstFeasible));
     connect(goal, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this, goal] { settings.firstFeasible = goal->currentData().toBool(); });
@@ -714,18 +733,25 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
     auto *budget = field(search, 0, 1, tr("Time budget"), settings.gridBudgetSeconds, 1, 3600);
     budget->setObjectName("gridBudgetSeconds");
     budget->setSuffix(tr(" s"));
+    budget->setToolTip(tr("Set the time available for the layout search, in seconds."));
 
     auto *dimensions = addGridPage();
-    field(dimensions, 0, 0, tr("Grid width"), settings.width, 1)->setObjectName("gridWidth");
-    field(dimensions, 0, 1, tr("Grid height"), settings.height, 1)->setObjectName("gridHeight");
+    auto *gridWidth = field(dimensions, 0, 0, tr("Grid width"), settings.width, 1);
+    gridWidth->setObjectName("gridWidth");
+    gridWidth->setToolTip(tr("Set the number of clock tiles per row."));
+    auto *gridHeight = field(dimensions, 0, 1, tr("Grid height"), settings.height, 1);
+    gridHeight->setObjectName("gridHeight");
+    gridHeight->setToolTip(tr("Set the number of clock tiles per column."));
     fields->setCurrentIndex(settings.automaticGrid ? 0 : 1);
     connect(automatic, &QRadioButton::toggled, this, [this, fields](bool checked) {
         settings.automaticGrid = checked;
         fields->setCurrentIndex(checked ? 0 : 1);
     });
     grid->addWidget(fields, 3, 0, 1, 2);
-    field(grid, 4, 0, tr("Generations"), settings.generations, 1);
-    field(grid, 4, 1, tr("Population"), settings.population, 2);
+    field(grid, 4, 0, tr("Generations"), settings.generations, 1)
+        ->setToolTip(tr("Limit how many generations the genetic algorithm runs per grid trial."));
+    field(grid, 4, 1, tr("Population"), settings.population, 2)
+        ->setToolTip(tr("Set the number of candidate placements in a generation."));
     grid->setRowStretch(6, 1);
     return page;
 }
@@ -743,15 +769,19 @@ QWidget *LayoutDialog::fixedClockOptions()
     auto *exports = new QLabel(tr("Optional exports"), page);
     exports->setObjectName("exportHeading");
     layout->addWidget(exports);
-    const auto addExport = [this, page, layout](const QString &text, bool &value) {
+    const auto addExport = [this, page, layout](const QString &text, const QString &hint, bool &value) {
         auto *check = new QCheckBox(text, page);
+        check->setToolTip(hint);
         check->setChecked(value);
         connect(check, &QCheckBox::toggled, this, [&value](bool on) { value = on; });
         layout->addWidget(check);
     };
-    addExport(tr("Circuit diagrams (SVG)"), settings.generateVisualizations);
-    addExport(tr("Final clock layout (LaTeX)"), settings.generateLatex);
-    addExport(tr("Intermediate layouts (TeX)"), settings.generateStageSnapshots);
+    addExport(tr("Circuit diagrams (SVG)"), tr("Save scalable circuit diagrams in the layout output folder."),
+              settings.generateVisualizations);
+    addExport(tr("Final clock layout (LaTeX)"), tr("Save the final clock layout as LaTeX source for typesetting."),
+              settings.generateLatex);
+    addExport(tr("Intermediate layouts (TeX)"), tr("Save TeX snapshots to compare the stages of placement and routing."),
+              settings.generateStageSnapshots);
     layout->addStretch();
     return page;
 }

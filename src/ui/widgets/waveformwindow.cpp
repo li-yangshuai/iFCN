@@ -221,7 +221,8 @@ void WaveformWindow::createTools()
     top->addWidget(count);
     parametersButton = new QToolButton(title);
     parametersButton->setObjectName("waveParametersButton");
-    parametersButton->setText(tr("Parameters"));
+    parametersButton->setText(tr("Signal Details"));
+    parametersButton->setToolTip(tr("Show or hide the sample range, signal limits and cursor values."));
     parametersButton->setCheckable(true);
     parametersButton->setChecked(UiScale::settings().value("waveform/parameters", true).toBool());
     top->addWidget(parametersButton);
@@ -232,9 +233,9 @@ void WaveformWindow::createTools()
     tools->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     auto *open = new QToolButton(tools);
     setToolIcon(open, Tool::Open);
-    open->setText(tr("Open"));
+    open->setText(tr("Open waveform"));
     open->setShortcut(QKeySequence::Open);
-    open->setToolTip(tr("Open simulation results (Ctrl+O)"));
+    open->setToolTip(tr("Open a .rst simulation waveform (%1)").arg(open->shortcut().toString(QKeySequence::NativeText)));
     connect(open, &QToolButton::clicked, this, [this] {
         const auto name = QFileDialog::getOpenFileName(this, tr("Open waveform"),
                               QFileInfo(source).absolutePath(), tr("Simulation results (*.rst)"));
@@ -250,21 +251,24 @@ void WaveformWindow::createTools()
     tools->addWidget(open);
     auto *save = new QToolButton(tools);
     setToolIcon(save, Tool::Export);
-    save->setText(tr("Export"));
-    save->setToolTip(tr("Export waveform or window screenshot"));
+    save->setText(tr("Export waveform"));
+    save->setToolTip(tr("Save the waveform as PNG or SVG, or capture the entire window."));
     save->setPopupMode(QToolButton::InstantPopup);
     auto *exports = new QMenu(save);
-    auto *image = exports->addAction(tr("Waveform image…"), this, [this] { chooseExport(false); });
+    auto *image = exports->addAction(tr("Save waveform image…"), this, [this] { chooseExport(false); });
     image->setShortcut(QKeySequence::Save);
     addAction(image);
-    exports->addAction(tr("Window screenshot…"), this, [this] { chooseExport(true); });
+    exports->addAction(tr("Save window screenshot…"), this, [this] { chooseExport(true); });
     save->setMenu(exports);
     tools->addWidget(save);
     tools->addSeparator();
     search = new QLineEdit(tools);
     search->setObjectName("waveSearch");
+    search->setAccessibleName(tr("Filter signals"));
+    search->setToolTip(tr("Filter visible signals by name. Clear the filter to restore the list."));
     search->setClearButtonEnabled(true);
     auto *searchAction = new QAction(search);
+    searchAction->setToolTip(search->toolTip());
     setToolIcon(searchAction, Tool::Search);
     search->addAction(searchAction, QLineEdit::LeadingPosition);
     connect(search, &QLineEdit::textChanged, plot, &PlotWidget::setFilter);
@@ -295,6 +299,7 @@ void WaveformWindow::createTools()
     // Keep custom widgets ahead of actions that can move to the overflow menu.
     format = new QComboBox(tools);
     format->setObjectName("waveFormat");
+    format->setAccessibleName(tr("Waveform display mode"));
     format->addItems({tr("Analog"),tr("Logic")});
     format->setToolTip(tr("Logic uses 0 at or below −0.5, 1 at or above +0.5 and X between. Clocks stay analog."));
     connect(format, QOverload<int>::of(&QComboBox::currentIndexChanged), plot, [this](int index) {
@@ -310,19 +315,23 @@ void WaveformWindow::createTools()
         return action;
     };
     tools->addSeparator();
-    zoomIn = button(Tool::Plus, "waveZoomIn", tr("Zoom in"), tr("Zoom in at A (+)"), [this] { plot->zoom(0.5); });
-    zoomOut = button(Tool::Minus, "waveZoomOut", tr("Zoom out"), tr("Zoom out (−)"), [this] { plot->zoom(2); });
-    fit = button(Tool::Fit, "waveFit", tr("Fit"), tr("Fit all samples (F)"), &PlotWidget::fit);
+    zoomIn = button(Tool::Plus, "waveZoomIn", tr("Zoom in"), tr("Zoom in around cursor A (+)"),
+                    [this] { plot->zoom(0.5); });
+    zoomOut = button(Tool::Minus, "waveZoomOut", tr("Zoom out"), tr("Zoom out to see more samples (−)"),
+                     [this] { plot->zoom(2); });
+    fit = button(Tool::Fit, "waveFit", tr("Fit"), tr("Fit all samples in the waveform view (F)"), &PlotWidget::fit);
     fit->setShortcut(Qt::Key_F);
     fitButton = qobject_cast<QToolButton *>(tools->widgetForAction(fit));
     tools->addSeparator();
-    prevEdge = button(Tool::Prev, "wavePrevEdge", tr("Previous edge"), tr("Previous transition on selected signal (Shift+Left)"),
+    prevEdge = button(Tool::Prev, "wavePrevEdge", tr("Previous edge"),
+                      tr("Move cursor A to the previous transition on the selected signal (Shift+Left)"),
                       [this] { plot->jumpEdge(-1); });
-    nextEdge = button(Tool::Next, "waveNextEdge", tr("Next edge"), tr("Next transition on selected signal (Shift+Right)"),
+    nextEdge = button(Tool::Next, "waveNextEdge", tr("Next edge"),
+                      tr("Move cursor A to the next transition on the selected signal (Shift+Right)"),
                       [this] { plot->jumpEdge(1); });
     panSeparator = tools->addSeparator();
-    back = button(Tool::Back, "wavePanLeft", tr("Pan left"), tr("Pan left (Ctrl+Left)"), [this] { plot->pan(-1); });
-    forward = button(Tool::Forward, "wavePanRight", tr("Pan right"), tr("Pan right (Ctrl+Right)"), [this] { plot->pan(1); });
+    back = button(Tool::Back, "wavePanLeft", tr("Pan left"), tr("Show earlier samples (Ctrl+Left)"), [this] { plot->pan(-1); });
+    forward = button(Tool::Forward, "wavePanRight", tr("Pan right"), tr("Show later samples (Ctrl+Right)"), [this] { plot->pan(1); });
     layout->addWidget(tools);
     auto *splitter = new QSplitter(Qt::Horizontal, body);
     splitter->setChildrenCollapsible(false);
@@ -366,28 +375,33 @@ void WaveformWindow::createTools()
         field->setObjectName(id);
         field->setKeyboardTracking(false);
         field->setAlignment(Qt::AlignRight);
-        field->setAccessibleName(id);
         return field;
     };
     cursorLabel = plainLabel(tr("Cursor A"), footer);
     bottom->addWidget(cursorLabel);
     cursorA = spin("cursorA");
+    cursorA->setAccessibleName(tr("Cursor A sample index"));
+    cursorA->setToolTip(tr("Enter a sample index or click the waveform to move cursor A."));
     bottom->addWidget(cursorA);
     connect(cursorA, QOverload<int>::of(&QSpinBox::valueChanged), plot, &PlotWidget::setCursorA);
     marker = new QAction(tr("Marker B"), this);
     marker->setObjectName("waveMarker");
-    marker->setToolTip(tr("Toggle marker B to measure a sample interval"));
+    marker->setToolTip(tr("Measure the interval from cursor A to marker B. Shift-click the waveform to place B."));
     marker->setCheckable(true);
     marker->setShortcut(Qt::Key_B);
     auto *b = new QToolButton(footer);
     b->setObjectName("markerB");
+    b->setAccessibleName(tr("Marker B"));
     b->setDefaultAction(marker);
     connect(marker, &QAction::toggled, plot, &PlotWidget::setMarker);
     bottom->addWidget(b);
     cursorB = spin("cursorB");
+    cursorB->setAccessibleName(tr("Marker B sample index"));
+    cursorB->setToolTip(tr("Enter a sample index to move marker B."));
     bottom->addWidget(cursorB);
     connect(cursorB, QOverload<int>::of(&QSpinBox::valueChanged), plot, &PlotWidget::setCursorB);
     delta = plainLabel({}, footer);
+    delta->setToolTip(tr("Number of samples between cursor A and marker B."));
     bottom->addWidget(delta);
     selection = plainLabel({}, footer);
     selection->setAlignment(Qt::AlignRight | Qt::AlignVCenter);

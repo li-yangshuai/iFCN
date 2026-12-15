@@ -5,12 +5,14 @@
 #include <QFontMetricsF>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsSimpleTextItem>
+#include <QGraphicsView>
 #include <QSignalBlocker>
 #include<QStandardItem>
 #include <QStyleOptionGraphicsItem>
 #include <QtGlobal>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <utility>
 #include "ui/mainwindow/MainWindow.h"
 
@@ -175,7 +177,9 @@ void QCADScene::setEditMode(EditMode mode)
     }
     currentMode = mode;
     if (mode != EditMode::Select) clearSelection();
-    rebuildInteractiveFastLayer();
+    // Select, Insert and clock editing all use the same editable layer.
+    if (shouldUseInteractiveFastLayer() != (interactiveFastLayerIndex >= 0))
+        rebuildInteractiveFastLayer();
 }
 
 void QCADScene::setItemType(CellType type){
@@ -463,10 +467,10 @@ void QCADScene::beginFastRenderBuild(int layerCount)
     fastCellOccupancyPerLayer.resize(count);
 }
 
-void QCADScene::addFastCell(int x, int y, int layer, int phase, CellType type, const QString &name)
+bool QCADScene::addFastCell(int x, int y, int layer, int phase, CellType type, const QString &name)
 {
     if (!fastRenderEnabled || layer < 0) {
-        return;
+        return false;
     }
 
     if (layer >= fastCellsPerLayer.size()) {
@@ -480,7 +484,7 @@ void QCADScene::addFastCell(int x, int y, int layer, int phase, CellType type, c
 
     const quint64 cellKey = packSceneKey(x, y);
     if (fastCellOccupancyPerLayer[layer].contains(cellKey)) {
-        return;
+        return false;
     }
     fastCellOccupancyPerLayer[layer].insert(cellKey);
 
@@ -499,6 +503,54 @@ void QCADScene::addFastCell(int x, int y, int layer, int phase, CellType type, c
     fastCellTilesPerLayer[layer][packTileKey(tileX, tileY)].push_back(index);
 
     fastBounds = fastBounds.isValid() ? fastBounds.united(cellRectForPosition(x, y)) : cellRectForPosition(x, y);
+    return true;
+}
+
+bool QCADScene::insertFastCell(QCADCellItem *cell, int layer)
+{
+    std::unique_ptr<QCADCellItem> pending(cell);
+    if (!cell || layer != currentLayerIndex || !isFastLayerVisible(layer)) return false;
+    const int x = qRound(simon::x(*cell));
+    const int y = qRound(simon::y(*cell));
+    const QString name = QString::fromStdString(simon::name(*cell));
+    if (!addFastCell(x, y, layer, simon::timezone(*cell), cell->getCellType(), name)) return false;
+
+    if (shouldUseInteractiveFastLayer()) {
+        if (interactiveFastLayerIndex != layer ||
+            interactiveFastLayerItems.size() + 1 != fastCellsPerLayer.at(layer).size()) {
+            rebuildInteractiveFastLayer();
+        } else {
+            appendInteractiveFastCell(pending.release());
+            placeCellLabels(cell);
+        }
+    } else if (interactiveFastLayerIndex == layer) {
+        // Crossing the proxy limit switches the entire layer to tiled rendering.
+        clearInteractiveFastLayer();
+        update();
+        return true;
+    } else {
+        auto dirty = cellRectForPosition(x, y);
+        if (!name.isEmpty()) {
+            // The fast painter scales text around the left edge of its row.
+            QFont labelFont = font();
+            labelFont.setPointSize(kCellLabelPointSize);
+            const QFontMetricsF metrics(labelFont);
+            const auto width = (metrics.horizontalAdvance(name) + 4) * MaxCellLabelScale;
+            const auto height = (metrics.height() + 4) * MaxCellLabelScale;
+            includeRect(dirty, QRectF(x + kCellLabelOffsetX, y + kCellLabelOffsetY * MaxCellLabelScale,
+                                      width, height));
+        }
+        update(dirty);
+    }
+
+    // At overview scale the whole tile changes density, even for editable layers.
+    for (auto *view : views()) {
+        if (QStyleOptionGraphicsItem::levelOfDetailFromTransform(view->viewportTransform()) < kFastRenderAggregateLod) {
+            update(tileRectForIndex(fastTileIndex(x), fastTileIndex(y)));
+            break;
+        }
+    }
+    return true;
 }
 
 void QCADScene::addFastClock(int x, int y, int phase)
@@ -1219,7 +1271,7 @@ void QCADScene::drawFastClockRecords(QPainter *painter, const QRectF &rect)
                 continue;
             }
             for (int index : it.value()) {
-                const ClockRegionRecord &clock = fastClocks[index];
+                const ClockRegionRecord &clock = fastClocks.at(index);
                 const QRectF clockRect = clockRectForPosition(clock.x, clock.y);
                 if (!rect.intersects(clockRect)) {
                     continue;
@@ -1265,7 +1317,7 @@ void QCADScene::drawFastCellRecords(QPainter *painter, const QRectF &rect)
             if (!isFastLayerVisible(layer)) {
                 continue;
             }
-            const auto &tileMap = fastCellTilesPerLayer[layer];
+            const auto &tileMap = fastCellTilesPerLayer.at(layer);
             for (int tileX = minTileX; tileX <= maxTileX; ++tileX) {
                 for (int tileY = minTileY; tileY <= maxTileY; ++tileY) {
                     const auto it = tileMap.constFind(packTileKey(tileX, tileY));
@@ -1292,8 +1344,8 @@ void QCADScene::drawFastCellRecords(QPainter *painter, const QRectF &rect)
         if (layer == interactiveFastLayerIndex && !interactiveFastLayerItems.isEmpty()) {
             continue;
         }
-        const auto &tileMap = fastCellTilesPerLayer[layer];
-        const auto &cells = fastCellsPerLayer[layer];
+        const auto &tileMap = fastCellTilesPerLayer.at(layer);
+        const auto &cells = fastCellsPerLayer.at(layer);
         for (int tileX = minTileX; tileX <= maxTileX; ++tileX) {
             for (int tileY = minTileY; tileY <= maxTileY; ++tileY) {
                 const auto it = tileMap.constFind(packTileKey(tileX, tileY));
@@ -1444,7 +1496,7 @@ void QCADScene::rebuildFastClockOverlay()
     }
 
     fastClockOverlayItems.reserve(fastClocks.size());
-    for (const auto &clock : fastClocks) {
+    for (const auto &clock : std::as_const(fastClocks)) {
         auto *item = new QCADClockScheme(clock.phase);
         item->setPos(clock.x, clock.y);
         item->setZValue(-1);
@@ -1468,6 +1520,16 @@ void QCADScene::clearInteractiveFastLayer()
     interactiveFastLayerIndex = -1;
 }
 
+void QCADScene::appendInteractiveFastCell(QCADCellItem *item)
+{
+    item->setPos(simon::x(*item), simon::y(*item));
+    item->setZValue(interactiveFastLayerIndex);
+    item->setData(FastLayerRole, interactiveFastLayerIndex);
+    item->setData(FastIndexRole, interactiveFastLayerItems.size());
+    addItem(item);
+    interactiveFastLayerItems.push_back(item);
+}
+
 void QCADScene::rebuildInteractiveFastLayer()
 {
     clearInteractiveFastLayer();
@@ -1476,18 +1538,9 @@ void QCADScene::rebuildInteractiveFastLayer()
     }
 
     interactiveFastLayerIndex = currentLayerIndex;
-    const auto &cells = fastCellsPerLayer[interactiveFastLayerIndex];
+    const auto &cells = fastCellsPerLayer.at(interactiveFastLayerIndex);
     interactiveFastLayerItems.reserve(cells.size());
 
-    for (int index = 0; index < cells.size(); ++index) {
-        const auto &cell = cells[index];
-        auto *item = new QCADCellItem(cell.x, cell.y, cell.layer, cell.phase, cell.type, cell.name);
-        item->setPos(cell.x, cell.y);
-        item->setZValue(cell.layer);
-        item->setVisible(true);
-        item->setData(FastLayerRole, cell.layer);
-        item->setData(FastIndexRole, index);
-        addItem(item);
-        interactiveFastLayerItems.push_back(item);
-    }
+    for (const auto &cell : cells)
+        appendInteractiveFastCell(new QCADCellItem(cell.x, cell.y, cell.layer, cell.phase, cell.type, cell.name));
 }

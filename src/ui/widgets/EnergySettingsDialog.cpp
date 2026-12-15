@@ -75,6 +75,7 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
     };
     mode = new QComboBox(panel);
     mode->setObjectName("energyMode");
+    mode->setToolTip(tr("Choose how finely to sample each clock cycle. Smaller time steps take longer."));
     mode->addItem(tr("Automatic"), int(Mode::Automatic));
     mode->addItem(tr("Accurate"), int(Mode::Accurate));
     mode->addItem(tr("Balanced"), int(Mode::Balanced));
@@ -84,6 +85,7 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
 
     period = new QDoubleSpinBox(panel);
     period->setObjectName("energyPeriod");
+    period->setToolTip(tr("Set the duration of one clock cycle in picoseconds. The inputs use the same period."));
     period->setRange(2.0, 100.0);
     period->setDecimals(2);
     period->setSuffix(tr(" ps"));
@@ -92,6 +94,7 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
 
     cycles = new QSpinBox(panel);
     cycles->setObjectName("energyCycles");
+    cycles->setToolTip(tr("Set the number of cycles to simulate, including the startup cycle."));
     cycles->setRange(3, 128);
     cycles->setValue(initial.cycles);
     field(2, tr("Clock cycles"), cycles);
@@ -148,8 +151,9 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
     outer->addWidget(scroll, 1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    auto *run = buttons->addButton(tr("Run analysis"), QDialogButtonBox::AcceptRole);
+    auto *run = buttons->addButton(tr("Run Energy Analysis"), QDialogButtonBox::AcceptRole);
     run->setObjectName("runEnergy");
+    run->setToolTip(tr("Estimate energy per cycle and average power for the current layout."));
     run->setDefault(true);
     run->setMinimumWidth(px(126));
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);

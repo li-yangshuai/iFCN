@@ -20,8 +20,8 @@ macOS 版仅含原生算法，未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python
 
 ## 试跑 XOR2
 
-1. 用 **File → Open** 打开 [XOR2 网表](benchmarks/TOY/xor2_demo.v)，点击 **Place & Route**。
-2. 在 **Combinational** 中选择 **Heuristic (GA+A\*)**，保留 **Automatic**，选择 **USE** 并点击 **Run layout**。
+1. 用 **File → Open** 打开 [XOR2 网表](benchmarks/TOY/xor2_demo.v)。需要编辑源码时，点击左侧的 **Verilog Source**。
+2. 选择 **Place & Route → Combinational → Heuristic (GA+A\*)**，保留 **Automatic** 和 **USE**，点击 **Place & Route**。在 **Circuit Structure** 中切换 [Logic](doc/images/xor2-logic.png) 和 **Routed**，对照网表原理图和布线图。
 3. 也可直接打开[现成的 XOR2 版图](results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn)。用 **Simulation → Start Bistable Simulation** 查看波形，再用 **Energy Analysis → Start Energy Analysis…** 查看逐周期能量与平均功率。两项运行完成后都会自动弹出结果窗口，状态栏显示文件路径。
 
 ![iFCN 布局布线界面和组合电路算法](doc/images/layout-start.png)

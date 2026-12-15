@@ -65,6 +65,9 @@ void checkVersions()
     assert(parse(release("v0.11.1"), result, "0.11.0") == Status::Available);
     assert(result.version == "0.11.1");
     assert(parse(release("v0.11.1"), result, "0.11.1") == Status::Current);
+    assert(parse(release("v0.11.2"), result, "0.11.1") == Status::Available);
+    assert(result.version == "0.11.2");
+    assert(parse(release("v0.11.2"), result, "0.11.2") == Status::Current);
     assert(parse(stable, result, "0.9.9", {}) == Status::Unavailable);
     assert(parse(stable, result, "0.9.9", "iFCN-ubuntu-24.04-amd64.deb") == Status::Unavailable);
     auto empty = stable;
@@ -132,7 +135,7 @@ void checkHelpAndRestart()
     TabbedMainWindow window;
     window.show();
     QApplication::processEvents();
-    auto *tabs = window.findChild<QTabWidget *>();
+    auto *tabs = qobject_cast<QStackedWidget *>(window.centralWidget());
     assert(tabs && tabs->currentWidget());
     auto *help = tabs->currentWidget()->findChild<QMenu *>("helpMenu");
     assert(help && help->title().remove('&') == "Help");

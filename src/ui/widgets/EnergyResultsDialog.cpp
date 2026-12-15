@@ -456,6 +456,7 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
         description->setWordWrap(true);
         toolbar->addWidget(description, 1);
         auto *zoom = new QPushButton(tr("Actual size"));
+        zoom->setToolTip(tr("Switch between original size and fit to window. Drag the heatmap to pan."));
         zoom->setCheckable(true);
         connect(zoom, &QPushButton::toggled, map, [map](bool checked) { map->fit(!checked); });
         toolbar->addWidget(zoom);
@@ -465,6 +466,8 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     }
     auto *save = new QPushButton(tr("Save Chart…"), tabs);
     save->setObjectName("saveEnergyPlot");
+    save->setToolTip(tr("Save the current plot as PNG, PDF or SVG (%1).")
+                     .arg(QKeySequence(QKeySequence::Save).toString(QKeySequence::NativeText)));
     save->setAutoDefault(false);
     connect(new QShortcut(QKeySequence::Save, this), &QShortcut::activated, save, &QPushButton::click);
     tabs->setCornerWidget(save);
@@ -513,13 +516,15 @@ EnergyResultsDialog::EnergyResultsDialog(const EnergyReport &report, QWidget *pa
     const auto waveformPath = snapshot(report.waveformFile);
     auto *open = new QPushButton(tr("Open report"));
     open->setObjectName("openEnergyReport");
-    open->setToolTip(report.reportFile);
+    open->setToolTip(reportPath.isEmpty() ? tr("The report for this run is unavailable.")
+        : tr("View per-cycle and per-cell energy values for this run."));
     open->setEnabled(!reportPath.isEmpty());
     connect(open, &QPushButton::clicked, this, [this, reportPath] { showReport(this, reportPath); });
     buttons->addWidget(open);
     auto *wave = new QPushButton(tr("Open waveform"));
     wave->setObjectName("openEnergyWaveform");
-    wave->setToolTip(report.waveformFile);
+    wave->setToolTip(waveformPath.isEmpty() ? tr("The waveform for this run is unavailable.")
+        : tr("Inspect the signals recorded during this energy analysis."));
     wave->setEnabled(!waveformPath.isEmpty());
     connect(wave, &QPushButton::clicked, this, [this, waveformPath] { emit waveformRequested(waveformPath); });
     buttons->addWidget(wave);

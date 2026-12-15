@@ -12,7 +12,7 @@ struct LayoutOptions {
 
     // Both irregular-clock strategies use the same search limits.
     int phaseCount = 4;
-    int maxAttempts = 320;
+    int maxAttempts = 200;
     double timeBudgetSeconds = 120.0;
 
     QString clockScheme = QStringLiteral("USE");

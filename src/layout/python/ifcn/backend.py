@@ -12,7 +12,7 @@ from types import SimpleNamespace
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ifcn import LAYOUT_ROOT, build_directory
+from ifcn import DEFAULT_GRAPH_DRAW_ATTEMPTS, LAYOUT_ROOT, build_directory
 from ifcn.layout_validation import dag_from_candidate, export_native_ifcn, validate_candidate
 ALGORITHM = LAYOUT_ROOT / 'backend/src/algorithm'
 ALGORITHMS = ('normal_2ddwave', 'irregular', 'multi_agent')
@@ -116,14 +116,15 @@ def run_native(args, out, summary):
         raise RuntimeError(f'Native P&R executable is unavailable: {executable}; build target ifcn_combinational_pnr.')
     summary['algorithm_parameters'] = {
         'phase_count':4, 'timeout_s':args.budget, 'max_same_phase':4,
-        'max_attempts':320, 'seed_control':'deterministic_internal_search',
+        'max_attempts':DEFAULT_GRAPH_DRAW_ATTEMPTS, 'seed_control':'deterministic_internal_search',
         'objective':'occupied_tile_area_then_physical_cells_then_route_length',
         'search_budget_s':max(0.1, args.budget-2)}
     candidate_path = out/'layout_candidate.json'
     with (out/'native.log').open('w') as log:
         try:
             result = subprocess.run([str(executable),args.algorithm,args.input,str(candidate_path),
-                                     '--budget',str(max(0.1,args.budget-2)),'--attempts','320'],
+                                     '--budget',str(max(0.1,args.budget-2)),
+                                     '--attempts',str(DEFAULT_GRAPH_DRAW_ATTEMPTS)],
                                     cwd=out,stdout=log,stderr=subprocess.STDOUT,timeout=args.budget,check=False)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f'{args.algorithm} exceeded its {args.budget}s native routing budget; see native.log.') from exc

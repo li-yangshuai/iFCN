@@ -10,6 +10,8 @@
 #include <QLineEdit>
 #include <QAbstractItemView>
 #include <QTabBar>
+#include <QTableWidget>
+#include <QHeaderView>
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QStatusBar>
@@ -21,8 +23,8 @@
 #include <QTimer>
 
 namespace {
-constexpr int toolIconSize = 23;
-constexpr int activityIconSize = 28;
+constexpr int toolIconSize = 26;
+constexpr int activityIconSize = 31;
 
 // Make every panel reachable even when the window is short at high zoom.
 class ActivityBar final : public QToolBar {
@@ -36,7 +38,7 @@ public:
         const int count = actions().size() - 1; // Exclude the expanding spacer.
         if (count <= 0) return;
         const int height = qBound(20, (this->height() - UiScale::px(12, scale)) / count, width);
-        const int icon = qMin(UiScale::px(compact ? 22 : activityIconSize, scale), height - 5);
+        const int icon = qMin(UiScale::px(compact ? 25 : activityIconSize, scale), height - 5);
         setFixedWidth(width + 1);
         setIconSize(QSize(icon, icon));
         for (auto *action : actions()) {
@@ -119,8 +121,6 @@ void MainWindow::createAppearanceControls()
     icon(deleteLayerAction, "M2 7l9-5 9 5-9 5zM2 12l9 5M2 17l9 5M14 17h8");
     icon(toggleCellGridAction, "M3 3h18v18H3zM3 9h18M3 15h18M9 3v18M15 3v18");
     icon(toggleClockGridAction, "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0M12 6v6l4 3");
-    for (auto *button : {selectModeButton, insertModeButton, dragModeButton})
-        button->setToolTip(button->text());
     UiScale::onChanged(this, [this] {
         const int size = UiScale::px(toolIconSize);
         selectModeButton->setIcon(symbol("M5 2l15 12-8 1-4 7z", size));
@@ -130,6 +130,7 @@ void MainWindow::createAppearanceControls()
 
     auto *preferences = fileMenu->addAction(tr("Preferences…"));
     preferences->setObjectName("preferences");
+    preferences->setToolTip(tr("Change the theme, language, interface zoom and visible panels"));
     preferences->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     preferences->setMenuRole(QAction::PreferencesRole);
     preferences->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma));
@@ -141,6 +142,8 @@ void MainWindow::createAppearanceControls()
         auto *action = viewMenu->addAction(text);
         action->setObjectName(name);
         action->setShortcuts(keys);
+        action->setStatusTip(step == 0 ? tr("Reset interface zoom to 100%")
+                                      : step > 0 ? tr("Zoom in the interface") : tr("Zoom out the interface"));
         action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         addAction(action);
         connect(action, &QAction::triggered, this, [step] {
@@ -165,8 +168,9 @@ void MainWindow::createAppearanceControls()
         auto *action = panels->addAction(title);
         action->setObjectName("panel_" + name);
         action->setData(name);
+        action->setToolTip(tr("Show or hide %1").arg(title));
         action->setCheckable(true);
-        const bool defaultVisible = widget != structure3DDock;
+        const bool defaultVisible = widget != verilogSourceDock;
         action->setProperty("defaultVisible", defaultVisible);
         if (widget->objectName().isEmpty()) widget->setObjectName(name);
         panelActions << action;
@@ -195,7 +199,7 @@ void MainWindow::createAppearanceControls()
         const bool initial = UiScale::settings().value(key, defaultVisible).toBool();
         action->setChecked(initial);
         action->setProperty("panel", QVariant::fromValue(widget));
-        if (initial != defaultVisible) show(initial);
+        if (!initial) show(false);
         connect(action, &QAction::toggled, this, show);
         connect(action, &QAction::triggered, this, [key, name, widget, this](bool visible) {
             widget->setProperty("pinnedOpen", visible);
@@ -240,7 +244,7 @@ void MainWindow::createAppearanceControls()
     addPanel("source", tr("Verilog Source"), verilogSourceDock, "M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18", &verilogSourceFloatWindow);
     addPanel("circuit", tr("Circuit Structure"), circuitSchematicDock, "M9 3h6v5H9zM2 16h6v5H2zM16 16h6v5h-6zM12 8v4m-7 4v-4h14v4", &circuitSchematicFloatWindow);
     addPanel("layout", tr("Layout Info"), layoutInfoDock, "M3 3h18v18H3zM3 9h18M3 15h18M10 9v12", &layoutInfoFloatWindow);
-    addPanel("phase", tr("Phase Codec"), phaseCodecDock, "M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0M12 5v7l4 3", &phaseCodecFloatWindow);
+    addPanel("phase", tr("Phase Codes"), phaseCodecDock, "M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0M12 5v7l4 3", &phaseCodecFloatWindow);
     addPanel("structure", tr("3D Structure"), structure3DDock, "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10", &structure3DFloatWindow);
     auto *space = new QWidget;
     space->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
@@ -265,8 +269,11 @@ void MainWindow::createAppearanceControls()
     });
     connect(circuitSchematicView->scene(), &QGraphicsScene::sceneRectChanged,
             this, &MainWindow::requestInspectorFit);
+    connect(logicSchematicView->scene(), &QGraphicsScene::sceneRectChanged,
+            this, &MainWindow::requestInspectorFit);
+    phaseCodecTable->viewport()->installEventFilter(this);
     circuitSchematicDock->installEventFilter(this);
-    for (auto *dock : {circuitSchematicDock, phaseCodecDock, layoutInfoDock})
+    for (auto *dock : {circuitSchematicDock, phaseCodecDock, layoutInfoDock, structure3DDock})
         connect(dock, &QDockWidget::visibilityChanged, this, &MainWindow::requestInspectorFit);
     UiScale::onChanged(this, [this] {
         // Applying the application stylesheet can reset explicit control fonts
@@ -296,16 +303,16 @@ void MainWindow::mouseReleaseEvent(QMouseEvent *event)
     QMainWindow::mouseReleaseEvent(event);
     if (draggingInspectorSplit) {
         draggingInspectorSplit = false;
-        auto *lower = layoutInfoDock->visibleRegion().isEmpty() ? phaseCodecDock : layoutInfoDock;
+        auto *lower = visibleInspectorTab();
         const int top = circuitSchematicDock->height();
-        if (top > 0 && lower->height() > 0) {
+        if (lower && top > 0 && lower->height() > 0) {
             inspectorTopFraction = double(top) / (top + lower->height());
             UiScale::settings().setValue("workspace/top", inspectorTopFraction);
         }
     }
     if (!draggingInspector) return;
     draggingInspector = false;
-    for (auto *dock : {circuitSchematicDock, layoutInfoDock, phaseCodecDock}) {
+    for (auto *dock : {circuitSchematicDock, layoutInfoDock, phaseCodecDock, structure3DDock}) {
         if (!dock->isHidden()) {
             inspectorFraction = double(dock->width()) / qMax(1, width());
             UiScale::settings().setValue("workspace/right", inspectorFraction);
@@ -330,19 +337,30 @@ void MainWindow::fitInspector()
 {
     if (draggingInspectorSplit || !circuitSchematicDock->isVisible()
         || circuitSchematicFloatWindow || circuitSchematicDock->isFloating()) return;
-    auto *lower = layoutInfoDock->visibleRegion().isEmpty() ? phaseCodecDock : layoutInfoDock;
-    if (lower->visibleRegion().isEmpty() || lower->isFloating()) return;
+    auto *lower = visibleInspectorTab();
+    if (!lower || lower->isFloating()) return;
     const int total = circuitSchematicDock->height() + lower->height();
     if (total <= 0) return;
     int top = qRound(total * (inspectorTopFraction > 0 ? inspectorTopFraction : 0.51));
-    const QRectF bounds = circuitSchematicView->sceneRect();
+    auto *schematic = activeSchematic();
+    const QRectF bounds = schematic->sceneRect();
     if (inspectorTopFraction == 0 && bounds.isValid()) {
-        const int chrome = circuitSchematicDock->height() - circuitSchematicView->height();
-        const int content = qRound(circuitSchematicView->width() * bounds.height() / bounds.width());
+        const int chrome = circuitSchematicDock->height() - schematic->height();
+        const int content = qRound(schematic->width() * bounds.height() / bounds.width());
         top = qBound(qRound(total * 0.28), chrome + content + UiScale::px(12), qRound(total * 0.65));
     }
-    if (qAbs(circuitSchematicDock->height() - top) >= 3)
-        resizeDocks({circuitSchematicDock, lower}, {top, total - top}, Qt::Vertical);
+    if (inspectorTopFraction == 0 && lower == phaseCodecDock && phaseCodecTable->rowCount()) {
+        // Leave at least one complete phase matrix visible even on a short display.
+        const int chrome = lower->height() - phaseCodecTable->viewport()->height();
+        const int row = phaseCodecTable->verticalHeader()->minimumSectionSize();
+        top = qMin(top, qMax(circuitSchematicDock->minimumSizeHint().height(), total - chrome - row - 4));
+    }
+    if (qAbs(circuitSchematicDock->height() - top) >= 3) {
+        // resizeDocks sizes the whole tab group. The lower dock's height
+        // excludes the tab strip between it and the bottom of the workspace.
+        const int tabHeight = qMax(0, centralWidget->geometry().bottom() - lower->geometry().bottom());
+        resizeDocks({circuitSchematicDock, lower}, {top, total - top + tabHeight}, Qt::Vertical);
+    }
 }
 
 // Reclaim space when the window narrows. Remember which panes the user
@@ -385,7 +403,7 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         auto *zoomButton = customStatusBar->findChild<QToolButton *>("windowZoom");
         zoomButton->setToolTip(scale < zoom
             ? tr("Window zoom %1% · Adapted to %2% for this window. Click to reset.").arg(zoom).arg(scale)
-            : tr("Reset Zoom"));
+            : tr("Reset interface zoom to 100%"));
     }
     arrangePanels(scale, rescaled);
     // At minimum zoom the font still has an 8 pt floor.
@@ -421,7 +439,7 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
                              || dense != (previousToolbarRoom < 900);
     if (rescaled || toolbarChanged) {
         const auto px = [toolbarScale](int value) { return UiScale::px(value, toolbarScale); };
-        const int side = dense ? qMin(px(18), 16) : px(compact ? 21 : toolIconSize);
+        const int side = dense ? qMin(px(20), 18) : px(compact ? 24 : toolIconSize);
         workspaceTool->setIconSize(QSize(side, side));
         for (auto *button : {selectModeButton, insertModeButton, dragModeButton})
             button->setIconSize(QSize(side, side));
@@ -435,13 +453,14 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         const int layerWidth = metrics.horizontalAdvance(shortLayer ? tr("Main") : tr("Main Cell Layer")) + px(38);
         layerComboBox->setMinimumWidth(qMin(px(126), layerWidth));
         layerComboBox->setMaximumWidth(dense ? layerWidth : px(compact ? 156 : 178));
-        const int clockWidth = metrics.horizontalAdvance(tr("Clock0")) + px(24) + 26;
+        const int clockWidth = metrics.horizontalAdvance(clockComboBox->itemText(0)) + px(24) + 26;
         clockComboBox->setMinimumWidth(clockWidth);
         clockComboBox->setMaximumWidth(qMax(clockWidth, px(dense ? 100 : compact ? 114 : 136)));
         const auto sheet = compact ? UiScale::style(
             "QToolBar { spacing: 1px; padding: 2px; }"
-            "QToolBar QToolButton { padding: 2px 0; }"
-            "QToolBar QToolButton#clockZoneButton { padding: 2px 15px 2px 2px; }"
+            "QToolBar QToolButton { padding: 0; }"
+            "QToolBar QToolButton#moreLayoutTools { padding: 0 18px 0 4px; }"
+            "QToolBar QToolButton#clockZoneButton { padding: 0 15px 0 2px; }"
             "QToolBar QToolButton#clockZoneButton::menu-button { width: 14px; }"
             "QToolBar QToolButton#primaryAlgorithmButton { padding: 2px 14px 2px 6px; }"
             "QToolBar QToolButton#primaryAlgorithmButton::menu-button { width: 16px; }"
@@ -510,8 +529,13 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
     };
     placeRouteButton->setText(tr("Place && Route"));
     labels({selectModeButton, insertModeButton, dragModeButton, grid, zones}, !dense);
+    moreLayoutTools->setVisible(false);
     utilities(!compact);
-    if (!compact && !fits()) utilities(false);
+    if (compact || !fits()) {
+        utilities(false);
+        moreLayoutTools->setVisible(!dense);
+        if (!dense && !fits()) moreLayoutTools->setVisible(false);
+    }
     if (!dense && !fits()) labels({grid, zones}, false);
     if (!dense && !fits()) labels({selectModeButton, insertModeButton, dragModeButton}, false);
     if (!fits()) placeRouteButton->setText(tr("P&&R"));

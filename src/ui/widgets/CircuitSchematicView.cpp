@@ -151,10 +151,12 @@ QString pinBucketKey(int nodeIndex, PinSide side, QChar role)
         .arg(role);
 }
 
-QPointF schematicPointForGrid(const QPoint &point)
+QPointF schematicPointForGrid(const QPoint &point, bool logicOnly = false)
 {
-    return QPointF(90.0 + point.x() * kXStep,
-                   80.0 + point.y() * kYStep);
+    // A logic level uses two columns, reserving the midpoint for wire bends.
+    const qreal stepX = logicOnly ? kXStep / 2 : kXStep;
+    const qreal stepY = logicOnly ? kYStep * 2 / 3 : kYStep;
+    return QPointF(90.0 + point.x() * stepX, 80.0 + point.y() * stepY);
 }
 
 QRectF clockCellRectForGrid(const QPoint &point)
@@ -399,7 +401,7 @@ void addJumpMarker(QGraphicsScene *scene, const QPointF &center, SegmentOrientat
         return;
     }
 
-    constexpr qreal kRadius = 10.0;
+    constexpr qreal kRadius = 6.0;
     QPainterPath bridge;
     bridge.moveTo(-kRadius, 0.0);
     bridge.cubicTo(-kRadius * 0.55, -kRadius * 0.95,
@@ -424,8 +426,11 @@ void addCrossingJumpMarkers(QGraphicsScene *scene, const QVector<DrawnEdgeRecord
         return (static_cast<quint64>(x) << 32) | y;
     };
 
+    QVector<QVector<QLineF>> segments;
+    segments.reserve(edges.size());
+    for (const auto &edge : edges) segments.append(lineSegmentsForPath(edge.path));
     for (int leftIndex = 0; leftIndex < edges.size(); ++leftIndex) {
-        const QVector<QLineF> leftSegments = lineSegmentsForPath(edges[leftIndex].path);
+        const auto &leftSegments = segments.at(leftIndex);
         for (int rightIndex = leftIndex + 1; rightIndex < edges.size(); ++rightIndex) {
             const DrawnEdgeRecord &left = edges[leftIndex];
             const DrawnEdgeRecord &right = edges[rightIndex];
@@ -433,7 +438,7 @@ void addCrossingJumpMarkers(QGraphicsScene *scene, const QVector<DrawnEdgeRecord
                 continue;
             }
 
-            const QVector<QLineF> rightSegments = lineSegmentsForPath(edges[rightIndex].path);
+            const auto &rightSegments = segments.at(rightIndex);
             for (const QLineF &leftSegment : leftSegments) {
                 for (const QLineF &rightSegment : rightSegments) {
                     QPointF crossing;
@@ -463,19 +468,16 @@ void addCrossingJumpMarkers(QGraphicsScene *scene, const QVector<DrawnEdgeRecord
 class CircuitSchematicNodeItem : public QGraphicsItem
 {
 public:
-    explicit CircuitSchematicNodeItem(const CircuitSchematicView::NodeRecord &record)
+    CircuitSchematicNodeItem(const CircuitSchematicView::NodeRecord &record, bool logic)
         : node(record),
-          normalizedNodeType(normalizedType(record.type))
+          normalizedNodeType(normalizedType(record.type)),
+          logicOnly(logic)
     {
         setFlags(QGraphicsItem::ItemIsSelectable);
         setAcceptHoverEvents(true);
         setData(kNodeIndexRole, node.index);
-        setToolTip(QStringLiteral("#%1  %2\n%3  (%4,%5)")
-                       .arg(node.index)
-                       .arg(node.name)
-                       .arg(node.type)
-                       .arg(node.gridPos.x())
-                       .arg(node.gridPos.y()));
+        const auto info = QStringLiteral("#%1  %2\n%3").arg(node.index).arg(node.name).arg(node.type);
+        setToolTip(logicOnly ? info : info + QStringLiteral("  (%1,%2)").arg(node.gridPos.x()).arg(node.gridPos.y()));
     }
 
     int nodeIndex() const
@@ -499,7 +501,11 @@ public:
 
     QPointF outputAnchor(PinSide side, int order, int count) const
     {
-        return anchor(side, order, count);
+        auto point = anchor(side, order, count);
+        // A crossed pair of fan-outs otherwise shares the exact same
+        // horizontal wire between the two bends on adjacent levels.
+        if (logicOnly) point.ry() -= pinOffset(order, count) * 0.6;
+        return point;
     }
 
     QRectF boundingRect() const override
@@ -628,8 +634,6 @@ private:
             << QPointF(-28.0, 24.0)
             << QPointF(-40.0, 0.0);
         painter->drawPolygon(hex);
-        painter->drawLine(QPointF(-20.0, 0.0), QPointF(20.0, 0.0));
-        painter->drawLine(QPointF(0.0, -18.0), QPointF(0.0, 18.0));
     }
 
     void drawFanoutGate(QPainter *painter)
@@ -712,7 +716,7 @@ private:
 
         QFont typeFont = painter->font();
         typeFont.setBold(true);
-        typeFont.setPointSize(8);
+        typeFont.setPixelSize(logicOnly ? 14 : 11);
         painter->setFont(typeFont);
         painter->drawText(typeLabelRect(),
                           Qt::AlignCenter,
@@ -720,10 +724,10 @@ private:
 
         QFont nameFont = painter->font();
         nameFont.setBold(false);
-        nameFont.setPointSize(7);
+        nameFont.setPixelSize(logicOnly ? 13 : 10);
         painter->setFont(nameFont);
         const QFontMetricsF metrics(nameFont);
-        const QString label = QStringLiteral("#%1 %2").arg(node.index).arg(node.name);
+        const QString label = logicOnly ? node.name : QStringLiteral("#%1 %2").arg(node.index).arg(node.name);
         if (labelVisible) {
             painter->drawText(QRectF(-40.0, 29.0, 80.0, 18.0),
                               Qt::AlignCenter,
@@ -733,6 +737,7 @@ private:
 
     CircuitSchematicView::NodeRecord node;
     QString normalizedNodeType;
+    bool logicOnly;
     bool labelVisible = true;
 };
 
@@ -877,9 +882,9 @@ void CircuitSchematicView::setCircuit(const QString &circuitName,
         }
     }
 
-    auto routeSortKey = [&edges, &nodesByIndex](int edgeIndex, bool sourceRole) {
+    auto routeSortKey = [&edges, &nodesByIndex, logicOnly](int edgeIndex, bool sourceRole) {
         const auto &edge = edges[edgeIndex];
-        if (edge.routePath.size() >= 2) {
+        if (!logicOnly && edge.routePath.size() >= 2) {
             const QPoint adjacent = sourceRole
                 ? edge.routePath[1]
                 : edge.routePath[edge.routePath.size() - 2];
@@ -897,9 +902,9 @@ void CircuitSchematicView::setCircuit(const QString &circuitName,
     }
 
     for (const auto &node : nodes) {
-        auto *item = new CircuitSchematicNodeItem(node);
+        auto *item = new CircuitSchematicNodeItem(node, logicOnly);
         item->setNodeLabelVisible(showNodeLabels);
-        item->setPos(schematicPointForGrid(node.gridPos));
+        item->setPos(schematicPointForGrid(node.gridPos, logicOnly));
         item->setZValue(2.0);
         schematicScene->addItem(item);
         nodeItems.insert(node.index, item);
@@ -922,13 +927,18 @@ void CircuitSchematicView::setCircuit(const QString &circuitName,
                                               sourceBucket.indexOf(edgeIndex),
                                               qMax(1, sourceBucket.size()),
                                               sinkBucket.indexOf(edgeIndex),
-                                              qMax(1, sinkBucket.size()));
+                                              qMax(1, sinkBucket.size()),
+                                              logicOnly);
             drawnEdges.push_back({edge.source, edge.sink, path});
         }
     }
-    addCrossingJumpMarkers(schematicScene, drawnEdges);
+    // Crossing decorations require a pairwise scan. Keep large source
+    // previews responsive without omitting any of their gates or wires.
+    if (!logicOnly || drawnEdges.size() <= 512)
+        addCrossingJumpMarkers(schematicScene, drawnEdges);
 
     schematicScene->setSceneRect(schematicScene->itemsBoundingRect().adjusted(-28.0, -28.0, 28.0, 28.0));
+    emit circuitAvailable(true);
     fitToCircuit();
 }
 
@@ -938,6 +948,7 @@ void CircuitSchematicView::clearCircuit()
     schematicScene->clear();
     nodeItems.clear();
     suppressSelectionSignal = false;
+    emit circuitAvailable(false);
 }
 
 void CircuitSchematicView::selectNode(int nodeIndex)
@@ -1281,7 +1292,8 @@ QPainterPath CircuitSchematicView::addEdge(CircuitSchematicNodeItem *sourceItem,
                                            int sourceOrder,
                                            int sourceCount,
                                            int sinkOrder,
-                                           int sinkCount)
+                                           int sinkCount,
+                                           bool logicOnly)
 {
     const PinSide sourceSide = edge.routePath.size() >= 2
         ? sideForDelta(edge.routePath[1] - edge.routePath[0])
@@ -1298,10 +1310,28 @@ QPainterPath CircuitSchematicView::addEdge(CircuitSchematicNodeItem *sourceItem,
     QPointF penultimate = start;
 
     const bool followRoutePath = edge.routePath.size() > 2 &&
-                                 !nearbySchematicNodes(sourceItem->pos(), sinkItem->pos());
-    if (followRoutePath) {
+                                 (logicOnly || !nearbySchematicNodes(sourceItem->pos(), sinkItem->pos()));
+    if (logicOnly && edge.routePath.size() == 4) {
+        // Adjacent levels share a channel. Split upward and downward bends
+        // and use the actual pin heights so fan-in stays visible at the gate.
+        const qreal offset = qBound<qreal>(-12, (start.y() - end.y()) / 8, 12);
+        const qreal x = (start.x() + end.x()) / 2 + offset;
+        appendLineIfNeeded(path, {x, start.y()}, penultimate);
+        appendLineIfNeeded(path, {x, end.y()}, penultimate);
+        appendLineIfNeeded(path, end, penultimate);
+    } else if (logicOnly && edge.routePath.size() == 6) {
+        // Approach the selected input pin directly. Visiting the gate's
+        // center line first makes a bypass look connected to the next wire.
+        const auto out = schematicPointForGrid(edge.routePath.at(2), true);
+        const auto in = schematicPointForGrid(edge.routePath.at(3), true);
+        appendLineIfNeeded(path, {out.x(), start.y()}, penultimate);
+        appendLineIfNeeded(path, out, penultimate);
+        appendLineIfNeeded(path, in, penultimate);
+        appendLineIfNeeded(path, {in.x(), end.y()}, penultimate);
+        appendLineIfNeeded(path, end, penultimate);
+    } else if (followRoutePath) {
         for (int index = 1; index < edge.routePath.size() - 1; ++index) {
-            const QPointF routePoint = schematicPointForGrid(edge.routePath[index]);
+            const QPointF routePoint = schematicPointForGrid(edge.routePath[index], logicOnly);
             const bool horizontalFirst = index == 1
                 ? horizontalFirstFromOutput(sourceSide)
                 : qAbs(routePoint.x() - path.currentPosition().x()) >=

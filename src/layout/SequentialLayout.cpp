@@ -213,6 +213,7 @@ void SequentialLayout::route(const QString &input, const QStringList &boundaries
     const auto solver = QStandardPaths::findExecutable(name, dirs);
     if (solver.isEmpty()) return emit failed(tr("Missing %1 beside the iFCN executable.").arg(name));
 
+    emit cutNetlistReady(working.filePath(input));
     QStringList args{input, "layout.ifcn"};
     for (const QString &pair : boundaries) args << "--state" << pair;
     args << "--ii" << intervals(settings.iiCandidates).join(',')

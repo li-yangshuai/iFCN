@@ -108,11 +108,13 @@ public:
         layout->addWidget(progress);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
         auto *browse = buttons->addButton(tr("View Releases"), QDialogButtonBox::ActionRole);
+        browse->setToolTip(tr("Open the latest release notes and installers on GitHub."));
         connect(browse, &QPushButton::clicked, this, [] {
             QDesktopServices::openUrl(QUrl(releases + "/latest"));
         });
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         install = buttons->addButton(tr("Download and Install"), QDialogButtonBox::ActionRole);
+        install->setToolTip(tr("Download and verify the update, then start the installer. Save your work first."));
         layout->addWidget(buttons);
         const auto preferred = UiScale::windowSize(this, {430, 160});
         if (minimumSizeHint().width() > preferred.width())

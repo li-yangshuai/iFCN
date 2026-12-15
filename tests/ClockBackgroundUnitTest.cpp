@@ -1,5 +1,6 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/UiScale.h"
+#include "ui/widgets/CircuitSchematicView.h"
 #include "layout/LayoutPaths.h"
 
 #include <QApplication>
@@ -12,7 +13,9 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTemporaryDir>
+#include <QTableWidget>
 #include <QTimer>
 #include <cassert>
 #include <optional>
@@ -69,6 +72,67 @@ void rightClickZone(QCADScene *scene, int x, std::optional<int> phase, const QSt
     press.setScenePos(QPointF(x, 740));
     QApplication::sendEvent(scene, &press);
     assert(opened);
+}
+
+void checkLogicPreview(const QDir &benchmarks)
+{
+    CircuitSchematicView view;
+    bool available = false;
+    QObject::connect(&view, &CircuitSchematicView::circuitAvailable, &view,
+                     [&](bool visible) { available = visible; });
+    // One output is an alias feeding a second, deeper output. Both output
+    // ports must stay on the right without reversing any internal connection.
+    assert(view.previewSource("module multi(input a, input b, output y, output z);"
+                              "assign y = a; assign z = y & b; endmodule"));
+    assert(available);
+    QSet<qreal> inputX, outputX;
+    QVector<qreal> internalX;
+    for (auto *item : view.scene()->items()) {
+        const auto text = item->toolTip();
+        if (text.endsWith("\ninput")) inputX.insert(item->pos().x());
+        else if (text.endsWith("\noutput")) outputX.insert(item->pos().x());
+        else if (text.startsWith('#')) internalX.append(item->pos().x());
+    }
+    assert(inputX.size() == 1 && outputX.size() == 1 && internalX.size() == 2);
+    for (auto x : internalX) assert(*inputX.begin() < x && x < *outputX.begin());
+    const auto read = [&](const QString &name) {
+        QFile file(benchmarks.filePath(name));
+        assert(file.open(QIODevice::ReadOnly));
+        return QString::fromUtf8(file.readAll());
+    };
+    assert(view.previewSource(read("SEQUENTIAL/rtl_v/toggle_ff_cut.v"), true));
+    const auto larger = read("IWLS93/rd84.v");
+    assert(!view.previewSource(larger) && !available);
+    assert(view.previewSource(larger, true) && available);
+    assert(!view.previewSource("module partial;", true) && !available && view.scene()->items().isEmpty());
+}
+
+void checkPhaseCodes()
+{
+    MainWindow window;
+    window.disableStartupRestore();
+    window.resize(1920, 960);
+    window.show();
+    QApplication::processEvents();
+    auto *workspace = window.findChild<QToolButton *>("workspaceEncodeButton");
+    auto *panel = window.findChild<QToolButton *>("phaseCodecEncodeButton");
+    assert(workspace && panel && workspace->defaultAction() == panel->defaultAction());
+    auto *more = window.findChild<QToolButton *>("moreLayoutTools");
+    assert(more && more->menu()->actions().contains(workspace->defaultAction()));
+    assert(workspace->toolTip().contains("3×3") && workspace->toolTip().contains("4×4"));
+    workspace->click();
+    assert(window.phaseCodecStatusLabel->text().contains("clock scheme"));
+    window.scene->restoreClockRegions({{740, 740, 2}, {840, 740, 3}});
+    const bool modified = window.isWindowModified();
+    panel->click();
+    auto *table = window.phaseCodecTable;
+    assert(table->rowCount() == 1 && table->columnCount() == 1);
+    assert(table->item(0, 0)->text().startsWith("0x"));
+    assert(table->item(0, 0)->text().count('\n') == 4);
+    table->cellClicked(0, 0);
+    window.phaseCodecCancelButton->click();
+    assert(!table->rowCount() && window.scene->clockRegions().size() == 2);
+    assert(window.isWindowModified() == modified);
 }
 
 void checkGridControls(bool mapped, bool useOverlay)
@@ -403,6 +467,7 @@ int main(int argc, char **argv)
     qputenv("IFCN_NONINTERACTIVE", "1");
     QApplication app(argc, argv);
     app.setApplicationName("iFCN-clock-background-test");
+    checkPhaseCodes();
     checkGridControls(false, false);
     checkGridControls(true, true);
     checkGridControls(true, false);
@@ -410,6 +475,7 @@ int main(int argc, char **argv)
     const auto source = dir.filePath("xor2.v");
     assert(argc == 5 && QFile::copy(QString::fromLocal8Bit(argv[1]), source));
     const QFileInfo bundled(QString::fromLocal8Bit(argv[1]));
+    checkLogicPreview(QDir(bundled.dir().filePath("..")));
     const auto toy = layoutOutputBase(bundled);
     const auto maj = layoutOutputBase(QFileInfo(bundled.dir().filePath("../MAJ/xor2.v")));
     assert(toy.absolutePath().endsWith("/runs/TOY"));

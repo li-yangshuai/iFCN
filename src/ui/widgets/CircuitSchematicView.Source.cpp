@@ -1,19 +1,76 @@
 // Include before Qt headers: the parser uses "emit" for its expression visitor.
 #include "parsing/scalarExpression.h"
 #include "ui/widgets/CircuitSchematicView.h"
+#include <algorithm>
 #include <map>
+#include <set>
 #include <sstream>
+
+namespace {
+void arrangeLogicGraph(QVector<CircuitSchematicView::NodeRecord> &nodes,
+                       QVector<CircuitSchematicView::EdgeRecord> &edges)
+{
+    // The parser visits drivers first, so x already holds each gate's logic depth.
+    int last = 0;
+    for (const auto &node : nodes) last = qMax(last, node.gridPos.x());
+    QVector<QVector<int>> columns(last + 1), parents(nodes.size()), children(nodes.size());
+    for (const auto &node : nodes)
+        columns[node.type == "output" ? last : node.gridPos.x()].append(node.index);
+    for (const auto &edge : edges) {
+        parents[edge.sink].append(edge.source);
+        children[edge.source].append(edge.sink);
+    }
+
+    // Order neighboring columns by the average row of connected gates.
+    // Stable ties preserve the parser's order for symmetric subcircuits.
+    QVector<double> row(nodes.size());
+    for (int direction : {1, -1, 1}) {
+        const auto &neighbors = direction > 0 ? parents : children;
+        for (int level = direction > 0 ? 0 : last; level >= 0 && level <= last; level += direction) {
+            auto &column = columns[level];
+            for (int id : column) {
+                if (neighbors[id].isEmpty()) continue;
+                double sum = 0;
+                for (int other : neighbors[id]) sum += nodes[other].gridPos.y();
+                row[id] = sum / neighbors[id].size();
+            }
+            std::stable_sort(column.begin(), column.end(), [&](int a, int b) { return row[a] < row[b]; });
+            for (int i = 0; i < column.size(); ++i)
+                nodes[column[i]].gridPos = {level * 2, 2 * i - column.size() + 1};
+        }
+    }
+
+    // Leave one channel between levels for bends. Longer wires bypass gates
+    // above or below every intervening column and enter the destination at left.
+    for (auto &edge : edges) {
+        const auto a = nodes[edge.source].gridPos;
+        const auto b = nodes[edge.sink].gridPos;
+        const QPoint out = a + QPoint(1, 0), in = b - QPoint(1, 0);
+        edge.routePath = {a, out};
+        int span = 0;
+        for (int level = a.x() / 2 + 1; level < b.x() / 2; ++level)
+            span = qMax(span, columns[level].size());
+        if (span > 0) {
+            const int lane = qAbs(a.y()) >= span ? a.y() : (a.y() + b.y() < 0 ? -span : span);
+            edge.routePath << QPoint(out.x(), lane) << QPoint(in.x(), lane);
+        }
+        edge.routePath << in << b;
+    }
+}
+}
 
 // This preview is only a logic graph. No coordinates, routes or clock phases
 // from it are ever passed to the physical mapper, export or simulation.
-bool CircuitSchematicView::previewSource(const QString &text)
+bool CircuitSchematicView::previewSource(const QString &text, bool submitted)
 {
     using namespace ifcn::verilog;
     clearCircuit();
-    // Keep live editing responsive. Large designs get the actual routed
-    // schematic after placement, as do RTL inputs handled by the RTL backend.
-    if (text.size() > 65536 || text.count(';') > 512 || text.count('~') > 512 ||
-        text.count('(') > 512 || text.count('&') + text.count('|') + text.count('^') > 512)
+    // Live edits retrigger this work. A submitted netlist is parsed just once,
+    // including the actual register-cut netlist produced by RTL synthesis.
+    const int budget = submitted ? 1024 : 512;
+    const int maxNodes = submitted ? 2048 : 512;
+    if (text.size() > budget * 128 || text.count(';') > budget || text.count('~') > budget ||
+        text.count('(') > budget || text.count('&') + text.count('|') + text.count('^') > budget)
         return false;
     try {
         std::istringstream input(text.toStdString());
@@ -21,6 +78,7 @@ bool CircuitSchematicView::previewSource(const QString &text)
         if (module.outputs.empty() || module.assignments.empty()) return false;
         QVector<NodeRecord> nodes;
         QVector<EdgeRecord> edges;
+        std::set<std::pair<int, int>> connections;
         std::map<std::string, int> indices;
         ScalarDagAdapter dag;
         dag.nodeExists = [&](const auto &name) { return indices.count(name) != 0; };
@@ -35,16 +93,25 @@ bool CircuitSchematicView::previewSource(const QString &text)
         };
         dag.addEdge = [&](const auto &from, const auto &to) {
             const int a = indices.at(from), b = indices.at(to);
+            // Separate assignments can share the same literal inverter.
+            if (!connections.emplace(a, b).second) return;
             nodes[b].gridPos.rx() = qMax(nodes[b].gridPos.x(), nodes[a].gridPos.x() + 1);
             edges.append({a, b, {}});
         };
         for (const auto &name : module.inputs) dag.addNode(name, "input");
-        for (const auto &assignment : module.assignments)
+        for (const auto &assignment : module.assignments) {
+            // Nested XOR lowering expands both operand expressions at each step.
+            if (std::count(assignment.second.begin(), assignment.second.end(), '^') > 10) return false;
             lowerScalarAssignment(assignment.first, assignment.second, dag);
+            if (nodes.size() > maxNodes) return false;
+        }
+        QVector<bool> drivesLogic(nodes.size());
+        for (const auto &edge : edges) drivesLogic[edge.source] = true;
         for (const auto &name : module.outputs) {
             if (!dag.nodeExists(name)) return false;
             const int from = indices.at(name);
-            if (nodes[from].type == "wire") {
+            // An output also used as an internal net needs a separate port.
+            if (nodes[from].type == "wire" && !drivesLogic[from]) {
                 nodes[from].type = "output";
             } else {
                 const int id = nodes.size();
@@ -52,31 +119,8 @@ bool CircuitSchematicView::previewSource(const QString &text)
                 edges.append({from, id, {}});
             }
         }
-        if (nodes.size() > 512) return false;
-        // Stack logic levels down the tall side pane. Use intermediate grid
-        // coordinates for half-column alignment and vertical pin direction.
-        QVector<int> counts(nodes.size());
-        for (auto &node : nodes) node.gridPos.ry() = 2 * counts[node.gridPos.x()]++;
-        for (auto &node : nodes) {
-            const int level = node.gridPos.x();
-            node.gridPos = {node.gridPos.y() - counts[level] + 1, level * 2};
-        }
-        for (auto &edge : edges) {
-            const auto a = nodes[edge.source].gridPos;
-            const auto b = nodes[edge.sink].gridPos;
-            edge.routePath = {a, a + QPoint(0, 1)};
-            // Bypass intervening gate rows when a signal skips levels.
-            int span = 0;
-            for (int level = a.y() / 2 + 1; level < b.y() / 2; ++level)
-                span = qMax(span, counts[level]);
-            if (span > 0 && qAbs(a.x()) < span) {
-                const int side = a.x() + b.x() < 0 ? -span : span;
-                edge.routePath << QPoint(side, a.y() + 1) << QPoint(side, b.y() - 1);
-            } else if (span > 0) {
-                edge.routePath << QPoint(a.x(), b.y() - 1);
-            }
-            edge.routePath << b - QPoint(0, 1) << b;
-        }
+        if (nodes.size() > maxNodes) return false;
+        arrangeLogicGraph(nodes, edges);
         setCircuit(QString::fromStdString(module.name), nodes, edges, {}, true);
         return true;
     } catch (const std::exception &) {

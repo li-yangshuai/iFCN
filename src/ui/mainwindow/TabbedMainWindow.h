@@ -2,7 +2,7 @@
 #define TABBEDMAINWINDOW_H
 
 #include <QMainWindow>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QString>
 
 class QEvent;
@@ -10,6 +10,7 @@ class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
 class MainWindow;
+class QTabBar;
 class QWidget;
 
 class TabbedMainWindow : public QMainWindow
@@ -26,6 +27,9 @@ public:
 
 private:
     void updateWindowFont();
+    void alignDocumentTabs();
+    MainWindow *editorAt(int index) const;
+    int tabIndex(MainWindow *editor) const;
     void resizeEvent(QResizeEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -37,7 +41,9 @@ private:
     void centerPopupWidget(QWidget *popup) const;
     MainWindow *addEditorTab(const QString &title);
 
-    QTabWidget *tabWidget;
+    QStackedWidget *editors;
+    QTabBar *documentTabs;
+    bool tabPressed = false;
 };
 
 #endif

@@ -44,7 +44,7 @@ class BenchmarkTests(unittest.TestCase):
             # source truth and IFCN serialization all execute unchanged.
             if name == "pnr":
                 self.assertEqual(command[1], "irregular")
-                self.assertEqual(command[4:8], ["--budget", "1.0", "--attempts", "320"])
+                self.assertEqual(command[4:8], ["--budget", "1.0", "--attempts", "16"])
                 if export_candidates:
                     pool = directory / "candidates"
                     self.assertEqual(command[8:], ["--candidates-dir", pool])
@@ -61,7 +61,7 @@ class BenchmarkTests(unittest.TestCase):
         with patch.object(benchmark, "command_result", side_effect=fake_command):
             return benchmark.run_case(self.item, self.directory / "run",
                                       {name: Path(name) for name in benchmark.BINARY_FILES},
-                                      1.0, 320, os.environ.copy(), export_candidates=export_candidates)
+                                      1.0, 16, os.environ.copy(), export_candidates=export_candidates)
 
     def test_accepts_only_computed_area_and_actual_exported_cell_count(self):
         result = self.execute()
@@ -190,7 +190,7 @@ class BenchmarkTests(unittest.TestCase):
         output = self.directory / "complete-run"
         with patch.object(benchmark, "ROOT", root), redirect_stdout(io.StringIO()):
             code = benchmark.main(["--build-dir", str(build), "--output-dir", str(output),
-                                   "--jobs", "2", "--budget", "2", "--attempts", "320"])
+                                   "--jobs", "2", "--budget", "2", "--attempts", "16"])
         self.assertEqual(code, 0)
         report = (output / "README.md").read_text(encoding="utf-8")
         self.assertIn("| TOY__xor | validated |", report)
@@ -203,6 +203,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertTrue(totals["frozen_files_unchanged"])
         self.assertEqual(totals["validated"], 2)
         self.assertFalse(benchmark.read_json(output / "manifest.json")["export_candidates"])
+        self.assertEqual(benchmark.read_json(output / "manifest.json")["attempts"], 16)
         self.assertTrue(all("--candidates-dir" not in row["commands"][0]["command"] for row in records))
 
         exported = self.directory / "exported-run"
@@ -211,8 +212,10 @@ class BenchmarkTests(unittest.TestCase):
                                    "--jobs", "2", "--budget", "2", "--export-candidates"])
         self.assertEqual(code, 0)
         self.assertTrue(benchmark.read_json(exported / "manifest.json")["export_candidates"])
+        self.assertEqual(benchmark.read_json(exported / "manifest.json")["attempts"], 200)
         for row in benchmark.read_json(exported / "summary.json"):
             pool = exported / "cases" / row["case"] / "candidates"
+            self.assertEqual(row["commands"][0]["command"][6:8], ["--attempts", "200"])
             self.assertEqual(row["commands"][0]["command"][-2:], ["--candidates-dir", str(pool)])
             self.assertTrue(row["eligible_for_area_comparison"])
             self.assertTrue(row["candidate_pool_requires_validation"])

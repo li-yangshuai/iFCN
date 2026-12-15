@@ -42,8 +42,10 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
     auto *templates = new QHBoxLayout;
     auto *bug = new QPushButton(tr("Report a Bug"), this);
     bug->setObjectName("reportBug");
+    bug->setToolTip(tr("Open a bug report draft on GitHub with fields for steps and results."));
     auto *suggestion = new QPushButton(tr("Suggest a Feature"), this);
     suggestion->setObjectName("suggestFeature");
+    suggestion->setToolTip(tr("Open a feature request draft on GitHub."));
     templates->addWidget(bug, 1);
     templates->addWidget(suggestion, 1);
     layout->addLayout(templates);
@@ -55,7 +57,8 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
     auto *footer = new QHBoxLayout;
     auto *browse = new QPushButton(tr("Browse Issues"), this);
     browse->setObjectName("browseIssues");
-    auto *copy = new QPushButton(tr("Copy Link"), this);
+    browse->setToolTip(tr("Check GitHub for existing bug reports and feature requests."));
+    auto *copy = new QPushButton(tr("Copy Issues Link"), this);
     copy->setObjectName("copyIssuesLink");
     copy->setToolTip(issues);
     auto *close = new QPushButton(tr("Close"), this);
@@ -68,7 +71,7 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
     const auto open = [status](const QUrl &url) {
         status->hide();
         if (!QDesktopServices::openUrl(url)) {
-            status->setText(tr("Could not open a browser. Use Copy Link and paste the address into your browser."));
+            status->setText(tr("Could not open a browser. Select Copy Issues Link and paste the address into your browser."));
             status->show();
         }
     };

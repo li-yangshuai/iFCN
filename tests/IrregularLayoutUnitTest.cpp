@@ -41,6 +41,8 @@ int main()
                     "A distant net inherited stale bounds");
         }
         IrregularLayoutOptions options;
+        require(options.maxAttempts == 200 && GraphDrawSearchOptions{}.maxAttempts == 200,
+                "Unexpected default graph drawing attempt limit");
         options.timeBudgetSeconds = 1.0;
         options.maxAttempts = 1;
         struct Observation {

@@ -209,12 +209,7 @@ void captureRequestedView(QApplication &app, TabbedMainWindow &mainWindow)
                 auto *button = editor->findChild<QToolButton *>(QStringLiteral("primaryAlgorithmButton"));
                 if (button != nullptr) captureMenu = button->menu();
             } else {
-                for (QAction *action : editor->menuBar()->actions()) {
-                    if (action->text().remove('&') == QStringLiteral("View")) {
-                        captureMenu = action->menu();
-                        break;
-                    }
-                }
+                captureMenu = editor->findChild<QMenu *>("viewMenu");
             }
             if (captureMenu == nullptr || captureMenu->actions().isEmpty()) {
                 throw std::runtime_error("Requested screenshot menu is unavailable");
@@ -222,7 +217,7 @@ void captureRequestedView(QApplication &app, TabbedMainWindow &mainWindow)
             for (QAction *action : captureMenu->actions()) {
                 const QString label = action->text().remove('&');
                 if ((viewName == "algorithms" && label.startsWith(QStringLiteral("2DDWave")))
-                    || (viewName == "export-menu" && label == QStringLiteral("Save cell-level layout"))) {
+                    || (viewName == "export-menu" && action->objectName() == "exportCellLayout")) {
                     highlightedAction = action;
                     break;
                 }
@@ -266,6 +261,7 @@ void captureRequestedView(QApplication &app, TabbedMainWindow &mainWindow)
             auto *dock = qobject_cast<QDockWidget *>(captureWidget);
             captureWindow->setWindowTitle(dock->windowTitle());
             captureWindow->addDockWidget(Qt::LeftDockWidgetArea, dock);
+            dock->show();
             captureWidget = captureWindow;
             const int sourceHeight = editor == nullptr ? 360 : qBound(320,
                 (editor->verilogSourceEditor->document()->blockCount() + 4)
@@ -275,6 +271,8 @@ void captureRequestedView(QApplication &app, TabbedMainWindow &mainWindow)
         }
         if (requestedSize.isValid() && !menuCapture) captureWidget->resize(requestedSize);
         captureWidget->show();
+        if (fullWindowCapture && (viewName == "source" || !sourcePath.isEmpty()))
+            editor->verilogSourceDock->show();
         QTimer::singleShot(250, captureWidget, [editor, captureWidget, viewName, captureMenu, highlightedAction, fullWindowCapture]() {
             if (editor != nullptr) {
                 if (fullWindowCapture) editor->layoutInfoTable->resizeRowsToContents();

@@ -1,5 +1,6 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/widgets/LayoutDialog.h"
+#include <QTabWidget>
 
 #include <QApplication>
 #include <QDir>
@@ -44,12 +45,18 @@ void run(MainWindow &window, const QString &source, const LayoutOptions &options
         error = reason;
         loop.quit();
     });
-    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    // Running RTL synthesis and searching multiple feedback paths can take
+    // longer than a single cut-netlist run, especially in a debug build.
+    QTimer::singleShot(60000, &loop, &QEventLoop::quit);
     handler->runLayout(source, options);
     if (!completed) loop.exec();
     if (!completed) qFatal("Timed out running sequential placement for %s", qPrintable(source));
     if (expectSuccess && !succeeded) qFatal("Sequential layout failed: %s", qPrintable(error));
     assert(succeeded == expectSuccess);
+    if (succeeded || !previousPath.isEmpty()) {
+        assert(window.schematicTabs->isTabEnabled(0) && window.schematicTabs->isTabEnabled(1));
+        assert(window.schematicTabs->tabText(0) == "Logic (D/Q)");
+    }
     if (!succeeded) {
         assert(!error.trimmed().isEmpty() && loads == 0);
         assert(error.contains(expectedError));

@@ -132,14 +132,26 @@ qulonglong MainWindow::currentSceneCellCount() const
     }
 
     qulonglong count = 0;
-    for (const auto &layerItems : layers) {
-        for (QGraphicsItem *item : layerItems) {
-            if (item != nullptr && item->type() == QCADCellItem::Type) {
-                ++count;
-            }
-        }
-    }
+    // The document layers contain only cells. Labels and clock zones are
+    // separate scene items and are never appended to these vectors.
+    for (const auto &layerItems : layers) count += layerItems.size();
     return count;
+}
+
+bool MainWindow::refreshCellCount()
+{
+    if (!layoutInfoTable) return false;
+    for (int row = 0; row < layoutInfoTable->rowCount(); ++row) {
+        auto *metric = layoutInfoTable->item(row, 0);
+        auto *value = layoutInfoTable->item(row, 1);
+        if (!metric || !value) continue;
+        if (metric->text() != tr("Cell count") && metric->text() != tr("Current cells")) continue;
+        const QString count = QString::number(currentSceneCellCount());
+        value->setText(count);
+        value->setToolTip(QStringLiteral("<qt>%1</qt>").arg(count));
+        return true;
+    }
+    return false;
 }
 
 void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
@@ -398,29 +410,34 @@ QString MainWindow::currentFilePath() const
     return curFile;
 }
 
+void MainWindow::markDesignModified()
+{
+    setWindowModified(true);
+    updateUi();
+    analysisDesignChanged();
+}
+
 void MainWindow::setDirty(bool on)
 {
+    canAppendCellToSnapshot = false;
     if (isBatchUpdating) {
         if (on) {
             batchDirtyPending = true;
         }
         return;
     }
-    //禁止其他页面响应
-    if (!on) savedSnapshotIndex = undoSnapshotIndex;
-    setWindowModified(on);
-    updateUi();
-    if (on) {
-        analysisDesignChanged();
-        const bool mappedIfcn = QFileInfo(curFile).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0 &&
-                                gateLevelMapping != nullptr &&
-                                !gateLevelMapping->metadata.isEmpty();
-        if (mappedIfcn) {
-            updateLayoutInfoFromMapping(*gateLevelMapping);
-        } else {
-            refreshLayoutInfoPanel();
-        }
+    if (!on) {
+        savedSnapshotIndex = undoSnapshotIndex;
+        setWindowModified(false);
+        updateUi();
+        return;
     }
+    markDesignModified();
+    const bool mappedIfcn = QFileInfo(curFile).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0 &&
+                            gateLevelMapping != nullptr &&
+                            !gateLevelMapping->metadata.isEmpty();
+    if (mappedIfcn) updateLayoutInfoFromMapping(*gateLevelMapping);
+    else refreshLayoutInfoPanel();
 }
 
 void MainWindow::updateUi()

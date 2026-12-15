@@ -126,8 +126,8 @@ private:
         QString writeVerilogSourceRunFile(QString *errorMessage) const;
         bool saveVerilogSource(bool saveAs);
         bool saveLayout();
-        QWidget* createCellWidget(const QString &text, CellType type);
-        QWidget* createClockSchemeWidget(const QString &text, const QString &image);
+        QWidget* createCellWidget(const QString &text, CellType type, const QString &hint);
+        QAbstractButton* createClockSchemeWidget(const QString &text, const QString &image);
         void setEditMode(EditMode mode);
         void setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows);
         qulonglong currentSceneCellCount() const;
@@ -143,6 +143,8 @@ public:
         QVBoxLayout *verticalLayout;
         QButtonGroup *buttonGroup;
         QButtonGroup* clockSchemeGroup;
+        QAbstractButton *clearClockButton;
+        QAbstractButton *paintClockButton;
         QSplitter *splitter;
         QWidget* centralWidget;
         QWidget* phaseCodecPanel;
@@ -157,12 +159,12 @@ public:
         QToolButton *placeRouteButton = nullptr;
         QCheckBox *ioContractionCheckBox = nullptr;
         QMenu *placeRouteMenu = nullptr;
-        QToolButton *phaseCodecEncodeButton;
+        QAction *encodeClockPhasesAction;
         QToolButton *phaseCodecCancelButton;
         QToolButton *phaseCodecShowAllButton;
         QToolButton *phaseCodec3DButton;
         QComboBox *phaseCodecModeComboBox;
-        QTableWidget *phaseCodecTable;
+        QTableWidget *phaseCodecTable = nullptr;
         QLabel *phaseCodecStatusLabel;
         QTableWidget *layoutInfoTable = nullptr;
         QDockWidget *circuitSchematicDock = nullptr;
@@ -176,6 +178,8 @@ public:
         QDialog *layoutInfoFloatWindow = nullptr;
         QDialog *structure3DFloatWindow = nullptr;
         CircuitSchematicView *circuitSchematicView = nullptr;
+        CircuitSchematicView *logicSchematicView = nullptr;
+        QTabWidget *schematicTabs = nullptr;
         LayeredStructure3DView *structure3DView = nullptr;
         QPlainTextEdit *verilogSourceEditor = nullptr;
         QString verilogSourceFilePath;
@@ -206,11 +210,20 @@ private:
         double inspectorTopFraction = 0.0; // Zero follows the schematic aspect ratio.
         int libraryWidth = 0;
         double sourceFraction = 335.0 / (335 + 565);
-        bool phaseWasActive = false;
+        QDockWidget *lastInspectorTab = nullptr;
+        QDockWidget *visibleInspectorTab() const;
         enum class Workspace { Welcome, Manual, Source, Mapped };
         Workspace workspace = Workspace::Welcome;
         bool manualCanvas = false;
         bool sourcePreview = false;
+        bool layoutPreviewActive = false;
+        struct LogicInput {
+            QString text;
+            bool registerCut = false;
+        };
+        LogicInput pendingLogic, mappedLogic;
+        CircuitSchematicView *activeSchematic() const;
+        void showLogicPreview(const LogicInput &input, bool submitted);
         void setupWorkspace();
         void enterManualDesign();
         void refreshWorkspace();
@@ -243,6 +256,8 @@ private:
 
         /********各项工具栏********/
         QToolBar *workspaceTool = nullptr;
+        QAction *moreLayoutTools = nullptr;
+        QAction *viewStructureAction = nullptr;
 
         /********各项菜单项*********************************/
         /********文件菜单项********/
@@ -372,6 +387,7 @@ private:
         int savedSnapshotIndex = -1;
         QVector<DesignSnapshot> undoSnapshots;
         int undoSnapshotIndex = -1;
+        bool canAppendCellToSnapshot = false;
         bool restoringSnapshot = false;
 
         struct PhaseCodecTilePreview {
@@ -392,7 +408,11 @@ private:
         bool editingSource() const;
         bool copySelectedCells();
         void refreshInputNames();
-        DesignSnapshot captureDesignSnapshot() const;
+        DesignSnapshot captureDesignSnapshot(int insertedLayer = -1) const;
+        void recordCellInsertion(int layer);
+        void appendUndoSnapshot(const DesignSnapshot &snapshot);
+        void markDesignModified();
+        bool refreshCellCount();
         void restoreDesignSnapshot(const DesignSnapshot &snapshot, bool markDirty);
         void resetUndoHistory();
         void updateLayoutInfoAfterIoContraction(const CellLevelIoContractionStats &stats);

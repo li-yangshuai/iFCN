@@ -185,7 +185,7 @@ int main(int argc, char **argv)
     TabbedMainWindow window;
     window.show();
     QApplication::processEvents();
-    auto *editor = window.findChild<QTabWidget *>()->currentWidget();
+    auto *editor = qobject_cast<QStackedWidget *>(window.centralWidget())->currentWidget();
     auto *help = editor->findChild<QMenu *>("helpMenu");
     auto *action = editor->findChild<QAction *>("algorithmReferences");
     assert(help && help->title().remove('&') == "Help");

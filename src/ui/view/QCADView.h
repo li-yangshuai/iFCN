@@ -17,6 +17,7 @@ class QCADView : public QGraphicsView
 
     public:
         explicit QCADView(QWidget *parent = 0);
+        void setDocumentTabHeight(int height);
         void fitLayout(const QRectF &rect);
         void setCanvasScale(qreal scale, QPoint anchor);
         void setHighQualityMode(bool enabled);

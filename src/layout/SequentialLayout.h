@@ -16,6 +16,7 @@ public:
     void start(const QString &filePath, const LayoutOptions &options);
 
 signals:
+    void cutNetlistReady(const QString &path);
     void progress(const QString &detail);
     void failed(const QString &reason);
     void finished(const QString &ifcnPath);

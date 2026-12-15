@@ -126,9 +126,9 @@ QCADView::StartPanel::StartPanel(QCADView *view) : QScrollArea(view->viewport())
         connect(button, &QPushButton::clicked, view, signal);
         actions->addWidget(button, 1);
     };
-    launch("newDesign", tr("New Design"), tr("Start a manual QCA layout"), &QCADView::manualRequested);
-    launch("openDesign", tr("Open Design…"), tr("Open or drop a .v, .ifcn or .qca file"), &QCADView::openRequested);
-    launch("importVerilog", tr("Import Verilog…"), tr("Open a Verilog or SystemVerilog source file"), &QCADView::importRequested);
+    launch("newDesign", tr("New Design"), tr("Place QCA cells by hand on a blank canvas."), &QCADView::manualRequested);
+    launch("openDesign", tr("Open Design…"), tr("Open a layout (.ifcn or .qca) or a source file (.v or .sv)."), &QCADView::openRequested);
+    launch("importVerilog", tr("Import Verilog…"), tr("Load a .v or .sv file and choose a placement and routing algorithm."), &QCADView::importRequested);
     home->addLayout(actions);
 
     auto *recentTitle = new QLabel(tr("Recent Designs"), welcome);
@@ -164,8 +164,8 @@ QCADView::StartPanel::StartPanel(QCADView *view) : QScrollArea(view->viewport())
     family->setElideMode(Qt::ElideRight);
     family->setExpanding(true);
     family->setUsesScrollButtons(false);
-    family->addTab(tr("Combinational"));
-    family->addTab(tr("Sequential"));
+    family->setTabToolTip(family->addTab(tr("Combinational")), tr("Show algorithms for circuits without stored state."));
+    family->setTabToolTip(family->addTab(tr("Sequential")), tr("Show algorithms for circuits with registers or feedback paths."));
     layout->addWidget(family);
     methods = new QGridLayout;
     methods->setColumnStretch(0, 1);
@@ -245,7 +245,7 @@ void QCADView::StartPanel::applyScale(int value)
         "QTabBar::tab:selected { color: #144d81; border-bottom-color: @accent; }"
         "QLabel#methodTitle { color: #253242; font-size: 14px; font-weight: 600; }"
         "QLabel#methodHint { font-size: 12px; }", scale));
-    logo->setPixmap(QIcon(":/icons/ifcn.png").pixmap(px(36), px(36)));
+    logo->setPixmap(QIcon(":/icons/ifcn.png").pixmap(px(40), px(40)));
     actions->setSpacing(px(8));
     methods->setHorizontalSpacing(px(14));
     methods->setVerticalSpacing(px(2));

@@ -30,7 +30,7 @@ struct LayerRow
 
     static QString activeText(bool active)
     {
-        return active ? LayerComboBox::tr("Active") : LayerComboBox::tr("Set");
+        return active ? LayerComboBox::tr("Active") : LayerComboBox::tr("Activate");
     }
 
     LayerRow(QRect rect, QFont font)
@@ -148,7 +148,7 @@ LayerComboBox::~LayerComboBox()
 void LayerComboBox::AddItem(const QString &layerName /*= QString("New Layer")*/, bool visibleChecked /*= true*/, const QVariant &userData /*= QVariant()*/)
 {
     QStandardItem* layerItem = new QStandardItem(layerName);
-    layerItem->setToolTip(displayName(layerName));
+    layerItem->setToolTip(tr("%1 — Toggle visibility or activate this layer for editing").arg(displayName(layerName)));
     layerItem->setCheckState(visibleChecked ? Qt::Checked : Qt::Unchecked);
     layerItem->setData(userData, Qt::UserRole + 1); 
     layerItem->setData(false, ActiveLayerRole);

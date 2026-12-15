@@ -36,7 +36,7 @@ struct GraphDrawCandidate {
 
 struct GraphDrawSearchOptions {
     int phaseCount = 4;
-    int maxAttempts = 320;
+    int maxAttempts = 200;
     // Negative values retain the original small/large-circuit defaults.
     int refinementRounds = -1;
     int refinementEvaluations = -1;

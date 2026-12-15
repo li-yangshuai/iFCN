@@ -103,6 +103,7 @@ QToolButton *createDockToolButton(QWidget *parent,
     auto *button = new QToolButton(parent);
     button->setText(text);
     button->setToolTip(toolTip);
+    if (text.size() == 1) button->setAccessibleName(toolTip);
     button->setAutoRaise(true);
     return button;
 }
@@ -299,38 +300,44 @@ QWidget* MainWindow::createPhaseCodecPanel()
 
     auto *closeButton = createDockToolButton(panel,
                                              QStringLiteral("×"),
-                                             tr("Close Phase Codec"));
+                                             tr("Close Phase Codes"));
 
     auto *dockButton = createDockToolButton(panel,
                                             QStringLiteral("↙"),
-                                            tr("Dock Phase Codec back into the main window"));
+                                            tr("Dock Phase Codes back into the main window"));
 
     auto *floatButton = createDockToolButton(panel,
                                              QStringLiteral("↗"),
-                                             tr("Float Phase Codec as a standalone window"));
+                                             tr("Float Phase Codes as a standalone window"));
 
-    phaseCodecEncodeButton = createDockToolButton(panel,
-                                                  tr("Encode"),
-                                                  tr("Encode clock regions"));
+    encodeClockPhasesAction = new QAction(tr("Encode Clock Phases"), this);
+    encodeClockPhasesAction->setObjectName(QStringLiteral("encodeClockPhases"));
+    encodeClockPhasesAction->setToolTip(tr("Preview the hexadecimal code and phase matrix for each 3×3 or 4×4 block of clock zones. Click a block to highlight it on the layout."));
+    connect(encodeClockPhasesAction, &QAction::triggered, this, &MainWindow::slotEncodeClockRegions);
+    auto *phaseCodecEncodeButton = new QToolButton(panel);
+    phaseCodecEncodeButton->setDefaultAction(encodeClockPhasesAction);
+    phaseCodecEncodeButton->setAutoRaise(true);
+    phaseCodecEncodeButton->setText(tr("Encode Phases"));
     phaseCodecEncodeButton->setObjectName(QStringLiteral("phaseCodecEncodeButton"));
 
     phaseCodecCancelButton = createDockToolButton(panel,
                                                   tr("Clear"),
-                                                  tr("Clear phase encoding preview"));
+                                                  tr("Clear the preview and highlights. Keep all clock zones."));
     phaseCodecCancelButton->setObjectName(QStringLiteral("phaseCodecCancelButton"));
 
     phaseCodecShowAllButton = createDockToolButton(panel,
-                                                   tr("All"),
-                                                   tr("Show all encoded tiles on the cell-level layout"));
+                                                   tr("Show All"),
+                                                   tr("Highlight all encoded blocks on the layout"));
     phaseCodecShowAllButton->setObjectName(QStringLiteral("phaseCodecShowAllButton"));
     phaseCodecShowAllButton->setCheckable(true);
 
     phaseCodec3DButton = createDockToolButton(panel,
-                                              tr("3D"),
-                                              tr("Show layered 3D clock and cell structure"));
+                                              tr("3D View"),
+                                              tr("View clock zones and cell layers in 3D"));
     phaseCodec3DButton->setObjectName(QStringLiteral("phaseCodec3DButton"));
 
     phaseCodecModeComboBox = new QComboBox(panel);
+    phaseCodecModeComboBox->setToolTip(tr("Detect the clock phase count or choose a 3×3 or 4×4 encoding block"));
     phaseCodecModeComboBox->addItem(tr("Auto phase"), 0);
     phaseCodecModeComboBox->addItem(tr("4-phase / 4x4"), 4);
     phaseCodecModeComboBox->addItem(tr("3-phase / 3x3"), 3);
@@ -369,7 +376,7 @@ QWidget* MainWindow::createPhaseCodecPanel()
         resizePhaseTable(phaseCodecTable, phaseCodecBlockSize);
     });
 
-    phaseCodecStatusLabel = new QLabel(tr("Not encoded"), panel);
+    phaseCodecStatusLabel = new QLabel(tr("Encode clock phases to preview hex codes and phase matrices."), panel);
     phaseCodecStatusLabel->setObjectName(QStringLiteral("phaseCodecStatusLabel"));
     phaseCodecStatusLabel->setWordWrap(true);
 
@@ -386,11 +393,9 @@ QWidget* MainWindow::createPhaseCodecPanel()
     connect(floatButton, &QToolButton::clicked, this, [this]() {
         floatDockContent(phaseCodecDock,
                          &phaseCodecFloatWindow,
-                         tr("Phase Codec"),
+                         tr("Phase Codes"),
                          QSize(720, 560));
     });
-    connect(phaseCodecEncodeButton, &QToolButton::clicked,
-            this, &MainWindow::slotEncodeClockRegions);
     connect(phaseCodecCancelButton, &QToolButton::clicked,
             this, &MainWindow::slotCancelPhaseCodecEncoding);
     connect(phaseCodecModeComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -633,8 +638,8 @@ void MainWindow::createVerilogSourceDock()
                                              QStringLiteral("↗"),
                                              tr("Float the Verilog source view as a standalone window"));
     auto *generateButton = createDockToolButton(content,
-                                                tr("Generate"),
-                                                tr("Generate a layout from the current Verilog source"));
+                                                tr("Place && Route"),
+                                                tr("Set up placement and routing for this Verilog source"));
     generateButton->setObjectName(QStringLiteral("verilogGenerateButton"));
 
     panelHeader(verilogSourceDock, toolbarLayout, closeButton, dockButton, floatButton, generateButton);
@@ -648,7 +653,7 @@ void MainWindow::createVerilogSourceDock()
     verilogSourceEditor->setAcceptDrops(true);
     verilogSourceEditor->setToolTip(tr("Edit Verilog source here. Use Ctrl + mouse wheel to zoom text."));
     verilogSourceEditor->setPlaceholderText(
-        tr("Open a .v file or paste Verilog here. Choose Generate to set up a layout."));
+        tr("Open a .v or .sv file or paste Verilog here. Choose Place & Route to set up a layout."));
 
     layout->addLayout(toolbarLayout);
     layout->addWidget(verilogSourceEditor, 1);
@@ -733,12 +738,9 @@ bool MainWindow::currentCanvasHasItemsOrData() const
     // The empty-state prompt describes an entirely blank canvas.  Any scene
     // item placed by any editing/import path counts as canvas content, even if
     // it is not a cell or a clock region known to the layout serializers.
-    if (scene != nullptr && !scene->items().isEmpty()) {
-        return true;
-    }
-    if (currentSceneCellCount() > 0) {
-        return true;
-    }
+    // Asking Qt for all items also sorts them. Most paints can answer from
+    // the layer sizes and bounds without materializing that list.
+    if (currentSceneCellCount() > 0) return true;
     // Manual clock templates are stored in the spatial index without items.
     if (scene != nullptr && scene->fastRenderBounds().isValid()) return true;
     if (gateLevelMapping != nullptr &&
@@ -749,7 +751,7 @@ bool MainWindow::currentCanvasHasItemsOrData() const
          !gateLevelMapping->metadata.isEmpty())) {
         return true;
     }
-    return false;
+    return scene && !scene->items().isEmpty();
 }
 
 QString MainWindow::writeVerilogSourceRunFile(QString *errorMessage) const
@@ -904,7 +906,7 @@ void MainWindow::createCircuitSchematicDock()
                                              tr("Float the circuit view as a standalone window"));
 
     auto *exportButton = createDockToolButton(content,
-                                              tr("Save"),
+                                              tr("Export"),
                                               tr("Save circuit structure as SVG or cropped PDF"));
 
     auto *labelButton = createDockToolButton(content,
@@ -914,14 +916,14 @@ void MainWindow::createCircuitSchematicDock()
     labelButton->setChecked(true);
 
     auto *cancelButton = createDockToolButton(content,
-                                              tr("Clear"),
-                                              tr("Clear selected circuit item"));
+                                              tr("Deselect"),
+                                              tr("Clear the current circuit selection and its layout highlight"));
 
     auto *zoomOutButton = createDockToolButton(content, QStringLiteral("-"), tr("Zoom out"));
 
     auto *zoomInButton = createDockToolButton(content, QStringLiteral("+"), tr("Zoom in"));
 
-    auto *fitButton = createDockToolButton(content, tr("Fit"), tr("Fit circuit"));
+    auto *fitButton = createDockToolButton(content, tr("Fit"), tr("Fit the entire circuit in this panel"));
 
     auto *circuitNavigationLayout = new QHBoxLayout;
     circuitNavigationLayout->setContentsMargins(0, 0, 0, 0);
@@ -940,11 +942,47 @@ void MainWindow::createCircuitSchematicDock()
     toolbarLayout->addLayout(circuitNavigationLayout);
     toolbarLayout->addLayout(circuitActionsLayout);
 
-    circuitSchematicView = new CircuitSchematicView(content);
-    circuitSchematicView->setMinimumSize(0, 55);
+    schematicTabs = new QTabWidget(content);
+    schematicTabs->setObjectName("circuitViews");
+    schematicTabs->setDocumentMode(true);
+    schematicTabs->setMinimumHeight(55);
+    logicSchematicView = new CircuitSchematicView(schematicTabs);
+    logicSchematicView->setObjectName("logicSchematic");
+    circuitSchematicView = new CircuitSchematicView(schematicTabs);
+    circuitSchematicView->setObjectName("routedSchematic");
+    schematicTabs->addTab(logicSchematicView, tr("Logic"));
+    schematicTabs->addTab(circuitSchematicView, tr("Routed"));
+    schematicTabs->setTabToolTip(1, tr("Show gate positions, wires and clock zones after routing."));
+    schematicTabs->setTabEnabled(0, false);
+    schematicTabs->setTabEnabled(1, false);
+    auto *hint = new QLabel(tr("Open a Verilog file or a mapped layout to preview the circuit."), content);
+    hint->setObjectName("schematicHint");
+    hint->setAlignment(Qt::AlignCenter);
+    hint->setWordWrap(true);
+    hint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    const auto showCircuit = [=](int index, bool ready) {
+        schematicTabs->setTabEnabled(index, ready);
+        const bool available = schematicTabs->isTabEnabled(0) || schematicTabs->isTabEnabled(1);
+        schematicTabs->tabBar()->setVisible(schematicTabs->isTabEnabled(0));
+        if (ready && (!index || !schematicTabs->isTabEnabled(0))) schematicTabs->setCurrentIndex(index);
+        hint->setVisible(!available);
+        schematicTabs->setVisible(available);
+        for (auto *button : {exportButton, labelButton, cancelButton, zoomOutButton, zoomInButton, fitButton})
+            button->setVisible(available);
+    };
+    connect(logicSchematicView, &CircuitSchematicView::circuitAvailable, content,
+            [showCircuit](bool ready) { showCircuit(0, ready); });
+    connect(circuitSchematicView, &CircuitSchematicView::circuitAvailable, content,
+            [showCircuit](bool ready) { showCircuit(1, ready); });
+    connect(schematicTabs, &QTabWidget::currentChanged, this, [this] {
+        clearCircuitNodeHighlight();
+        requestInspectorFit();
+    });
+    showCircuit(0, false);
 
     layout->addLayout(toolbarLayout);
-    layout->addWidget(circuitSchematicView, 1);
+    layout->addWidget(hint, 1);
+    layout->addWidget(schematicTabs, 1);
     circuitSchematicDock->setWidget(content);
 
     connect(closeButton, &QToolButton::clicked, this, [this]() {
@@ -966,14 +1004,13 @@ void MainWindow::createCircuitSchematicDock()
             this, &MainWindow::exportCircuitSchematicSvg);
     connect(labelButton, &QToolButton::toggled,
             circuitSchematicView, &CircuitSchematicView::setNodeLabelsVisible);
+    connect(labelButton, &QToolButton::toggled,
+            logicSchematicView, &CircuitSchematicView::setNodeLabelsVisible);
     connect(cancelButton, &QToolButton::clicked,
             this, &MainWindow::slotClearCircuitSelection);
-    connect(zoomOutButton, &QToolButton::clicked,
-            circuitSchematicView, &CircuitSchematicView::zoomOut);
-    connect(zoomInButton, &QToolButton::clicked,
-            circuitSchematicView, &CircuitSchematicView::zoomIn);
-    connect(fitButton, &QToolButton::clicked,
-            circuitSchematicView, &CircuitSchematicView::fitToCircuit);
+    connect(zoomOutButton, &QToolButton::clicked, this, [this] { activeSchematic()->zoomOut(); });
+    connect(zoomInButton, &QToolButton::clicked, this, [this] { activeSchematic()->zoomIn(); });
+    connect(fitButton, &QToolButton::clicked, this, [this] { activeSchematic()->fitToCircuit(); });
     connect(circuitSchematicView, &CircuitSchematicView::nodeActivated,
             this, &MainWindow::slotCircuitNodeActivated);
     connect(circuitSchematicView, &CircuitSchematicView::edgeActivated,
@@ -988,7 +1025,7 @@ void MainWindow::createCircuitSchematicDock()
 
 void MainWindow::createPhaseCodecDock()
 {
-    phaseCodecDock = new QDockWidget(tr("Phase Codec"), this);
+    phaseCodecDock = new QDockWidget(tr("Phase Codes"), this);
     phaseCodecDock->setObjectName(QStringLiteral("phaseCodecDock"));
     phaseCodecDock->setAllowedAreas(Qt::LeftDockWidgetArea |
                                     Qt::RightDockWidgetArea |
@@ -1050,14 +1087,14 @@ void MainWindow::createStructure3DDock()
                                              QStringLiteral("↗"),
                                              tr("Float the 3D structure view as a standalone window"));
     auto *refreshButton = createDockToolButton(content,
-                                               tr("Update"),
+                                               tr("Refresh"),
                                                tr("Refresh the 3D structure from the current layout"));
     auto *saveButton = createDockToolButton(content,
-                                            tr("Save"),
+                                            tr("Export"),
                                             tr("Save the current 3D structure as SVG or cropped PDF"));
     auto *zoomOutButton = createDockToolButton(content, QStringLiteral("-"), tr("Zoom out"));
     auto *zoomInButton = createDockToolButton(content, QStringLiteral("+"), tr("Zoom in"));
-    auto *fitButton = createDockToolButton(content, tr("Fit"), tr("Fit 3D structure"));
+    auto *fitButton = createDockToolButton(content, tr("Fit"), tr("Fit all layers in the 3D view"));
 
     auto *navigation = new QHBoxLayout;
     panelHeader(structure3DDock, navigation, closeButton, dockButton, floatButton);
@@ -1099,8 +1136,23 @@ void MainWindow::createStructure3DDock()
             structure3DView, &LayeredStructure3DView::fitToStructure);
 
 
-    addDockWidget(Qt::BottomDockWidgetArea, structure3DDock);
-    structure3DDock->hide();
+    addDockWidget(Qt::RightDockWidgetArea, structure3DDock);
+    tabifyDockWidget(layoutInfoDock, structure3DDock);
+    layoutInfoDock->raise();
+
+    // Refresh the model only when its tab is on screen. A run of placements
+    // should not rebuild the entire 3D view in the mouse event handler.
+    auto *refresh = new QTimer(this);
+    refresh->setSingleShot(true);
+    connect(refresh, &QTimer::timeout, this, [this] {
+        if (!structure3DView->visibleRegion().isEmpty()) updateStructure3DView();
+    });
+    connect(structure3DDock, &QDockWidget::visibilityChanged, refresh, [refresh](bool visible) {
+        if (visible) refresh->start(0);
+    });
+    connect(scene, &QCADScene::cellItemInserted, refresh, [this, refresh] {
+        if (!structure3DView->visibleRegion().isEmpty()) refresh->start(100);
+    });
 }
 
 void MainWindow::exportStructure3DGraphic()
@@ -1299,6 +1351,7 @@ void MainWindow::beginSceneBatchUpdate()
     }
 
     isBatchUpdating = true;
+    canAppendCellToSnapshot = false;
     batchDirtyPending = false;
 
     batchOccupiedByLayer.clear();
@@ -1313,7 +1366,8 @@ void MainWindow::beginSceneBatchUpdate()
     }
 
     view->setUpdatesEnabled(false);
-    scene->setItemIndexMethod(QGraphicsScene::NoIndex);
+    // Keep the existing spatial index. Recreating it after a bulk load on
+    // Qt 5 can leave it without the scene bounds until the next pan.
 }
 
 void MainWindow::endSceneBatchUpdate(bool recenter)
@@ -1322,7 +1376,6 @@ void MainWindow::endSceneBatchUpdate(bool recenter)
         return;
     }
 
-    scene->setItemIndexMethod(QGraphicsScene::BspTreeIndex);
     scene->placeCellLabels();
     view->setUpdatesEnabled(true);
     scene->update();
@@ -1484,15 +1537,22 @@ void MainWindow::createToolBox(){
 
     auto *itemWidget = new QWidget;
     auto *layout = new LibraryLayout(itemWidget);
-    layout->addWidget(createCellWidget(tr("Normal"), CellType::NormalCell));
-    layout->addWidget(createCellWidget(tr("Fixed 0"), CellType::FixedCell_0));
-    layout->addWidget(createCellWidget(tr("Fixed 1"), CellType::FixedCell_1));
-    layout->addWidget(createCellWidget(tr("Input"), CellType::InputCell));
-    layout->addWidget(createCellWidget(tr("Output"), CellType::OutputCell));
-    layout->addWidget(createCellWidget(tr("Vertical"), CellType::VerticalCell));
-    layout->addWidget(createCellWidget(tr("Crossover"), CellType::CrossoverCell));
+    layout->addWidget(createCellWidget(tr("Normal"), CellType::NormalCell,
+                                       tr("Place a standard QCA cell to carry a signal")));
+    layout->addWidget(createCellWidget(tr("Fixed 0"), CellType::FixedCell_0,
+                                       tr("Place a constant logic 0 with polarization −1")));
+    layout->addWidget(createCellWidget(tr("Fixed 1"), CellType::FixedCell_1,
+                                       tr("Place a constant logic 1 with polarization +1")));
+    layout->addWidget(createCellWidget(tr("Input"), CellType::InputCell,
+                                       tr("Place an input cell to drive the circuit during simulation")));
+    layout->addWidget(createCellWidget(tr("Output"), CellType::OutputCell,
+                                       tr("Place an output cell to observe its signal during simulation")));
+    layout->addWidget(createCellWidget(tr("Vertical"), CellType::VerticalCell,
+                                       tr("Place a vertical cell for a connection between layers")));
+    layout->addWidget(createCellWidget(tr("Crossover"), CellType::CrossoverCell,
+                                       tr("Place a crossover cell where signal paths cross")));
     const int standardLibraryIndex = toolBox->addTab(libraryPage(itemWidget), tr("Cell Library"));
-    toolBox->setTabToolTip(standardLibraryIndex, tr("Cell Library"));
+    toolBox->setTabToolTip(standardLibraryIndex, tr("Choose a cell type to place on the canvas"));
     connect(insertModeButton, &QToolButton::toggled, this, [this](bool active) {
         if (active && !buttonGroup->checkedButton())
             buttonGroup->button(int(CellType::NormalCell))->setChecked(true);
@@ -1508,14 +1568,18 @@ void MainWindow::createToolBox(){
     connect(clockSchemeGroup, SIGNAL(buttonClicked(QAbstractButton*)),  this, SLOT(slotClockSchemeGroupClicked(QAbstractButton*)));
     auto *clockSchemeWidget = new QWidget;
     auto *clockSchemeLayout = new LibraryLayout(clockSchemeWidget);
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Clean"), ":/cleanCS.svg"));
-    clockSchemeLayout->addWidget(createClockSchemeWidget(tr("Custom"), ":/custom.svg"));
+    clearClockButton = createClockSchemeWidget(tr("Clear"), ":/cleanCS.svg");
+    clearClockButton->setToolTip(tr("Clear all clock zones and keep cell phases"));
+    paintClockButton = createClockSchemeWidget(tr("Paint"), ":/custom.svg");
+    paintClockButton->setToolTip(tr("Click to paint a zone. Right-click to edit. Press Esc to finish."));
+    clockSchemeLayout->addWidget(clearClockButton);
+    clockSchemeLayout->addWidget(paintClockButton);
     clockSchemeLayout->addWidget(createClockSchemeWidget(tr("ONE-D"), {}));
     clockSchemeLayout->addWidget(createClockSchemeWidget(QStringLiteral("2DDWave"), {}));
     clockSchemeLayout->addWidget(createClockSchemeWidget(tr("USE"), {}));
     clockSchemeLayout->addWidget(createClockSchemeWidget(tr("RES"), {}));
     const int clockSchemeIndex = toolBox->addTab(libraryPage(clockSchemeWidget), tr("Clocking"));
-    toolBox->setTabToolTip(clockSchemeIndex, tr("Clock Schemes"));
+    toolBox->setTabToolTip(clockSchemeIndex, tr("Paint individual clock zones or apply a scheme to the entire canvas"));
 
     // Use the same commands as the library, even when it is folded.
     auto *zones = qobject_cast<QToolButton *>(workspaceTool->widgetForAction(toggleClockGridAction));
@@ -1524,14 +1588,11 @@ void MainWindow::createToolBox(){
     // Keep the popup outside the toolbar's transparent child-widget style.
     auto *menu = new QMenu(this);
     menu->setObjectName("clockToolsMenu");
-    QAbstractButton *clear = nullptr;
     for (auto *button : clockSchemeGroup->buttons()) {
-        if (button->text() == tr("Clean")) {
-            clear = button;
-            continue;
-        }
-        const bool custom = button->text() == tr("Custom");
+        if (button == clearClockButton) continue;
+        const bool custom = button == paintClockButton;
         auto *action = menu->addAction(button->icon(), custom ? tr("Paint Clock Zones") : button->text());
+        action->setStatusTip(button->toolTip());
         connect(action, &QAction::triggered, button, &QAbstractButton::click);
         if (custom) {
             action->setObjectName("placeClockZone");
@@ -1563,12 +1624,12 @@ void MainWindow::createToolBox(){
                                           : tr("Cell phases already match the assigned zones"));
     });
     sync->setObjectName("syncZonePhases");
-    auto *clearAll = menu->addAction(tr("Clear All Clock Zones"), clear, &QAbstractButton::click);
+    auto *clearAll = menu->addAction(tr("Clear All Clock Zones"), clearClockButton, &QAbstractButton::click);
     clearAll->setObjectName("clearClockZones");
-    const auto updateZoneTools = [this, clear, clearAll, sync] {
+    const auto updateZoneTools = [this, clearAll, sync] {
         const bool hasZones = !scene->clockRegions().isEmpty();
         clearAll->setEnabled(hasZones);
-        clear->setEnabled(hasZones);
+        clearClockButton->setEnabled(hasZones);
         sync->setEnabled(hasZones && currentSceneCellCount() > 0);
     };
     connect(scene, &QCADScene::clockRegionsChanged, this, updateZoneTools);
@@ -1591,14 +1652,14 @@ void MainWindow::slotClockSchemeGroupClicked(QAbstractButton* button){
     QString text = button->text();
     if (currentMode == EditMode::ClockScheme) {
         selectModeButton->setChecked(true);
-        if (text == tr("Custom")) return;
+        if (button == paintClockButton) return;
     }
     bool changedClockRegions = false;
-    if(text == tr("Clean")){
+    if(button == clearClockButton){
         if (scene->clockRegions().isEmpty()) return;
         scene->clearPhaseRecord();
         changedClockRegions = true;
-    }else if(text == tr("Custom")){
+    }else if(button == paintClockButton){
         toggleClockGridAction->setChecked(true);
         viewModeButtonGroup->setExclusive(false);
         selectModeButton->setChecked(false);
@@ -1621,7 +1682,7 @@ void MainWindow::slotClockSchemeGroupClicked(QAbstractButton* button){
         setDirty(true);
         pushUndoSnapshot();
         if (currentSceneCellCount() > 0) {
-            customStatusBar->addMessage(text == tr("Clean")
+            customStatusBar->addMessage(button == clearClockButton
                 ? tr("Clock zones cleared. Cell phases preserved.")
                 : tr("Cell phases preserved. Use Sync Cell Phases to Zones to update them."));
         }
@@ -1692,6 +1753,19 @@ QRectF MainWindow::phaseCodecTileSceneRect(const PhaseCodecTilePreview &tile) co
                   phaseCodecBlockSize * CLOCK_SCHEME_SIZE_5);
 }
 
+namespace {
+void revealPhaseBlocks(QCADView *view, const QRectF &blocks)
+{
+    // Keep the user's zoom if the selected blocks and their labels already fit.
+    const QRectF area = blocks.adjusted(-12, -32, 12, 12);
+    const auto size = view->mapFromScene(area).boundingRect().size();
+    if (size.width() > view->viewport()->width() || size.height() > view->viewport()->height())
+        view->fitLayout(area);
+    else
+        view->centerOn(area.center());
+}
+}
+
 void MainWindow::highlightPhaseCodecTile(const PhaseCodecTilePreview &tile)
 {
     if (scene == nullptr || view == nullptr) {
@@ -1746,7 +1820,7 @@ void MainWindow::highlightPhaseCodecTile(const PhaseCodecTilePreview &tile)
     label->setZValue(1000003);
     phaseCodecHighlightItems.push_back(label);
 
-    view->centerOn(blockRect.center());
+    revealPhaseBlocks(view, blockRect);
 
     if (customStatusBar != nullptr) {
         customStatusBar->addMessage(tr("Located encoded tile (%1, %2)")
@@ -1792,7 +1866,7 @@ void MainWindow::highlightAllPhaseCodecTiles()
     }
 
     if (combinedRect.isValid()) {
-        view->centerOn(combinedRect.center());
+        revealPhaseBlocks(view, combinedRect);
     }
 
     if (customStatusBar != nullptr) {
@@ -1951,7 +2025,7 @@ void MainWindow::updatePhaseCodecPreview()
 
     if (regions.isEmpty()) {
         clearPhaseCodecHighlight();
-        phaseCodecStatusLabel->setText(tr("No clock regions"));
+        phaseCodecStatusLabel->setText(tr("Choose a clock scheme or draw clock zones first."));
         return;
     }
 
@@ -1995,7 +2069,7 @@ void MainWindow::updatePhaseCodecPreview()
 
     if (validRegions.isEmpty()) {
         clearPhaseCodecHighlight();
-        phaseCodecStatusLabel->setText(tr("No phased clock regions"));
+        phaseCodecStatusLabel->setText(tr("Assign a phase to at least one clock zone first."));
         return;
     }
 
@@ -2079,10 +2153,11 @@ void MainWindow::updatePhaseCodecPreview()
         }
 
         phaseCodecStatusLabel->setText(
-            tr("%1-phase, %2x%2 scan, %3 tile(s)")
+            tr("%1-phase · %2×%2 blocks · %3 total. Click a block to highlight it on the layout.")
                 .arg(phaseCount)
                 .arg(blockSize)
                 .arg(phaseCodecTiles.size()));
+        if (!phaseCodecDock->visibleRegion().isEmpty()) requestInspectorFit();
         if (phaseCodecShowAllButton != nullptr && phaseCodecShowAllButton->isChecked()) {
             highlightAllPhaseCodecTiles();
         } else {
@@ -2122,10 +2197,10 @@ void MainWindow::slotCancelPhaseCodecEncoding()
         phaseCodecTable->setColumnCount(0);
     }
     if (phaseCodecStatusLabel != nullptr) {
-        phaseCodecStatusLabel->setText(tr("Not encoded"));
+        phaseCodecStatusLabel->setText(tr("Encode clock phases to preview hex codes and phase matrices."));
     }
     if (customStatusBar != nullptr) {
-        customStatusBar->addMessage(tr("Phase encoding cancelled"));
+        customStatusBar->addMessage(tr("Phase code preview cleared"));
     }
 }
 
@@ -2135,7 +2210,7 @@ void MainWindow::slotPhaseCodecModeChanged(int idx)
     if (phaseCodecPreviewActive) {
         updatePhaseCodecPreview();
     }
-    if (structure3DDock != nullptr && structure3DDock->isVisible()) {
+    if (structure3DView && !structure3DView->visibleRegion().isEmpty()) {
         updateStructure3DView();
     }
 }
@@ -2162,19 +2237,21 @@ void MainWindow::slotPhaseCodecTileActivated(int row, int column)
     highlightPhaseCodecTile(phaseCodecTiles[previewIndex]);
 }
 
-QWidget* MainWindow::createCellWidget(const QString &text, CellType type){
+QWidget* MainWindow::createCellWidget(const QString &text, CellType type, const QString &hint){
     int clockIdx = qMax(0, selectedClockPhase());
     QCADCellItem item(type);
     auto *button = new LibraryTile(text);
+    button->setToolTip(hint);
     button->setIcon(QIcon(item.image(clockIdx)));
     buttonGroup->addButton(button, int(type));
     return button;
 }
 
-QWidget* MainWindow::createClockSchemeWidget(const QString &text, const QString &image){
+QAbstractButton* MainWindow::createClockSchemeWidget(const QString &text, const QString &image){
     auto *button = new LibraryTile(text);
     if (image.isEmpty()) {
         button->setIcon(clockPatternIcon(text));
+        button->setToolTip(tr("Apply %1 to the whole canvas and keep cell phases").arg(text));
     } else {
         // Keep command glyphs legible in both themes without changing the
         // clock patterns, which use the canvas's phase colours.
@@ -2187,9 +2264,6 @@ QWidget* MainWindow::createClockSchemeWidget(const QString &text, const QString 
             button->setIcon(QIcon(symbol));
         });
     }
-    if (text == tr("Clean")) button->setToolTip(tr("Clear all clock zones and keep cell phases"));
-    else if (text == tr("Custom")) button->setToolTip(tr("Click to paint a zone. Right-click to edit. Press Esc to finish."));
-    else button->setToolTip(tr("Apply %1 to the whole canvas and keep cell phases").arg(text));
     clockSchemeGroup->addButton(button);
     return button;
 }
@@ -2278,7 +2352,7 @@ void MainWindow::setEditMode(EditMode mode) {
     if (currentMode == EditMode::ClockScheme && mode != currentMode) {
         // Entering the tool alone does not change the applied preset.
         if (undoSnapshotIndex >= 0 && undoSnapshotIndex < undoSnapshots.size() &&
-            clockSchemeGroup->checkedButton() && clockSchemeGroup->checkedButton()->text() == tr("Custom")) {
+            clockSchemeGroup->checkedButton() == paintClockButton) {
             const int previous = undoSnapshots.at(undoSnapshotIndex).clockButtonId;
             clockSchemeGroup->setExclusive(false);
             for (auto *button : clockSchemeGroup->buttons())
@@ -2324,25 +2398,15 @@ void MainWindow::slotCellItemInserted(QCADCellItem *cellItem){
     }
     const QPointF pos = cellItem->pos();
     if (scene->usesFastCells()) {
-        scene->addFastCell(qRound(pos.x()), qRound(pos.y()), idx, simon::timezone(*cellItem),
-                           cellItem->getCellType(), QString::fromStdString(simon::name(*cellItem)));
-        delete cellItem;
-        scene->finalizeFastRenderBuild();
-        refreshInputNames();
+        const bool input = cellItem->getCellType() == CellType::InputCell;
+        if (!scene->insertFastCell(cellItem, idx)) return;
+        if (input) refreshInputNames();
     } else {
         addCellToScene(cellItem, idx);
     }
-    setDirty(true);
-    pushUndoSnapshot();
+    recordCellInsertion(idx);
 
-    // 获取 cellItem 的坐标
-    QString message = QString("Inserted item at Layer %1, Position (%2, %3)")
-                      .arg(idx)
-                      .arg(pos.x())
-                      .arg(pos.y());
-
-    // 在状态栏打印消息
-    customStatusBar->addMessage(message);
+    customStatusBar->addMessage(tr("Placed cell on layer %1 at (%2, %3)").arg(idx).arg(pos.x()).arg(pos.y()));
 }
 
 
@@ -2435,8 +2499,12 @@ bool MainWindow::snapshotsEqual(const DesignSnapshot &lhs, const DesignSnapshot 
     return true;
 }
 
-MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot() const
+MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot(int insertedLayer) const
 {
+    // A single placement appends one record in export order. Qt shares the
+    // other layers and the clock map with the preceding undo entry.
+    const auto *previous = insertedLayer >= 0 && canAppendCellToSnapshot
+        ? &undoSnapshots.at(undoSnapshotIndex) : nullptr;
     DesignSnapshot snapshot;
     snapshot.layerNames.reserve(layers.size());
     snapshot.layerVisible.reserve(layers.size());
@@ -2455,9 +2523,16 @@ MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot() const
                                                            : tr("Layer %1").arg(layer));
         snapshot.layerVisible.push_back(!layerItem || layerItem->checkState() == Qt::Checked);
         auto &snapshotLayer = snapshot.cellsByLayer[layer];
+        const int added = layer == insertedLayer && !snapshot.fastRender ? 1 : 0;
+        if (previous && layer < previous->cellsByLayer.size() &&
+            previous->cellsByLayer[layer].size() + added == layers[layer].size()) {
+            snapshotLayer = previous->cellsByLayer[layer];
+            if (!added) continue;
+        }
         snapshotLayer.reserve(layers[layer].size());
         // Keep export order so undo does not reorder simulation input vectors.
-        for (QGraphicsItem *item : layers[layer]) {
+        for (int i = snapshotLayer.size(); i < layers[layer].size(); ++i) {
+            QGraphicsItem *item = layers[layer].at(i);
             if (item == nullptr || item->type() != QCADCellItem::Type) {
                 continue;
             }
@@ -2473,8 +2548,8 @@ MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot() const
         }
     }
 
-    snapshot.clockRegions = scene != nullptr ? scene->clockRegions()
-                                             : QVector<QCADScene::ClockRegionRecord>();
+    if (previous) snapshot.clockRegions = previous->clockRegions;
+    else if (scene) snapshot.clockRegions = scene->clockRegions();
     snapshot.clockButtonId = clockSchemeGroup->checkedId();
     snapshot.layoutClockScheme = layoutOptions.clockScheme;
     return snapshot;
@@ -2551,6 +2626,8 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
         scene->replaceFastCells(snapshot.fastCellsByLayer);
         scene->replaceFastClockRegions(snapshot.clockRegions);
     } else {
+        for (int layer = 0; layer < visible.size(); ++layer)
+            scene->setFastLayerVisible(layer, visible[layer]);
         scene->restoreClockRegions(snapshot.clockRegions);
     }
     // Restore the preset without clicking its tool, which would regenerate the
@@ -2575,10 +2652,24 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
 
 void MainWindow::resetUndoHistory()
 {
+    canAppendCellToSnapshot = false;
     undoSnapshots.clear();
     savedSnapshotIndex = isWindowModified() ? -1 : 0;
     undoSnapshotIndex = -1;
     pushUndoSnapshot();
+}
+
+void MainWindow::recordCellInsertion(int layer)
+{
+    if (canAppendCellToSnapshot && !isBatchUpdating && !restoringSnapshot &&
+        !ioContractionPreviewActive && refreshCellCount()) {
+        view->setEmptyStateVisible(false);
+        markDesignModified();
+        appendUndoSnapshot(captureDesignSnapshot(layer));
+        return;
+    }
+    setDirty(true);
+    if (!isBatchUpdating) pushUndoSnapshot();
 }
 
 void MainWindow::pushUndoSnapshot()
@@ -2594,6 +2685,11 @@ void MainWindow::pushUndoSnapshot()
         return;
     }
 
+    appendUndoSnapshot(snapshot);
+}
+
+void MainWindow::appendUndoSnapshot(const DesignSnapshot &snapshot)
+{
     if (savedSnapshotIndex > undoSnapshotIndex && undoSnapshotIndex >= 0) savedSnapshotIndex = -1;
     while (undoSnapshots.size() > undoSnapshotIndex + 1) {
         undoSnapshots.removeLast();
@@ -2604,6 +2700,7 @@ void MainWindow::pushUndoSnapshot()
         if (savedSnapshotIndex >= 0) --savedSnapshotIndex;
     }
     undoSnapshotIndex = undoSnapshots.size() - 1;
+    canAppendCellToSnapshot = true;
     updateEditActions();
 }
 

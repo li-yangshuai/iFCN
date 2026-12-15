@@ -1,4 +1,5 @@
 #include "ui/mainwindow/MainWindow.h"
+#include <QTabWidget>
 
 #include <QApplication>
 #include <QDir>
@@ -55,6 +56,7 @@ int main(int argc, char **argv)
     options.method = LayoutMethod::MaxCompaction2DDWave;
     handler->runLayout(source, options);
     assert(finished);
+    assert(window.schematicTabs->isTabEnabled(0) && window.schematicTabs->isTabEnabled(1));
 
     const QDir output(dir.filePath("xor2_demo_max_compaction"));
     const QFileInfo mapped(output.filePath("xor2_demo_max_compaction.ifcn"));
@@ -95,6 +97,7 @@ int main(int argc, char **argv)
     finished = false;
     handler->runLayout(standard, options);
     assert(finished);
+    assert(window.schematicTabs->isTabEnabled(0) && window.schematicTabs->isTabEnabled(1));
     assert(layoutInfo(table, "Algorithm") == "2DDWave-LGD");
     assert(layoutInfo(table, "Clock scheme") == "2DDWave");
     QFile exported(window.currentFilePath());

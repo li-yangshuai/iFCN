@@ -120,6 +120,7 @@ void checkOptions()
     auto *run = dialog.findChild<QPushButton *>("runLayout");
     assert(run && run->isEnabled());
     assert(dialog.selectedFile().isEmpty());
+    assert(dialog.options().maxAttempts == 200);
     checkFamily(&dialog, dialog.findChild<QTabBar *>("circuitFamily"), false);
     const auto randomClock = QStringLiteral("Circuit Placement and Routing Algorithm Design for Random Clocking");
     assert(LayoutMethods::title(LayoutMethod::Irregular) == randomClock);
@@ -203,7 +204,7 @@ void checkOptions()
     assert(dialog.options().method == LayoutMethod::MultiAgent);
     assert(run->isEnabled());
     for (auto *box : exports) assert(!box->isVisible());
-    assert(dialog.options().phaseCount == 4 && dialog.options().maxAttempts == 320);
+    assert(dialog.options().phaseCount == 4 && dialog.options().maxAttempts == 200);
 }
 
 void checkSequentialOptions()
@@ -310,7 +311,7 @@ void checkSourceAndLauncher(const QString &path)
     window.resize(1500, 900);
     window.show();
     QApplication::processEvents();
-    auto *tabs = window.findChild<QTabWidget *>();
+    auto *tabs = qobject_cast<QStackedWidget *>(window.centralWidget());
     auto *editor = qobject_cast<MainWindow *>(tabs->currentWidget());
     auto *family = editor->view->findChild<QTabBar *>("startCircuitFamily");
     checkFamily(editor->view, family, false);

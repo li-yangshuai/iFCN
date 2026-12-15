@@ -5,6 +5,7 @@ from pathlib import Path
 LAYOUT_ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY_ROOT = LAYOUT_ROOT.parents[1]
 MODEL_ADAPTER = LAYOUT_ROOT / "ifcn_multi_agent_model.mjs"
+DEFAULT_GRAPH_DRAW_ATTEMPTS = 200
 
 
 def build_directory(legacy="build-release"):

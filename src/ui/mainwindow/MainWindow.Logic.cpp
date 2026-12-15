@@ -71,6 +71,9 @@ void MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
     clearCircuitNodeHighlight();
     if (phaseCodecPreviewActive) slotCancelPhaseCodecEncoding();
     circuitSchematicView->clearCircuit();
+    logicSchematicView->clearCircuit();
+    sourcePreview = false;
+    mappedLogic = {};
     circuitSchematicDock->setWindowTitle(tr("Circuit Structure"));
     if (circuitSchematicFloatWindow) circuitSchematicFloatWindow->setWindowTitle(tr("Circuit Structure"));
     clockSchemeGroup->setExclusive(false);
@@ -740,8 +743,8 @@ void MainWindow::slotAddLayer()
         if (records.size() < index) records.resize(index);
         records.insert(index, QVector<QCADScene::FastCellRecord>());
         scene->replaceFastCells(records);
-        scene->setFastLayerVisible(index, true);
     }
+    scene->setFastLayerVisible(index, true);
     view->setFocus();
     setDirty(true);
     pushUndoSnapshot();
@@ -771,10 +774,10 @@ void MainWindow::slotDeleteLayer()
         auto records = scene->fastCellsByLayer();
         if (index < records.size()) records.removeAt(index);
         scene->replaceFastCells(records);
-        // Visibility follows each surviving layer, not its old numeric index.
-        for (int i = index; i < layers.size(); ++i)
-            scene->setFastLayerVisible(i, layerComboBox->GetItemInfo(i).visibleChecked);
     }
+    // Visibility follows each surviving layer, including hand-placed cells.
+    for (int i = index; i < layers.size(); ++i)
+        scene->setFastLayerVisible(i, layerComboBox->GetItemInfo(i).visibleChecked);
     refreshInputNames();
     view->setFocus();
     setDirty(true);
@@ -883,7 +886,10 @@ void MainWindow::addAnalysisResult(AnalysisHistory &history, QWidget *window,
     warning->setWordWrap(true);
     warning->setVisible(analysisSnapshotStale);
     row->addWidget(warning, 1);
-    auto *rerun = new QAction(tr("Run Again"), window);
+    auto *rerun = new QAction(engine == energyAnalysisAction ? tr("Analyze Again…") : tr("Simulate Again"), window);
+    rerun->setToolTip(engine == energyAnalysisAction
+        ? tr("Review these settings before analyzing the current layout")
+        : tr("Run this simulation method on the current layout"));
     rerun->setObjectName("rerunAnalysis");
     if (engine == energyAnalysisAction) {
         connect(rerun, &QAction::triggered, this, [this, options = energySettings] {

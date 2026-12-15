@@ -183,6 +183,7 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
     auto *jumpLabel = new QLabel(tr("Timeline"), this);
     auto *jump = new QComboBox(this);
     jump->setObjectName("referenceNavigator");
+    jump->setToolTip(tr("Jump to a method by year and name."));
     jump->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     jump->setMinimumContentsLength(12);
     jumpLabel->setBuddy(jump);
@@ -243,11 +244,12 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
         auto *method = heading(tr(paper.method), paper.timelineMonth / 100);
         auto *bar = new QHBoxLayout;
         bar->addWidget(method, 1);
-        const auto copyButton = [&](const QString &label, const QString &name,
+        const auto copyButton = [&](const QString &label, const QString &name, const QString &hint,
                                     const QString &text, const QString &confirmation) {
             auto *button = new QPushButton(label);
             button->setObjectName(name + QString::number(index));
             button->setAccessibleName(label + " — " + method->text());
+            button->setToolTip(hint);
             button->setAutoDefault(false);
             connect(button, &QPushButton::clicked, this, [status, text, confirmation] {
                 QApplication::clipboard()->setText(text);
@@ -255,8 +257,10 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
             });
             bar->addWidget(button);
         };
-        copyButton(tr("Copy citation"), "copyCitation", paper.citation(), tr("Citation copied."));
-        copyButton(tr("Copy BibTeX"), "copyBibTeX", paper.bibTeX(), tr("BibTeX copied."));
+        copyButton(tr("Copy citation"), "copyCitation", tr("Copy the formatted reference as plain text."),
+                   paper.citation(), tr("Citation copied."));
+        copyButton(tr("Copy BibTeX"), "copyBibTeX", tr("Copy this paper's BibTeX entry for a .bib file."),
+                   paper.bibTeX(), tr("BibTeX copied."));
         list->addLayout(bar);
 
         const auto addText = [&](const QString &text, const QString &role = {}) {

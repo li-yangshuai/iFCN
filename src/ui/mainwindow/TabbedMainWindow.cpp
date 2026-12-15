@@ -14,7 +14,9 @@
 #include <QLabel>
 #include <QPointer>
 #include <QScreen>
+#include <QShortcut>
 #include <QMenuBar>
+#include <QMouseEvent>
 #include <QTabBar>
 #include "ui/UiScale.h"
 #include <QSize>
@@ -22,6 +24,20 @@
 #include <QWindow>
 
 namespace {
+class DocumentTabs final : public QTabBar {
+public:
+    using QTabBar::QTabBar;
+
+protected:
+    QSize minimumTabSizeHint(int index) const override
+    {
+        // Prefer scrolling over reducing every short filename to a few letters.
+        QSize size = tabSizeHint(index);
+        size.setWidth(qMin(size.width(), fontMetrics().height() * 9));
+        return size;
+    }
+};
+
 const QScreen *screenForWidget(const QWidget *widget)
 {
     if (widget != nullptr) {
@@ -71,35 +87,50 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
     logo->setAttribute(Qt::WA_TransparentForMouseEvents);
     logo->setAccessibleName("iFCN");
     menuBar()->setCornerWidget(logo, Qt::TopLeftCorner);
-    tabWidget = new QTabWidget(this);
-    tabWidget->setMovable(true);
-    tabWidget->setElideMode(Qt::ElideMiddle);
-    tabWidget->setUsesScrollButtons(true);
-    tabWidget->setObjectName("editorTabs");
-    connect(tabWidget, &QTabWidget::currentChanged, this, [this](int) {
-        menuBar()->clear();
-        auto *editor = qobject_cast<MainWindow *>(tabWidget->currentWidget());
-        if (editor) menuBar()->addActions(editor->menuBar()->actions());
+    editors = new QStackedWidget(this);
+    setCentralWidget(editors);
+    // Keep one tab bar across documents so a drag keeps its mouse grab
+    // even when the active page has different panels or splitter widths.
+    documentTabs = new DocumentTabs(this);
+    documentTabs->setObjectName("editorTabs");
+    documentTabs->setMovable(true);
+    documentTabs->setExpanding(false);
+    documentTabs->setElideMode(Qt::ElideMiddle);
+    documentTabs->setUsesScrollButtons(true);
+    documentTabs->setTabsClosable(true);
+    documentTabs->setDocumentMode(true);
+    documentTabs->setDrawBase(false);
+    connect(documentTabs, &QTabBar::currentChanged, this, [this](int index) {
+        if (auto *editor = editorAt(index)) editors->setCurrentWidget(editor);
     });
-    tabWidget->setTabsClosable(true);
-    tabWidget->setDocumentMode(true);
-    tabWidget->setAcceptDrops(true);
-    tabWidget->installEventFilter(this);
-    setCentralWidget(tabWidget);
+    connect(editors, &QStackedWidget::currentChanged, this, [this](int) {
+        menuBar()->clear();
+        if (auto *editor = qobject_cast<MainWindow *>(editors->currentWidget())) {
+            documentTabs->setCurrentIndex(tabIndex(editor));
+            menuBar()->addActions(editor->menuBar()->actions());
+        }
+        alignDocumentTabs();
+    });
+    for (int step : {-1, 1}) {
+        auto *shortcut = new QShortcut(step > 0 ? QKeySequence("Ctrl+Tab") : QKeySequence("Ctrl+Shift+Tab"), this);
+        connect(shortcut, &QShortcut::activated, this, [this, step] {
+            const int count = documentTabs->count();
+            if (count > 1)
+                documentTabs->setCurrentIndex((documentTabs->currentIndex() + step + count) % count);
+        });
+    }
+    editors->setAcceptDrops(true);
+    documentTabs->setAcceptDrops(true);
     setAcceptDrops(true);
     qApp->installEventFilter(this);
 
-    connect(tabWidget, &QTabWidget::tabCloseRequested, this, [this](int index) {
-        QWidget *w = tabWidget->widget(index);
-        auto *editor = qobject_cast<MainWindow *>(w);
-        if (editor != nullptr && !editor->close()) {
-            return;
-        }
-        tabWidget->removeTab(index);
-        w->deleteLater();
-        if (tabWidget->count() == 0) {
-            openNewTab();
-        }
+    connect(documentTabs, &QTabBar::tabCloseRequested, this, [this](int index) {
+        auto *editor = editorAt(index);
+        if (!editor || !editor->close()) return;
+        documentTabs->removeTab(index);
+        editors->removeWidget(editor);
+        editor->deleteLater();
+        if (!documentTabs->count()) openNewTab();
     });
 
     openNewTab();
@@ -112,13 +143,40 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
     UiScale::onChanged(this, [this] { updateWindowFont(); });
 }
 
+MainWindow *TabbedMainWindow::editorAt(int index) const
+{
+    return documentTabs->tabData(index).value<MainWindow *>();
+}
+
+int TabbedMainWindow::tabIndex(MainWindow *editor) const
+{
+    for (int index = 0; index < documentTabs->count(); ++index)
+        if (editorAt(index) == editor) return index;
+    return -1;
+}
+
+void TabbedMainWindow::alignDocumentTabs()
+{
+    auto *editor = qobject_cast<MainWindow *>(editors->currentWidget());
+    if (!editor) return;
+    auto *view = editor->view;
+    const int height = documentTabs->sizeHint().height();
+    view->setDocumentTabHeight(height);
+    // Moving the bar between press and release turns a click into a drag
+    // when the two documents have different side panels.
+    if (tabPressed) return;
+    const auto origin = view->mapTo(this, QPoint());
+    documentTabs->setGeometry(QRect(origin, QSize(view->width(), height)));
+    documentTabs->raise();
+}
+
 void TabbedMainWindow::updateWindowFont()
 {
     const int scale = UiScale::workspacePercent(size());
     const auto text = UiScale::uiFont(scale);
     const bool compact = scale != UiScale::percent() || width() < 900 || height() < 550;
     auto *logo = qobject_cast<QLabel *>(menuBar()->cornerWidget(Qt::TopLeftCorner));
-    const int side = UiScale::px(compact ? 15 : 18, scale);
+    const int side = UiScale::px(compact ? 18 : 22, scale);
     const int height = UiScale::px(compact ? 23 : 32, scale);
     const QSize logoSlot(UiScale::px(compact ? 22 : 28, scale), height);
     if (logo && logo->size() != logoSlot) {
@@ -136,12 +194,13 @@ void TabbedMainWindow::updateWindowFont()
         "QTabBar::tab { padding: 5px 12px; }"
         "QTabBar::close-button { width: 14px; height: 14px; }", scale) : QString();
     if (menuBar()->styleSheet() != menuStyle) menuBar()->setStyleSheet(menuStyle);
-    if (tabWidget->tabBar()->styleSheet() != tabStyle) tabWidget->tabBar()->setStyleSheet(tabStyle);
+    if (documentTabs->styleSheet() != tabStyle) documentTabs->setStyleSheet(tabStyle);
     if (font() != text) setFont(text);
     // Qt's stylesheet style can keep a widget's application font even when
     // its parent changes font. Size the two controls outside the editor too.
     if (menuBar()->font() != text) menuBar()->setFont(text);
-    if (tabWidget->tabBar()->font() != text) tabWidget->tabBar()->setFont(text);
+    if (documentTabs->font() != text) documentTabs->setFont(text);
+    alignDocumentTabs();
 }
 
 void TabbedMainWindow::resizeEvent(QResizeEvent *event)
@@ -160,11 +219,11 @@ TabbedMainWindow::~TabbedMainWindow()
 void TabbedMainWindow::closeEvent(QCloseEvent *event)
 {
     // Closing the host does not dispatch close events to its tab pages.
-    for (int index = 0; index < tabWidget->count(); ++index) {
-        auto *editor = qobject_cast<MainWindow *>(tabWidget->widget(index));
+    for (int index = 0; index < documentTabs->count(); ++index) {
+        auto *editor = editorAt(index);
         if (!editor || (!editor->isWindowModified() &&
             !editor->verilogSourceEditor->document()->isModified())) continue;
-        tabWidget->setCurrentIndex(index);
+        documentTabs->setCurrentIndex(index);
         if (!editor->maybeSave()) {
             event->ignore();
             return;
@@ -175,7 +234,23 @@ void TabbedMainWindow::closeEvent(QCloseEvent *event)
 
 bool TabbedMainWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == tabWidget && event != nullptr) {
+    if (watched == documentTabs && event) {
+        if (event->type() == QEvent::MouseButtonPress)
+            tabPressed = static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton;
+        if (tabPressed && (event->type() == QEvent::MouseButtonRelease ||
+                           event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide)) {
+            tabPressed = false;
+            QTimer::singleShot(0, this, &TabbedMainWindow::alignDocumentTabs);
+        }
+    }
+    if (event && (event->type() == QEvent::Move || event->type() == QEvent::Resize ||
+                  event->type() == QEvent::Show)) {
+        auto *editor = qobject_cast<MainWindow *>(editors->currentWidget());
+        if (editor && (watched == editor->view || watched == editor->splitter ||
+                       watched == editor->centralWidget || watched == editors || watched == editor))
+            alignDocumentTabs();
+    }
+    if ((watched == editors || watched == documentTabs) && event != nullptr) {
         switch (event->type()) {
             case QEvent::DragEnter: {
                 auto *dragEvent = static_cast<QDragEnterEvent *>(event);
@@ -299,13 +374,19 @@ void TabbedMainWindow::centerPopupWidget(QWidget *popup) const
 
 MainWindow *TabbedMainWindow::addEditorTab(const QString &title)
 {
-    MainWindow *editor = new MainWindow(tabWidget);
+    MainWindow *editor = new MainWindow(editors);
+    // QMainWindow defaults to a top-level window even with a parent. The
+    // stack already owns this page, so addWidget won't reparent it for us.
+    editor->setWindowFlags(Qt::Widget);
     editor->disableStartupRestore();
     editor->setTabHost(this);
     editor->menuBar()->hide();
 
-    int idx = tabWidget->addTab(editor, title);
-    tabWidget->setCurrentIndex(idx);
+    const int idx = documentTabs->addTab(QString(title).replace('&', "&&"));
+    documentTabs->setTabData(idx, QVariant::fromValue(editor));
+    documentTabs->setTabToolTip(idx, title);
+    editors->addWidget(editor);
+    documentTabs->setCurrentIndex(idx);
 
     connect(editor, &MainWindow::savedname, this, [this, editor](const QString &fileName) {
         updateTabTitle(editor, fileName);
@@ -345,15 +426,17 @@ MainWindow *TabbedMainWindow::openVerilogSourceInNewTab(const QString &sourceTex
         ? tr("Verilog Source")
         : sourceName);
     editor->setVerilogSourceContent(sourceText, sourcePath);
+    if (!sourcePath.isEmpty()) updateTabTitle(editor, sourcePath);
     return editor;
 }
 
 void TabbedMainWindow::updateTabTitle(MainWindow *editor, const QString &fileName)
 {
-    int idx = tabWidget->indexOf(editor);
+    int idx = tabIndex(editor);
     if (idx < 0) {
         return;
     }
     QString title = fileName.isEmpty() ? tr("Untitled") : QFileInfo(fileName).fileName();
-    tabWidget->setTabText(idx, title);
+    documentTabs->setTabToolTip(idx, fileName.isEmpty() ? title : fileName);
+    documentTabs->setTabText(idx, title.replace('&', "&&"));
 }

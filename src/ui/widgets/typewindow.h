@@ -1,6 +1,5 @@
 #ifndef TYPEWINDOW_H
 #define TYPEWINDOW_H
-#include "typewindow.h"
 #include <QMainWindow>
 #include <QVector>
 #include <QTableView>
@@ -24,7 +23,10 @@ private:
     void createToolBar();
     void createCentralWidget();
 
+    int selectedVectorColumn() const;
+    void insertVector(int column);
     void updateHeaderLabels();
+    void updateActions();
 
     bool saveFile(const QString &fileName);    //保存.vt文件
 
@@ -33,14 +35,9 @@ private:
 
     QAction *openAction;
     QAction *saveAction;
-    QAction *insertbeforAction;
-    QAction *insertafterAction;
+    QAction *insertBeforeAction;
+    QAction *insertAfterAction;
     QAction *deleteAction;
-    QAction *exhaustiveAction;
-    QAction *vectortableAction;
-
-    // 新增的指针用于备份 centralWidget
-    QWidget *centralWidgetBackup;
 
 signals:
     void sendvtnames(const QString &fileName);
@@ -53,8 +50,6 @@ private slots:
     void slotInsertBefore();
     void slotInsertAfter();
     void slotDeleteColumn();
-    void slotExhaustive();
-    void slotVectortable();
     void onItemChanged(QStandardItem *item);
 
 private:

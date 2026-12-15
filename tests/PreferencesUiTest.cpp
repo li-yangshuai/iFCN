@@ -133,7 +133,15 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
     });
     contact->trigger();
     assert(editor->view->backgroundBrush().color() == Qt::white);
-    assert(editor->clockComboBox->itemText(0) == (chinese ? QStringLiteral("时钟 0") : QStringLiteral("Clock0")));
+    assert(editor->clockComboBox->itemText(0) == (chinese ? QStringLiteral("相位 0") : QStringLiteral("Phase 0")));
+    auto *encode = editor->findChild<QToolButton *>("workspaceEncodeButton");
+    assert(encode && encode->text() == (chinese ? QStringLiteral("时钟相位编码") : QStringLiteral("Encode Clock Phases")));
+    assert(encode->toolTip().contains(chinese ? QStringLiteral("十六进制") : QStringLiteral("hexadecimal")));
+    assert(editor->dragModeButton->text() == (chinese ? QStringLiteral("平移") : QStringLiteral("Pan")));
+    for (auto *button : editor->buttonGroup->buttons())
+        assert(!button->toolTip().isEmpty() && button->toolTip() != button->text());
+    for (auto *button : {editor->selectModeButton, editor->insertModeButton, editor->dragModeButton})
+        assert(!button->toolTip().isEmpty() && button->toolTip() != button->text());
     assert(editor->layerComboBox->GetSelItemText() == "Main Cell Layer");
     const auto fullLayer = chinese ? QStringLiteral("主单元层") : QStringLiteral("Main Cell Layer");
     const auto shortLayer = chinese ? QStringLiteral("主层") : QStringLiteral("Main");
@@ -165,6 +173,27 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
     return 0;
 }
 
+void checkTabPosition(TabbedMainWindow &host, MainWindow *editor)
+{
+    auto *tabs = host.findChild<QTabBar *>("editorTabs");
+    auto *tools = editor->findChild<QToolBar *>("workspaceToolBar");
+    auto *view = editor->view;
+    assert(tabs && tools && tabs->isVisible() && tools->isVisible());
+    assert(editor->window() == &host && view->window() == &host);
+    const auto bounds = [&host](QWidget *widget) {
+        return QRect(widget->mapTo(&host, QPoint()), widget->size());
+    };
+    assert(bounds(tools).bottom() < bounds(tabs).top());
+    assert(bounds(tabs).topLeft() == bounds(view).topLeft());
+    assert(tabs->width() == view->width());
+    assert(bounds(tabs).bottom() < bounds(view->viewport()).top());
+    for (QWidget *panel : QList<QWidget *>{editor->toolBox, editor->verilogSourceDock,
+                                         editor->layoutInfoDock, editor->circuitSchematicDock}) {
+        if (!panel->isVisible() || panel->window() != &host) continue;
+        assert(!bounds(tabs).intersects(bounds(panel)));
+    }
+}
+
 void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
 {
     assert(UiScale::percent() == 100);
@@ -172,6 +201,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
         host.resize(width, height);
         QApplication::processEvents();
         assert(host.size() == QSize(width, height));
+        checkTabPosition(host, editor);
         auto *bar = editor->findChild<QToolBar *>("workspaceToolBar");
         assert(bar && editor->clockComboBox->isVisible());
         for (auto *other : editor->findChildren<QToolBar *>(QString(), Qt::FindDirectChildrenOnly)) {
@@ -213,9 +243,9 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
         if (width >= 1280) assert(qAbs((left + right) / 2 - width / 2) <= width / 8);
     };
     // Window size changes can compact the controls without changing the user's zoom.
-    auto *tabs = qobject_cast<QTabWidget *>(host.centralWidget());
+    auto *tabs = qobject_cast<QStackedWidget *>(host.centralWidget());
     assert(tabs);
-    const QList<QWidget *> controls{host.menuBar(), tabs->tabBar(), editor->placeRouteButton,
+    const QList<QWidget *> controls{host.menuBar(), host.findChild<QTabBar *>("editorTabs"), editor->placeRouteButton,
                                     editor->customStatusBar->findChild<QToolButton *>("windowZoom")};
     const auto checkFonts = [&controls](int zoom, qreal minimum, qreal maximum) {
         assert(UiScale::percent() == zoom);
@@ -260,6 +290,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     drag(QEvent::MouseButtonPress, start);
     drag(QEvent::MouseMove, end);
     assert(editor->verilogSourceDock->width() > sourceWidth && editor->view->width() < canvasWidth);
+    checkTabPosition(host, editor);
     drag(QEvent::MouseButtonRelease, end);
     assert(UiScale::settings().value("workspace/source").toDouble() > 0.4);
 
@@ -309,7 +340,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     resize(2548, 1495);
     checkFonts(150, 14.5, 15.5);
     auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
-    assert(workspace && workspace->iconSize().width() >= 30 && activity->iconSize().width() >= 36);
+    assert(workspace && workspace->iconSize().width() >= 38 && activity->iconSize().width() >= 45);
     assert(editor->selectModeButton->toolButtonStyle() == Qt::ToolButtonTextBesideIcon);
     assert(editor->toolBox->width() < 185);
     for (auto *cell : editor->buttonGroup->buttons()) {
@@ -460,17 +491,36 @@ void checkDesignWorkspaces()
     host.resize(1440, 850);
     host.show();
     QApplication::processEvents();
-    auto *tabs = qobject_cast<QTabWidget *>(host.centralWidget());
+    auto *tabs = qobject_cast<QStackedWidget *>(host.centralWidget());
     auto *editor = qobject_cast<MainWindow *>(tabs->currentWidget());
     auto *bar = editor->customStatusBar;
     auto *canvas = bar->findChild<QToolButton *>("canvasZoom");
     auto *fit = bar->findChild<QToolButton *>("fitCanvas");
-    assert(editor->toolBox->isHidden() && editor->layoutInfoDock->isHidden());
+    assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isHidden());
+    assert(editor->circuitSchematicDock->isVisible() && editor->layoutInfoDock->isVisible());
+    assert(!editor->phaseCodecDock->isHidden() && !editor->structure3DDock->isHidden());
+    assert(editor->circuitSchematicDock->findChild<QLabel *>("schematicHint")->isVisible());
+    const auto details = editor->tabifiedDockWidgets(editor->layoutInfoDock);
+    assert(details.contains(editor->phaseCodecDock) && details.contains(editor->structure3DDock));
+    checkTabPosition(host, editor);
+    auto *activity = editor->findChild<QToolBar *>("activityBar");
+    auto *sourceAction = editor->findChild<QAction *>("panel_source");
+    auto *sourceButton = qobject_cast<QToolButton *>(activity->widgetForAction(sourceAction));
+    assert(sourceButton && sourceButton->isVisible() && !sourceAction->isChecked());
+    sourceButton->click();
+    QApplication::processEvents();
+    assert(editor->verilogSourceDock->isVisible() && sourceAction->isChecked());
+    checkTabPosition(host, editor);
+    sourceButton->click();
+    QApplication::processEvents();
+    assert(editor->verilogSourceDock->isHidden() && !sourceAction->isChecked());
+    checkTabPosition(host, editor);
     assert(!canvas->isVisible() && !fit->isVisible());
     editor->view->findChild<QPushButton *>("newDesign")->click();
     QApplication::processEvents();
     assert(editor->insertModeButton->isChecked() && editor->toolBox->isVisible());
-    assert(editor->layoutInfoDock->isVisible() && !editor->circuitSchematicDock->isVisible());
+    assert(editor->layoutInfoDock->isVisible() && editor->circuitSchematicDock->isVisible());
+    checkTabPosition(host, editor);
     editor->selectModeButton->click();
     assert(!editor->view->findChild<QWidget *>("startPanel")->isVisible());
     assert(canvas->isVisible() && fit->isVisible());
@@ -500,24 +550,66 @@ void checkDesignWorkspaces()
     assert(editor->toolBox->isVisible() && !editor->scene->items().isEmpty());
 
     const auto source = QStringLiteral("module top(input a, input b, output y); assign y=a&b; endmodule");
-    auto *next = host.openVerilogSourceInNewTab(source, {});
+    const auto sourcePath = QStringLiteral("examples/a&b.v");
+    auto *next = host.openVerilogSourceInNewTab(source, sourcePath);
     QEventLoop wait;
     QTimer::singleShot(450, &wait, &QEventLoop::quit);
     wait.exec();
+    assert(next->verilogSourceDock->isHidden() && next->verilogSourceContent() == source);
+    next->findChild<QAction *>("panel_source")->trigger();
+    QApplication::processEvents();
     assert(next->verilogSourceDock->isVisible() && next->toolBox->isHidden());
     assert(next->circuitSchematicDock->isVisible() && next->layoutInfoDock->isHidden());
-    assert(!next->circuitSchematicView->scene()->items().isEmpty());
+    assert(!next->logicSchematicView->scene()->items().isEmpty());
+    assert(next->logicSchematicView->isVisible());
+    assert(next->schematicTabs->currentIndex() == 0 && !next->schematicTabs->isTabEnabled(1));
+    assert(!next->circuitSchematicDock->findChild<QLabel *>("schematicHint")->isVisible());
     assert(next->scene->items().isEmpty() && !next->isWindowModified());
+    checkTabPosition(host, next);
+    auto *documents = host.findChild<QTabBar *>("editorTabs");
+    assert(documents->count() == 2 && documents->currentIndex() == 1);
+    assert(documents->tabToolTip(1) == sourcePath && documents->tabText(1) == "a&&b.v");
+    documents->moveTab(1, 0);
+    assert(tabs->currentWidget() == next && documents->currentIndex() == 0);
+    // Switching documents changes the left panel width. A tiny motion while
+    // clicking must not accidentally reorder the tabs under the mouse.
+    const auto initialBar = documents->geometry();
+    const QPoint position = documents->mapToGlobal(documents->tabRect(1).center());
+    const auto mouse = [&](QEvent::Type type, QPoint global) {
+        QMouseEvent event(type, documents->mapFromGlobal(global), global,
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(documents, &event);
+    };
+    mouse(QEvent::MouseButtonPress, position);
+    assert(documents->geometry() == initialBar);
+    mouse(QEvent::MouseMove, position + QPoint(1, 0));
+    mouse(QEvent::MouseButtonRelease, position + QPoint(1, 0));
+    QApplication::processEvents();
+    assert(tabs->currentWidget() == editor && documents->currentIndex() == 1);
+    checkTabPosition(host, editor);
+    documents->setCurrentIndex(0);
+    QApplication::processEvents();
+    assert(tabs->currentWidget() == next);
     host.resize(640, 480);
     QApplication::processEvents();
     assert(next->circuitSchematicDock->isHidden() && next->verilogSourceDock->isVisible());
+    checkTabPosition(host, next);
     next->verilogSourceEditor->setPlainText("module partial;");
     QTimer::singleShot(450, &wait, &QEventLoop::quit);
     wait.exec();
     host.resize(1440, 850);
     QApplication::processEvents();
     assert(next->circuitSchematicDock->isHidden());
-    assert(next->circuitSchematicView->scene()->items().isEmpty());
+    assert(next->logicSchematicView->scene()->items().isEmpty());
+    host.openNewTab();
+    QApplication::processEvents();
+    assert(documents->count() == 3 && tabs->currentWidget() != next);
+    documents->tabCloseRequested(documents->currentIndex());
+    QApplication::processEvents();
+    assert(documents->count() == 2);
+    checkTabPosition(host, qobject_cast<MainWindow *>(tabs->currentWidget()));
 }
 
 void checkCanvasResize()
@@ -653,7 +745,7 @@ int main(int argc, char **argv)
     assert(UiScale::defaultPercent({1280, 800}) == 100);
     assert(UiScale::defaultPercent({1024, 600}) == 90);
     TabbedMainWindow host;
-    auto *tabs = qobject_cast<QTabWidget *>(host.centralWidget());
+    auto *tabs = qobject_cast<QStackedWidget *>(host.centralWidget());
     assert(tabs);
     auto *first = qobject_cast<MainWindow *>(tabs->currentWidget());
     assert(first);
@@ -667,6 +759,9 @@ int main(int argc, char **argv)
 
     const QString source = "module counter;\n  /* sample\n     comment */ wire x = 1'b1;\nendmodule\n";
     first->setVerilogSourceContent(source);
+    assert(first->verilogSourceDock->isHidden());
+    first->findChild<QAction *>("panel_source")->trigger();
+    QApplication::processEvents();
     auto *code = first->verilogSourceEditor;
     code->moveCursor(QTextCursor::End);
     code->insertPlainText("// edited\n");
@@ -726,17 +821,20 @@ int main(int argc, char **argv)
     QApplication::processEvents();
     assert(UiScale::isDark() && UiScale::language() == "en" && UiScale::percent() == 100);
     assert(second->view->backgroundBrush().color() == Qt::white);
-    assert(second->verilogSourceDock->isHidden() && second->toolBox->isHidden());
+    assert(second->verilogSourceDock->isHidden() && second->toolBox->isVisible());
     assert(!UiScale::settings().contains("workspace/source"));
     tabs->setCurrentWidget(first);
     QApplication::processEvents();
-    assert(first->verilogSourceDock->isVisible() && first->toolBox->isHidden());
+    assert(first->verilogSourceDock->isHidden() && first->toolBox->isHidden());
+    first->findChild<QAction *>("panel_source")->trigger();
+    assert(first->verilogSourceDock->isVisible());
     assert(first->view->transform() == canvas);
     code->undo();
     assert(first->verilogSourceContent() == source);
     code->redo();
     assert(first->verilogSourceContent() == source + "// edited\n");
     saveSource(first, dir.filePath("edited.v"));
+    first->findChild<QAction *>("resetWorkspace")->trigger();
     checkDesignWorkspaces();
     checkWelcomePage();
     checkCanvasResize();

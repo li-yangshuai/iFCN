@@ -20,8 +20,8 @@ Choose **Help → Contact Us…** to report a bug or suggest a feature on [GitHu
 
 ## Try XOR2
 
-1. Open the [XOR2 netlist](benchmarks/TOY/xor2_demo.v) with **File → Open** and click **Place & Route**.
-2. Under **Combinational**, choose **Heuristic (GA+A\*)**, keep **Automatic**, select **USE** and click **Run layout**.
+1. Open the [XOR2 netlist](benchmarks/TOY/xor2_demo.v) with **File → Open**. To edit the netlist, select **Verilog Source** in the left sidebar.
+2. Choose **Place & Route → Combinational → Heuristic (GA+A\*)**, keep **Automatic** and **USE**, then click **Place & Route**. In **Circuit Structure**, switch between [Logic](doc/images/xor2-logic.png) and **Routed** to compare the input netlist with the layout.
 3. You can also open the [completed XOR2 layout](results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn) directly. Choose **Simulation → Start Bistable Simulation** to view waveforms, then **Energy Analysis → Start Energy Analysis…** to inspect energy per cycle and average power. Each run opens its results and shows the file path in the status bar.
 
 ![iFCN placement and routing interface with combinational algorithms](doc/images/layout-start.png)

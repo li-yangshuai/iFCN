@@ -377,7 +377,20 @@ int main(int argc, char **argv)
     Typewindow *table = nullptr;
     for (auto *widget : QApplication::topLevelWidgets())
         if (auto *window = qobject_cast<Typewindow *>(widget)) table = window;
-    assert(table && QMetaObject::invokeMethod(table, "loadDataFromFile", Q_ARG(QString, vectors.fileName())));
+    assert(table);
+    auto *vectorTable = table->findChild<QTableView *>();
+    auto *add = table->findChild<QAction *>("vectorInsertAfter");
+    auto *before = table->findChild<QAction *>("vectorInsertBefore");
+    auto *remove = table->findChild<QAction *>("vectorDelete");
+    assert(vectorTable && vectorTable->isVisible() && add && before && remove);
+    assert(add->isEnabled() && !before->isEnabled() && !remove->isEnabled());
+    add->trigger();
+    assert(vectorTable->model()->columnCount() == 3);
+    vectorTable->setCurrentIndex(vectorTable->model()->index(0, 2));
+    assert(before->isEnabled() && remove->isEnabled());
+    remove->trigger();
+    assert(vectorTable->model()->columnCount() == 2 && !remove->isEnabled());
+    assert(QMetaObject::invokeMethod(table, "loadDataFromFile", Q_ARG(QString, vectors.fileName())));
     const auto *model = table->findChild<QTableView *>()->model();
     assert(model->rowCount() == 1 && model->columnCount() == 6);
     assert(model->index(0, 0).data().toString() == "A");

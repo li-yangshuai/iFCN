@@ -15,6 +15,7 @@ QTabBar { background: @tabs; }
 QTabBar::tab { padding: 5px 12px; border-top: 2px solid transparent; border-right: 1px solid #d7dce2; background: @tabInactive; color: #505d6e; }
 QTabBar::tab:hover { background: #f5f6f8; }
 QTabBar::tab:selected { color: #192635; background: @tabActive; border-top: 2px solid @accent; }
+MainWindow > QTabBar::tab { padding: 4px 5px; }
 QTabBar::close-button { image: url(:/close-tab.svg); width: 14px; height: 14px; border-radius: 2px; }
 QTabBar::close-button:hover { background: #d2dbe5; }
 QToolBar { border: 0; border-bottom: 1px solid #d9dfe6; background: #ffffff; spacing: 3px; padding: 3px 6px; }
@@ -30,15 +31,20 @@ QStatusBar::item { border: 0; }
 QWidget#CustomStatusBar { background: @status; }
 QToolButton, QPushButton { padding: 3px 9px; min-height: 18px; border-radius: 3px; border: 1px solid #ccd3dc; background: #ffffff; }
 QToolButton { border-color: transparent; background: transparent; padding: 2px 5px; }
+QToolBar#workspaceToolBar QToolButton { padding: 1px 4px; }
+QToolBar#workspaceToolBar QToolButton#moreLayoutTools { padding-right: 18px; }
+QToolBar#workspaceToolBar QToolButton#moreLayoutTools::menu-indicator {
+    image: url(:/chevron-down.svg); subcontrol-position: center right; width: 14px; height: 14px;
+}
 QToolButton:hover, QPushButton:hover { background: #e2e7ed; }
 QToolButton:pressed, QPushButton:pressed { background: #d3deea; }
 QToolButton:checked, QPushButton:checked { background: #dbeaff; color: #144d81; }
-QToolButton#clockZoneButton { padding: 2px 20px 2px 5px; }
+QToolBar#workspaceToolBar QToolButton#clockZoneButton { padding: 1px 20px 1px 4px; }
 QToolButton#clockZoneButton::menu-button { width: 16px; background: transparent; border: none; }
 QToolButton#clockZoneButton::menu-button:hover { background: #d3deea; }
 QToolButton#clockZoneButton::menu-arrow { image: url(:/chevron-down.svg); width: 10px; height: 7px; }
 QPushButton:default, QToolButton#primaryAlgorithmButton { background: @primary; border: 1px solid transparent; color: white; }
-QToolButton#primaryAlgorithmButton { padding: 2px 20px 2px 12px; font-weight: bold; }
+QToolBar#workspaceToolBar QToolButton#primaryAlgorithmButton { padding: 2px 20px 2px 12px; font-weight: bold; }
 QToolButton#primaryAlgorithmButton::menu-button { width: 16px; }
 QToolButton#primaryAlgorithmButton:hover, QPushButton:default:hover { background: @primaryHover; }
 QToolButton#primaryAlgorithmButton:disabled { background: #d2d8e1; color: #64748b; }
@@ -60,6 +66,8 @@ QWidget#panelTitle QLabel { color: #32445c; font-weight: bold; }
 QWidget#panelTitle QToolButton { padding: 1px 3px; min-height: 16px; }
 QWidget#panelTitle QToolButton#verilogGenerateButton { color: #1156a6; font-weight: bold; }
 QWidget#panelTitle QComboBox { padding: 0 4px; }
+QLabel#schematicHint { color: #52647a; margin: 10px 18px; }
+QWidget#phaseCodecPanel QToolButton { padding: 2px 3px; }
 QMainWindow::separator, QSplitter::handle { background: #b9c3cf; width: 5px; height: 5px; }
 QMainWindow::separator:hover, QSplitter::handle:hover { background: @accent; }
 QTabWidget#library QTabBar::tab { padding: 5px 1px; border: none; border-bottom: 2px solid transparent; }
@@ -82,6 +90,7 @@ QScrollBar::handle { background: #aeb7c2; min-height: 20px; min-width: 20px; }
 QScrollBar::handle:hover { background: #8995a3; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QWidget#statusSummary { background: @status; border-top: 1px solid #d9dfe6; }
+QWidget#statusMessageArea { background: transparent; }
 QWidget#statusSummary QLabel, QWidget#statusSummary QToolButton { background: transparent; color: @statusText; padding: 0 4px; border: none; min-height: 16px; }
 QWidget#operationStatus QLabel { color: @statusText; }
 QWidget#statusSummary QToolButton#canvasZoom { padding-right: 14px; }

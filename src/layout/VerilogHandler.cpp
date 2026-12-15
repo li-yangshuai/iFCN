@@ -836,11 +836,14 @@ VerilogHandler::VerilogHandler(MainWindow *parent)
 void VerilogHandler::runLayout(const QString &filePath, const LayoutOptions &options)
 {
     if (filePath.isEmpty() || graphSearch || heuristicLayoutRunning || sequentialLayoutRunning) return;
+    emit layoutInputReady(filePath, false);
     switch (options.method) {
     case LayoutMethod::RegisterCut:
     case LayoutMethod::CyclicFeedback: {
         auto *job = new SequentialLayout(this);
         sequentialLayoutRunning = true;
+        connect(job, &SequentialLayout::cutNetlistReady, this,
+                [this](const QString &path) { emit layoutInputReady(path, true); });
         connect(job, &SequentialLayout::progress, this, [this](const QString &detail) {
             emit operationProgress(detail, -1, 0);
         });

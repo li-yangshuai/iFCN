@@ -6,6 +6,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QDockWidget>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QPlainTextEdit>
@@ -44,7 +45,37 @@ void MainWindow::setupWorkspace()
     connect(preview, &QTimer::timeout, this, &MainWindow::updateSourcePreview);
     connect(verilogSourceEditor, &QPlainTextEdit::textChanged, this, [this, preview] {
         refreshWorkspace();
-        if (workspace == Workspace::Source) preview->start();
+        if (workspace == Workspace::Source && !layoutPreviewActive) preview->start();
+    });
+    // The submitted input may be an unsaved editor snapshot, an external file
+    // or the synthesized D/Q netlist in a short-lived solver directory.
+    connect(verilogHandler, &VerilogHandler::layoutInputReady, this,
+            [this, preview](const QString &path, bool registerCut) {
+        preview->stop();
+        layoutPreviewActive = true;
+        QFile file(path);
+        pendingLogic = {};
+        if (file.open(QIODevice::ReadOnly) && file.size() <= 1024 * 1024)
+            pendingLogic = {QString::fromUtf8(file.readAll()), registerCut};
+        schematicTabs->setTabEnabled(1, false);
+        showLogicPreview(pendingLogic, true);
+    });
+    connect(verilogHandler, &VerilogHandler::operationFinished, this, [this] {
+        layoutPreviewActive = false;
+        pendingLogic = {};
+    });
+    connect(verilogHandler, &VerilogHandler::operationFailed, this, [this] {
+        if (!layoutPreviewActive) return;
+        layoutPreviewActive = false;
+        pendingLogic = {};
+        if (!gateLevelMapping->nodes.isEmpty()) {
+            schematicTabs->setTabEnabled(1, true);
+            showLogicPreview(mappedLogic, true);
+        } else if (workspace == Workspace::Source) {
+            updateSourcePreview();
+        } else {
+            showLogicPreview({}, false);
+        }
     });
 
     connect(view, &QCADView::canvasScaleChanged, customStatusBar, &CustomStatusBar::setCanvasScale);
@@ -95,11 +126,11 @@ void MainWindow::refreshWorkspace()
         : !view->isEmptyStateVisible() || manualCanvas || !curFile.isEmpty() ? Workspace::Manual
         : source ? Workspace::Source : Workspace::Welcome;
     if (next != workspace) {
-        if (sourcePreview && !mapped) {
-            circuitSchematicView->clearCircuit();
+        if (sourcePreview && !mapped && !layoutPreviewActive) {
+            logicSchematicView->clearCircuit();
+            sourcePreview = false;
             circuitSchematicDock->setWindowTitle(tr("Circuit Structure"));
         }
-        sourcePreview = false;
         workspace = next;
         if (workspace == Workspace::Manual) manualCanvas = true;
         panelsNeedLayout = true;
@@ -114,15 +145,22 @@ void MainWindow::refreshWorkspace()
 
 void MainWindow::updateSourcePreview()
 {
-    if (workspace != Workspace::Source || !gateLevelMapping->nodes.isEmpty()) return;
-    const bool available = verilogSourceEditor->document()->characterCount() <= 65537
-        && circuitSchematicView->previewSource(verilogSourceContent());
-    if (!available) circuitSchematicView->clearCircuit();
-    const auto title = available ? tr("Logic Preview") : tr("Circuit Structure");
-    circuitSchematicDock->setWindowTitle(title);
-    if (circuitSchematicFloatWindow) circuitSchematicFloatWindow->setWindowTitle(title);
-    if (sourcePreview == available) return;
+    if (layoutPreviewActive || workspace != Workspace::Source || !gateLevelMapping->nodes.isEmpty()) return;
+    const bool small = verilogSourceEditor->document()->characterCount() <= 65537;
+    showLogicPreview({small ? verilogSourceContent() : QString(), false}, false);
+}
+
+void MainWindow::showLogicPreview(const LogicInput &input, bool submitted)
+{
+    schematicTabs->setTabText(0, input.registerCut ? tr("Logic (D/Q)") : tr("Logic"));
+    schematicTabs->setTabToolTip(0, input.registerCut
+        ? tr("Show the logic between register outputs (Q) and inputs (D).")
+        : tr("Show the parsed circuit from inputs on the left to outputs on the right."));
+    const bool available = !input.text.isEmpty() && logicSchematicView->previewSource(input.text, submitted);
+    if (!available) logicSchematicView->clearCircuit();
+    const bool changed = sourcePreview != available;
     sourcePreview = available;
+    if (!changed && !submitted) return;
     panelsNeedLayout = true;
     if (isVisible()) adaptWorkspace();
 }
@@ -157,7 +195,7 @@ void MainWindow::resetWorkspace()
         panel->setChecked(visible);
         widget->setVisible(visible);
     }
-    phaseWasActive = false;
+    lastInspectorTab = nullptr;
     panelsNeedLayout = true;
     adaptWorkspace(true);
     if (!layoutInfoDock->isHidden()) layoutInfoDock->raise();
@@ -179,19 +217,30 @@ void MainWindow::togglePanelSize(QDockWidget *dock, QDialog **floating)
     }
 }
 
+QDockWidget *MainWindow::visibleInspectorTab() const
+{
+    for (auto *dock : {layoutInfoDock, phaseCodecDock, structure3DDock})
+        if (!dock->visibleRegion().isEmpty()) return dock;
+    return nullptr;
+}
+
 void MainWindow::arrangePanels(int scale, bool rescaled)
 {
     const int room = width() * 100 / qMax(80, scale);
-    const int heightRoom = height() * 100 / qMax(80, scale);
-    const bool manual = workspace == Workspace::Manual;
+    // The file tabs now occupy the top of the view inside this editor.
+    const int available = height() - view->viewport()->geometry().top();
+    const int heightRoom = available * 100 / qMax(80, scale);
+    const bool design = workspace == Workspace::Welcome || workspace == Workspace::Manual;
     const bool mapped = workspace == Workspace::Mapped;
     const bool source = workspace == Workspace::Source;
-    const bool inspectorRoom = room >= 900 && width() >= 900 && heightRoom >= 385 && height() >= 390;
-    const bool showCircuit = inspectorRoom && (mapped || (source && sourcePreview && room >= 1060));
-    const bool showInfo = inspectorRoom && (mapped || manual);
-    const bool showLibrary = (manual && room >= 560) ||
+    const bool inspectorRoom = room >= 900 && width() >= 900 && heightRoom >= 385 && available >= 390;
+    const bool showCircuit = inspectorRoom && (design || mapped || (source && sourcePreview &&
+        (layoutPreviewActive || verilogSourceDock->isHidden() || room >= 1060)));
+    const bool showInfo = inspectorRoom && (mapped || design);
+    const bool showLibrary = (design && room >= 560) ||
         (mapped && (room >= 1150 || (currentMode == EditMode::Insert && room >= 750)));
-    const bool showSource = source || (mapped && !verilogSourceEditor->document()->isEmpty() && room >= 1550);
+    const bool showSource = source || (design && room >= 1000 && width() >= 960)
+        || (mapped && !verilogSourceEditor->document()->isEmpty() && room >= 1550);
 
     // Automatic folds never write preferences. An explicit click can show a
     // panel on a small screen until the next change of size band.
@@ -202,7 +251,8 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
             if (!dock->widget()) return false;
         if (space) widget->setProperty("forceCompact", false);
         widget->setProperty("hadSpace", space);
-        const bool wanted = UiScale::settings().value("panels/" + action->data().toString(), true).toBool();
+        const bool wanted = UiScale::settings().value("panels/" + action->data().toString(),
+                                                       action->property("defaultVisible")).toBool();
         const bool pinned = widget->property("pinnedOpen").toBool()
             && (space || widget->property("forceCompact").toBool());
         const bool show = wanted && (relevant || pinned);
@@ -213,15 +263,15 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
         action->setChecked(show);
         return true;
     };
-    const bool libraryChanged = display(toolBox, showLibrary, room >= (manual ? 590 : 800));
+    const bool libraryChanged = display(toolBox, showLibrary, room >= (design ? 590 : 800));
     const bool sourceChanged = display(verilogSourceDock, showSource, source || room >= 590);
-    if (!inspectorRoom && !phaseCodecDock->isHidden())
-        phaseWasActive = !phaseCodecDock->visibleRegion().isEmpty();
+    if (auto *active = visibleInspectorTab()) lastInspectorTab = active;
     display(circuitSchematicDock, showCircuit, inspectorRoom);
-    const bool phaseChanged = display(phaseCodecDock, inspectorRoom && mapped, inspectorRoom);
+    const bool phaseChanged = display(phaseCodecDock, showInfo, inspectorRoom);
+    const bool structureChanged = display(structure3DDock, showInfo, inspectorRoom);
     const bool infoChanged = display(layoutInfoDock, showInfo, inspectorRoom);
-    if (phaseChanged || infoChanged) {
-        auto *bottom = phaseWasActive && !phaseCodecDock->isHidden() ? phaseCodecDock : layoutInfoDock;
+    if (phaseChanged || infoChanged || structureChanged) {
+        auto *bottom = lastInspectorTab && !lastInspectorTab->isHidden() ? lastInspectorTab : layoutInfoDock;
         if (!bottom->isHidden()) bottom->raise();
     }
 
@@ -229,7 +279,7 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
     const int reserved = source ? 710 : 560;
     const int inspector = qBound(px(245), qRound(width() * inspectorFraction),
                                  qMax(px(245), width() - px(reserved)));
-    for (auto *dock : {circuitSchematicDock, layoutInfoDock, phaseCodecDock}) {
+    for (auto *dock : {circuitSchematicDock, layoutInfoDock, phaseCodecDock, structure3DDock}) {
         if (!dock->isHidden()) {
             resizeDocks({dock}, {inspector}, Qt::Horizontal);
             break;

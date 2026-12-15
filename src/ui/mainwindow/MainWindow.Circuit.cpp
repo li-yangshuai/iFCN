@@ -45,6 +45,11 @@ QString safeFileStem(QString text)
 }
 } // namespace
 
+CircuitSchematicView *MainWindow::activeSchematic() const
+{
+    return schematicTabs->currentIndex() == 0 ? logicSchematicView : circuitSchematicView;
+}
+
 void MainWindow::updateCircuitSchematicFromMapping(const GateLevelMapping &mapping)
 {
     updateCircuitSchematicFromRawData(mapping.circuitName,
@@ -117,6 +122,13 @@ void MainWindow::updateCircuitSchematicFromRawData(const QString &circuitName,
         schematicClockGrid.push_back(clock);
     }
 
+    // Only keep logic that belongs to this result. Loading an unrelated
+    // standalone layout must never inherit an earlier run's circuit.
+    mappedLogic = layoutPreviewActive && sourcePreview ? pendingLogic : LogicInput{};
+    if (!layoutPreviewActive) {
+        sourcePreview = false;
+        logicSchematicView->clearCircuit();
+    }
     circuitSchematicView->setCircuit(circuitName,
                                      schematicNodes,
                                      schematicEdges,
@@ -146,7 +158,8 @@ void MainWindow::exportCircuitSchematicSvg()
     const QString circuitName = gateLevelMapping != nullptr
         ? gateLevelMapping->circuitName
         : QString();
-    const QString defaultFileName = safeFileStem(circuitName) + QStringLiteral("_structure.pdf");
+    const QString defaultFileName = safeFileStem(circuitName) +
+        (activeSchematic() == logicSchematicView ? QStringLiteral("_logic.pdf") : QStringLiteral("_structure.pdf"));
     const QFileInfo currentInfo(curFile);
     const QString defaultDir = currentInfo.absoluteDir().exists()
         ? currentInfo.absoluteDir().absolutePath()
@@ -195,10 +208,10 @@ bool MainWindow::saveCircuitSchematicGraphic(const QString &filePath)
 
     const QString suffix = QFileInfo(filePath).suffix().toLower();
     if (suffix == QStringLiteral("pdf")) {
-        return circuitSchematicView->exportToPdf(filePath);
+        return activeSchematic()->exportToPdf(filePath);
     }
     if (suffix == QStringLiteral("svg")) {
-        return circuitSchematicView->exportToSvg(filePath);
+        return activeSchematic()->exportToSvg(filePath);
     }
     return false;
 }
@@ -216,7 +229,7 @@ void MainWindow::slotCircuitEdgeActivated(int sourceNodeIndex, int sinkNodeIndex
 void MainWindow::slotClearCircuitSelection()
 {
     if (circuitSchematicView != nullptr) {
-        circuitSchematicView->clearSelectionState();
+        activeSchematic()->clearSelectionState();
     }
     clearCircuitNodeHighlight();
     printToStatusBar(tr("Circuit selection cleared"));

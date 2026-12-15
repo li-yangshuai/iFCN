@@ -1,4 +1,5 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/widgets/LayeredStructure3DView.h"
 #include "ui/mainwindow/DesignFile.h"
 #include "layout/FixedClock.h"
 #include <QAbstractButton>
@@ -61,6 +62,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
         }
     });
     connect(scene, &QCADScene::clockRegionsChanged, this, [this]() {
+        canAppendCellToSnapshot = false;
         // QCADScene may be hosted inside TabbedMainWindow, so its view's top-level
         // window is not necessarily this MainWindow.  Update the empty-state card
         // from the signal instead of relying on QCADScene's window cast.
@@ -70,7 +72,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
         if (phaseCodecPreviewActive) {
             updatePhaseCodecPreview();
         }
-        if (structure3DDock != nullptr && structure3DDock->isVisible()) {
+        if (structure3DView && !structure3DView->visibleRegion().isEmpty()) {
             updateStructure3DView();
         }
     });
@@ -92,7 +94,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
             toggleClockGridAction->setChecked(true);
         }
         updateCircuitSchematicFromMapping(*gateLevelMapping);
-        if (structure3DDock != nullptr && structure3DDock->isVisible()) {
+        if (structure3DView && !structure3DView->visibleRegion().isEmpty()) {
             updateStructure3DView();
         }
     });
@@ -134,6 +136,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             case QEvent::Resize: {
                 const auto *resize = static_cast<QResizeEvent *>(event);
                 if ((watched == centralWidget && resize->oldSize().height() != resize->size().height())
+                    || (phaseCodecTable && watched == phaseCodecTable->viewport() && phaseCodecTable->rowCount())
                     || (watched == circuitSchematicDock && resize->oldSize().width() != resize->size().width()))
                     requestInspectorFit();
                 break;

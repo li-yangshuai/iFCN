@@ -2,13 +2,12 @@
 #include "simulation/IO.hpp"
 #include "ui/UiScale.h"
 #include <QSaveFile>
-#include <QVBoxLayout>
+#include <QLabel>
+#include <QStatusBar>
 #include <QToolBar>
 #include <QHeaderView>
 #include <QStandardItem>
 #include <QStyledItemDelegate>
-#include <QCheckBox>
-#include <QSpinBox>
 
 // 禁止编辑的委托类
 class NoEditDelegate : public QStyledItemDelegate
@@ -34,19 +33,22 @@ Typewindow::Typewindow(QWidget *parent, const QVector<QString>& lablename)
 {
     setWindowTitle(tr("Input Vectors"));
     UiScale::installZoomShortcuts(this);
-    resize(UiScale::windowSize(this, {560, 160}));
+    resize(UiScale::windowSize(this, {620, 240}));
     // 初始化中央窗口部件
     createCentralWidget();
     this->inputname = lablename;
     // 设置表头
     model->setHorizontalHeaderLabels({tr("Input"), tr("Active")});
     model->setRowCount(lablename.size());
+    const auto lockHint = tr("Uncheck Active to lock a row. Locked values are still saved.");
+    model->horizontalHeaderItem(1)->setToolTip(lockHint);
 
     for (int i = 0; i < lablename.size(); ++i) {
         model->setItem(i, 0, new QStandardItem(lablename[i]));
         auto *item = new QStandardItem();
         item->setCheckable(true);
         item->setCheckState(Qt::Checked);
+        item->setToolTip(lockHint);
         model->setItem(i, 1, item);
     }
 
@@ -68,8 +70,12 @@ Typewindow::Typewindow(QWidget *parent, const QVector<QString>& lablename)
     // 初始化工具栏
     createToolBar();
 
-    // 默认状态
-    slotExhaustive();  // 默认按下exhaustive按钮
+    auto *hint = new QLabel(inputname.isEmpty() ? tr("Add inputs to the layout before editing vectors.") : lockHint);
+    hint->setWordWrap(true);
+    statusBar()->setStyleSheet("QStatusBar { background: transparent; }");
+    statusBar()->addWidget(hint, 1);
+    connect(tableView->selectionModel(), &QItemSelectionModel::selectionChanged, this, &Typewindow::updateActions);
+    updateActions();
 }
 
 Typewindow::~Typewindow() {}
@@ -80,6 +86,7 @@ void Typewindow::createCentralWidget()
     tableView = new QTableView(this);
     tableView->setModel(model);
     tableView->setSelectionBehavior(QTableView::SelectColumns);
+    tableView->setSelectionMode(QTableView::SingleSelection);
     tableView->horizontalHeader()->setStretchLastSection(true);
 
     // 设置列宽和对齐方式
@@ -90,39 +97,45 @@ void Typewindow::createCentralWidget()
 
 void Typewindow::createToolBar()
 {
-    QToolBar *toolBar = addToolBar(tr("Tool Bar"));
-    toolBar->setStyleSheet("QToolButton { padding-left: 0; padding-right: 0; }");
-    
-    openAction = new QAction(tr("Open"), this);
-    saveAction = new QAction(tr("Save"), this);
-    insertbeforAction = new QAction(tr("Insert Before"), this);
-    insertafterAction = new QAction(tr("Insert After"), this);
-    deleteAction = new QAction(tr("Delete"), this);
-
-    connect(openAction, SIGNAL(triggered()), this, SLOT(slotOpenFile()));
-    connect(saveAction, SIGNAL(triggered()), this, SLOT(slotSaveFile()));
-    connect(insertbeforAction, &QAction::triggered, this, &Typewindow::slotInsertBefore);
-    connect(insertafterAction, &QAction::triggered, this, &Typewindow::slotInsertAfter);
-    connect(deleteAction, &QAction::triggered, this, &Typewindow::slotDeleteColumn);
-
-    exhaustiveAction = new QAction(tr("Exhaustive"), this);
-    exhaustiveAction->setCheckable(true);
-    exhaustiveAction->setChecked(true);  // 默认按下
-
-    vectortableAction = new QAction(tr("Vector Table"), this);
-    vectortableAction->setCheckable(true);
-
-    connect(exhaustiveAction, &QAction::triggered, this, &Typewindow::slotExhaustive);
-    connect(vectortableAction, &QAction::triggered, this, &Typewindow::slotVectortable);
-
-    toolBar->addAction(openAction);
-    toolBar->addAction(saveAction);
-    toolBar->addAction(insertbeforAction);
-    toolBar->addAction(insertafterAction);
-    toolBar->addAction(deleteAction);
-    toolBar->addAction(exhaustiveAction);
-    toolBar->addAction(vectortableAction);
+    QToolBar *toolBar = addToolBar(tr("Input Vectors"));
+    openAction = toolBar->addAction(tr("Open…"), this, &Typewindow::slotOpenFile);
+    openAction->setObjectName("vectorOpen");
+    openAction->setToolTip(tr("Load input vectors from a .vt file for simulation."));
+    saveAction = toolBar->addAction(tr("Save As…"), this, &Typewindow::slotSaveFile);
+    saveAction->setObjectName("vectorSave");
+    saveAction->setToolTip(tr("Save the current vectors to a .vt file for simulation."));
+    toolBar->addSeparator();
+    insertAfterAction = toolBar->addAction(tr("Add Vector"), this, &Typewindow::slotInsertAfter);
+    insertAfterAction->setObjectName("vectorInsertAfter");
+    insertBeforeAction = toolBar->addAction(tr("Insert Before"), this, &Typewindow::slotInsertBefore);
+    insertBeforeAction->setObjectName("vectorInsertBefore");
+    insertBeforeAction->setToolTip(tr("Insert a zero vector before the selected vector column."));
+    deleteAction = toolBar->addAction(tr("Delete Vector"), this, &Typewindow::slotDeleteColumn);
+    deleteAction->setObjectName("vectorDelete");
+    deleteAction->setToolTip(tr("Remove the selected vector column from the table."));
 }
+
+int Typewindow::selectedVectorColumn() const
+{
+    // The current index can outlive its selection after clearing or removing a column.
+    const auto selection = tableView->selectionModel()->selection();
+    if (selection.isEmpty() || selection.first().left() < 2) return -1;
+    return selection.first().left();
+}
+
+void Typewindow::updateActions()
+{
+    const bool selected = selectedVectorColumn() >= 2;
+    openAction->setEnabled(!inputname.isEmpty());
+    saveAction->setEnabled(!inputname.isEmpty() && model->columnCount() > 2);
+    insertAfterAction->setEnabled(!inputname.isEmpty());
+    insertAfterAction->setText(selected ? tr("Insert After") : tr("Add Vector"));
+    insertAfterAction->setToolTip(selected ? tr("Insert a zero vector after the selected vector column.")
+                                          : tr("Add a column of zeros at the end of the table."));
+    insertBeforeAction->setEnabled(selected);
+    deleteAction->setEnabled(selected);
+}
+
 void Typewindow::loadDataFromFile(const QString &filePath)
 {
     if (filePath.isEmpty()) return;
@@ -158,19 +171,20 @@ void Typewindow::loadDataFromFile(const QString &filePath)
         }
     }
     updateHeaderLabels();
-    slotVectortable();
+    tableView->clearSelection();
+    updateActions();
     emit sendvtnames(filePath);
 }
 
 void Typewindow::slotOpenFile()
 {
-    QString filePath = QFileDialog::getOpenFileName(this, tr("Open File"), "", tr("Text Files (*.vt)"));
+    QString filePath = QFileDialog::getOpenFileName(this, tr("Open Input Vectors"), "", tr("Input vectors (*.vt)"));
     loadDataFromFile(filePath);
 }
 
 void Typewindow::slotSaveFile()
 {
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Save File"), "", tr("VT files (*.vt);;All files (*.*)"));
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Save Input Vectors"), "", tr("Input vectors (*.vt);;All files (*.*)"));
 
     if (!fileName.isEmpty()) {
         if (!saveFile(fileName)) {
@@ -181,54 +195,42 @@ void Typewindow::slotSaveFile()
     }
 }
 
+void Typewindow::insertVector(int column)
+{
+    if (inputname.isEmpty() || !model->insertColumn(column)) return;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        auto *item = new QStandardItem();
+        item->setCheckable(true);
+        item->setCheckState(Qt::Unchecked);
+        item->setEnabled(model->item(row, 1)->checkState() == Qt::Checked);
+        model->setItem(row, column, item);
+    }
+    updateHeaderLabels();
+    tableView->selectColumn(column);
+    tableView->scrollTo(model->index(0, column));
+    updateActions();
+}
 
 void Typewindow::slotInsertBefore()
 {
-    int col = tableView->currentIndex().column();
-    if (col > 1) {
-        model->insertColumn(col);
-        for (int i = 0; i < model->rowCount(); ++i) {
-            auto *item = new QStandardItem();
-            item->setCheckable(true);
-            item->setCheckState(Qt::Unchecked);
-            model->setItem(i, col, item);
-
-            // 检查Active列的状态，并设置新列的样式
-            if (model->item(i, 1)->checkState() == Qt::Unchecked) {
-                item->setEnabled(false);
-            }
-        }
-        updateHeaderLabels();
-    }
+    const int column = selectedVectorColumn();
+    if (column >= 2) insertVector(column);
 }
 
 void Typewindow::slotInsertAfter()
 {
-    int col = tableView->currentIndex().column();
-    if (col >= 1) {
-        model->insertColumn(col + 1);
-        for (int i = 0; i < model->rowCount(); ++i) {
-            auto *item = new QStandardItem();
-            item->setCheckable(true);
-            item->setCheckState(Qt::Unchecked);
-            model->setItem(i, col + 1, item);
-
-            // 检查Active列的状态，并设置新列的样式
-            if (model->item(i, 1)->checkState() == Qt::Unchecked) {
-                item->setEnabled(false);
-            }
-        }
-        updateHeaderLabels();
-    }
+    const int column = selectedVectorColumn();
+    insertVector(column >= 2 ? column + 1 : model->columnCount());
 }
 
 void Typewindow::slotDeleteColumn()
 {
-    int col = tableView->currentIndex().column();
-    if (col > 1) {
-        model->removeColumn(col);
-        updateHeaderLabels();
-    }
+    const int column = selectedVectorColumn();
+    if (column < 2) return;
+    model->removeColumn(column);
+    tableView->clearSelection();
+    updateHeaderLabels();
+    updateActions();
 }
 
 void Typewindow::updateHeaderLabels()
@@ -292,20 +294,3 @@ void Typewindow::onItemChanged(QStandardItem *item)
         tableView->viewport()->update();
     }
 }
-
-// exhaustive按钮被按下时，centralWidget不可见
-void Typewindow::slotExhaustive()
-{
-    exhaustiveAction->setChecked(true);
-    vectortableAction->setChecked(false);
-    centralWidget()->setVisible(false);
-}
-
-// vectortable按钮被按下时，centralWidget可见
-void Typewindow::slotVectortable()
-{
-    vectortableAction->setChecked(true);
-    exhaustiveAction->setChecked(false);
-    centralWidget()->setVisible(true);
-}
-

@@ -31,6 +31,7 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     auto *form = new QFormLayout(appearance);
     auto *theme = new QComboBox;
     theme->setObjectName("colorTheme");
+    theme->setToolTip(tr("Change the interface colors while keeping the layout canvas white."));
     theme->addItem(QStringLiteral("One Monokai"), "dark");
     theme->addItem(tr("Light"), "light");
     theme->addItem(tr("System"), "system");
@@ -39,6 +40,8 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
 
     auto *slider = new QSlider(Qt::Horizontal);
     slider->setObjectName("interfaceScale");
+    slider->setAccessibleName(tr("Window zoom"));
+    slider->setToolTip(tr("Resize text, icons and controls independently of the layout."));
     slider->setRange(7, 15);
     slider->setPageStep(1);
     slider->setValue(UiScale::percent() / 10);
@@ -49,7 +52,8 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     auto *row = new QHBoxLayout;
     row->addWidget(slider, 1);
     row->addWidget(percent);
-    auto *reset = new QPushButton(tr("Reset"));
+    auto *reset = new QPushButton(tr("Reset Zoom"));
+    reset->setToolTip(tr("Reset interface zoom to 100%"));
     connect(reset, &QPushButton::clicked, this, [slider] { slider->setValue(10); });
     row->addWidget(reset);
     form->addRow(tr("Window zoom"), row);
@@ -71,6 +75,7 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     QList<QCheckBox *> checks;
     for (auto *action : panels) {
         auto *box = new QCheckBox(action->text());
+        if (action->toolTip() != action->text()) box->setToolTip(action->toolTip());
         box->setObjectName("show_" + action->data().toString());
         const auto *panel = action->property("panel").value<QWidget *>();
         box->setChecked(action->isChecked() || panel->property("autoFolded").toBool());
@@ -87,6 +92,9 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     layout->addWidget(scroll);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::RestoreDefaults | QDialogButtonBox::Ok |
                                           QDialogButtonBox::Cancel | QDialogButtonBox::Apply);
+    buttons->button(QDialogButtonBox::RestoreDefaults)->setToolTip(
+        tr("Reset appearance, language and panel layout when you apply these settings."));
+    buttons->button(QDialogButtonBox::Apply)->setToolTip(tr("Save changes and keep Preferences open."));
     layout->addWidget(buttons);
     auto apply = [=] {
         UiScale::setLanguage(language->currentData().toString());

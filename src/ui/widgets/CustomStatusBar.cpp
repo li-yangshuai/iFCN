@@ -144,7 +144,14 @@ void enablePathOpening(QLabel *label)
 class CustomStatusBar::SummaryLabel final : public QLabel
 {
 public:
-    using QLabel::QLabel;
+    explicit SummaryLabel(QWidget *area) : QLabel(area)
+    {
+        // The summary always elides to the available space. Keep QLabel's
+        // changing text size hint out of the main window's layout, otherwise
+        // every coordinate update can repaint the entire circuit canvas.
+        area->installEventFilter(this);
+        setGeometry(area->rect());
+    }
 
     void setMessage(const QString &message)
     {
@@ -162,6 +169,13 @@ public:
     }
 
 protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (object == parentWidget() && event->type() == QEvent::Resize)
+            setGeometry(parentWidget()->rect());
+        return QLabel::eventFilter(object, event);
+    }
+
     void resizeEvent(QResizeEvent *event) override
     {
         QLabel::resizeEvent(event);
@@ -217,17 +231,17 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     summaryBadgeLabel->setAlignment(Qt::AlignCenter);
 
 
-    latestMessageLabel = new SummaryLabel(summaryWidget);
+    auto *messageArea = new QWidget(summaryWidget);
+    messageArea->setObjectName("statusMessageArea");
+    latestMessageLabel = new SummaryLabel(messageArea);
     latestMessageLabel->setTextFormat(Qt::RichText);
     latestMessageLabel->setIndent(0);
     latestMessageLabel->setObjectName(QStringLiteral("latestStatusMessage"));
-    latestMessageLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    latestMessageLabel->setMinimumWidth(0);
     enablePathOpening(latestMessageLabel);
 
     detailsButton = new QToolButton(summaryWidget);
     detailsButton->setObjectName(QStringLiteral("statusDetailsButton"));
-    detailsButton->setText(tr("Details"));
+    detailsButton->setText(tr("Log"));
     detailsButton->setToolTip(tr("Show or hide the operation log"));
     detailsButton->setCheckable(true);
     detailsButton->setAutoRaise(true);
@@ -236,12 +250,12 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     summaryLayout->setContentsMargins(5, 2, 5, 2);
     summaryLayout->setSpacing(8);
     summaryLayout->addWidget(summaryBadgeLabel);
-    summaryLayout->addWidget(latestMessageLabel, 1);
+    summaryLayout->addWidget(messageArea, 1);
     summaryLayout->addWidget(detailsButton);
 
     canvasZoom = new QToolButton(summaryWidget);
     canvasZoom->setObjectName("canvasZoom");
-    canvasZoom->setToolTip(tr("Canvas zoom · Scroll over the layout to zoom"));
+    canvasZoom->setToolTip(tr("Choose a layout zoom level or scroll over the canvas to zoom."));
     auto *scales = new QMenu(canvasZoom);
     for (int percent : {25, 50, 75, 100, 150, 200, 400}) {
         auto *scale = scales->addAction(QString::number(percent) + "%");
@@ -254,7 +268,7 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     fitCanvas = new QToolButton(summaryWidget);
     fitCanvas->setObjectName("fitCanvas");
     fitCanvas->setText(tr("Fit"));
-    fitCanvas->setToolTip(tr("Fit Layout"));
+    fitCanvas->setToolTip(tr("Center the entire layout and fit it in the canvas."));
     connect(fitCanvas, &QToolButton::clicked, this, &CustomStatusBar::fitRequested);
     summaryLayout->addWidget(canvasZoom);
     summaryLayout->addWidget(fitCanvas);
@@ -265,16 +279,17 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
         auto *button = new QToolButton(summaryWidget);
         button->setText(text);
         button->setToolTip(tip);
+        if (step != 0) button->setAccessibleName(tip);
         connect(button, &QToolButton::clicked, this, [step] {
             UiScale::setPercent(step == 0 ? 100 : UiScale::percent() + step);
         });
         summaryLayout->addWidget(button);
         return button;
     };
-    auto *minus = zoomButton(QStringLiteral("−"), tr("Zoom Out"), -10);
-    auto *zoom = zoomButton({}, tr("Reset Zoom"), 0);
+    auto *minus = zoomButton(QStringLiteral("−"), tr("Zoom out the interface"), -10);
+    auto *zoom = zoomButton({}, tr("Reset interface zoom to 100%"), 0);
     zoom->setObjectName("windowZoom");
-    auto *plus = zoomButton(QStringLiteral("+"), tr("Zoom In"), 10);
+    auto *plus = zoomButton(QStringLiteral("+"), tr("Zoom in the interface"), 10);
     UiScale::onChanged(this, [minus, zoom, plus] {
         zoom->setText(tr("UI %1%").arg(UiScale::percent()));
         minus->setEnabled(UiScale::percent() > 70);
@@ -299,7 +314,7 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
 
     connect(detailsButton, &QToolButton::toggled, this, [this](bool visible) {
         scrollArea->setVisible(visible);
-        detailsButton->setText(visible ? tr("Hide details") : tr("Details"));
+        detailsButton->setText(visible ? tr("Hide Log") : tr("Log"));
         updateGeometry();
     });
 }

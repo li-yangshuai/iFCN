@@ -2,6 +2,8 @@
 #include "power/EnergyRun.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/widgets/CircuitSchematicView.h"
+#include <QTabWidget>
 #include "ui/widgets/LayoutDialog.h"
 #include "ui/widgets/WaveformData.h"
 #include "ui/widgets/waveformwindow.h"
@@ -90,6 +92,10 @@ void runLayout(MainWindow &editor)
     auto *menu = child<QToolButton>(&editor, "primaryAlgorithmButton")->menu();
     bool mapped = false;
     QObject scope;
+    QObject::connect(editor.layoutHandler(), &VerilogHandler::operationStarted, &scope, [&] {
+        assert(editor.schematicTabs->isTabEnabled(0) && !editor.schematicTabs->isTabEnabled(1));
+        assert(editor.schematicTabs->currentWidget() == editor.logicSchematicView);
+    });
     QObject::connect(editor.layoutHandler(), &VerilogHandler::operationFinished, &scope, [&] { mapped = true; });
     QObject::connect(editor.layoutHandler(), &VerilogHandler::operationFailed, &scope,
                      [](const QString &message) { qFatal("GA failed: %s", qPrintable(message)); });
@@ -149,7 +155,7 @@ void saveQca(MainWindow &editor, const QString &path, int cells)
         dialog->selectFile(path);
         static_cast<QDialog *>(dialog)->accept();
     });
-    action(editorMenu(editor, "File"), "SaveAs")->trigger();
+    action(editorMenu(editor, "File"), "Save As…")->trigger();
     assert(editor.currentFilePath() == path && !editor.isWindowModified());
     const auto qca = contents(path);
     assert(qca.contains("[#TYPE:DESIGN]") && qca.count("[TYPE:QCADCell]") == cells);
@@ -200,6 +206,18 @@ int main(int argc, char **argv)
     assert(editor && editor->verilogSourcePath() == source);
     assert(editor->verilogSourceContent().trimmed() == QString::fromUtf8(contents(source)).trimmed());
     runLayout(*editor);
+    auto *views = editor->schematicTabs;
+    assert(views->isTabEnabled(0) && views->isTabEnabled(1));
+    assert(views->currentWidget() == editor->logicSchematicView);
+    const auto logicFile = dir.filePath("logic.svg");
+    const auto routedFile = dir.filePath("routed.svg");
+    assert(editor->saveCircuitSchematicGraphic(logicFile));
+    views->setCurrentIndex(1);
+    assert(views->currentWidget() == editor->circuitSchematicView);
+    assert(editor->saveCircuitSchematicGraphic(routedFile));
+    assert(contents(logicFile).contains("<svg") && contents(routedFile).contains("<svg"));
+    assert(contents(logicFile) != contents(routedFile));
+    views->setCurrentIndex(0);
     const QString layout = editor->currentFilePath();
     const QFileInfo info(layout);
     assert(layout.startsWith(dir.path() + "/") && info.suffix() == "ifcn");

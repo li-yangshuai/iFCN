@@ -35,6 +35,7 @@ public:
     void generateSVG();
 
 signals:
+    void layoutInputReady(const QString &path, bool registerCut);
     void operationStarted(const QString &title, const QString &detail);
     void operationProgress(const QString &detail, int value, int maximum);
     void operationFinished(const QString &message);

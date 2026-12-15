@@ -40,7 +40,7 @@ public:
                     const QVector<NodeRecord> &nodes,
                     const QVector<EdgeRecord> &edges,
                     const QVector<ClockRecord> &clockGrid = {}, bool logicOnly = false);
-    bool previewSource(const QString &text);
+    bool previewSource(const QString &text, bool submitted = false);
     void clearCircuit();
     void selectNode(int nodeIndex);
     void zoomIn();
@@ -53,6 +53,7 @@ public:
     void clearSelectionState();
 
 signals:
+    void circuitAvailable(bool available);
     void nodeActivated(int nodeIndex);
     void edgeActivated(int sourceNodeIndex, int sinkNodeIndex);
 
@@ -75,7 +76,8 @@ private:
                          int sourceOrder,
                          int sourceCount,
                          int sinkOrder,
-                         int sinkCount);
+                         int sinkCount,
+                         bool logicOnly);
 
     QGraphicsScene *schematicScene = nullptr;
     QHash<int, CircuitSchematicNodeItem*> nodeItems;

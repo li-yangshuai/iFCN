@@ -330,7 +330,8 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--budget", type=float, default=120,
                         help="Soft solver budget in seconds; each native process has a hard timeout 10 seconds later (default 120/130)")
-    parser.add_argument("--attempts", type=int, default=320)
+    parser.add_argument("--attempts", type=int, default=ifcn.DEFAULT_GRAPH_DRAW_ATTEMPTS,
+                        help="Maximum search attempts (default %(default)s)")
     parser.add_argument("--export-candidates", action="store_true",
                         help="Retain native candidate snapshots in each case's candidates directory for separate validation")
     parser.add_argument("--reference-csv", type=Path, help="Optional validated reference rows with case, area_tiles, qca_cells and eligible flag")

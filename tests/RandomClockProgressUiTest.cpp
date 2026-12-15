@@ -10,6 +10,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QSettings>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cassert>
@@ -24,6 +25,8 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setStyle("Fusion");
     UiScale::settings().setValue("appearance/zoom", 150);
+    // Exercise the persisted choice to show the editor while working on source.
+    UiScale::settings().setValue("panels/source", true);
     UiScale::initialize();
     QFile source(directory.filePath("example.v"));
     assert(source.open(QIODevice::WriteOnly));
@@ -53,18 +56,18 @@ int main(int argc, char **argv)
     auto *bar = status->findChild<QProgressBar *>("operationProgress");
     auto *count = status->findChild<QLabel *>("operationCount");
     assert(bar && count && bar->maximum() == 0 && count->isHidden());
-    status->updateOperation("Evaluating", 1, 320);
+    LayoutOptions options;
+    status->updateOperation("Evaluating", 1, options.maxAttempts);
     auto *timer = status->findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly);
     assert(timer && timer->isActive());
     for (int i = 0; i < 30; ++i)
         QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
-    assert(bar->maximum() == 320 && bar->value() == 1 && count->text() == "1 / 320");
+    assert(bar->maximum() == 200 && bar->value() == 1 && count->text() == "1 / 200");
     status->failOperation("Stopped");
     assert(!bar->isVisible());
     status->addMessage("Edited");
     assert(status->findChild<QLabel *>("statusBadge")->property("state") == "ready");
 
-    LayoutOptions options;
     options.method = LayoutMethod::Irregular;
     options.maxAttempts = 16;
     options.timeBudgetSeconds = 10;
@@ -93,10 +96,17 @@ int main(int argc, char **argv)
     });
     handler->runLayout(source.fileName(), options);
     assert(!finished && !editor->placeRouteButton->isEnabled());
+    assert(editor->schematicTabs->isTabEnabled(0) && !editor->schematicTabs->isTabEnabled(1));
+    // Incomplete changes in the editor must not replace the submitted netlist.
+    const auto submitted = code->toPlainText();
+    code->setPlainText("module incomplete;");
     QTimer::singleShot(15000, &loop, &QEventLoop::quit);
     loop.exec();
     QApplication::processEvents();
     assert(finished && refining && completed == options.maxAttempts);
+    assert(editor->schematicTabs->isTabEnabled(0) && editor->schematicTabs->isTabEnabled(1));
+    assert(editor->schematicTabs->currentIndex() == 0);
+    code->setPlainText(submitted);
     assert(!bar->isVisible() && editor->placeRouteButton->isEnabled());
     assert(editor->verilogSourceDock->isHidden() && editor->view->width() > 500);
     assert(editor->currentFilePath().endsWith(".ifcn"));

@@ -23,16 +23,6 @@ QWidget *createToolbarSpacer(QWidget *parent)
     return spacer;
 }
 
-QToolButton *createWorkspaceToolButton(QWidget *parent,
-                                       const QString &text,
-                                       const QString &toolTip)
-{
-    auto *button = new QToolButton(parent);
-    button->setText(text);
-    button->setToolTip(toolTip);
-    button->setAutoRaise(false);
-    return button;
-}
 } // namespace
 
 bool MainWindow::prepareSimulationInput(QAction *engine)
@@ -64,30 +54,34 @@ void MainWindow::createActions()
     newAction = new QAction(QIcon(QDir::toNativeSeparators(":/new.png")), tr("&New"), this);
     //newAction->setShortcuts(tr("Ctrl+N"));
     newAction->setShortcuts(QKeySequence::New);
-    newAction->setStatusTip(tr("Create a new file"));
+    newAction->setStatusTip(tr("Start a new design in a separate tab"));
     connect(newAction, SIGNAL(triggered()), this, SLOT( slotNew() ));
 
     /******** "打开"动作 *********/
     openAction = new QAction(QIcon(QDir::toNativeSeparators(":/open.png")), tr("&Open"), this);
     //openAction->setShortcuts(tr("Ctrl+O"));
     openAction->setShortcuts(QKeySequence::Open);
-    openAction->setStatusTip(tr("Open a file"));
+    openAction->setStatusTip(tr("Open a layout (.ifcn or .qca) or a source file (.v or .sv)."));
     connect(openAction, &QAction::triggered, this, &MainWindow::slotOpen);
 
     /******** "保存"动作 *********/
     saveAction = new QAction(QIcon(QDir::toNativeSeparators(":/save.png")), tr("&Save"), this);
     saveAction->setShortcuts(QKeySequence::Save);
-    saveAction->setStatusTip(tr("Save a file"));
+    saveAction->setStatusTip(tr("Save the current layout or edited Verilog source"));
     connect(saveAction, &QAction::triggered, this, &MainWindow::slotSave);
     connect(verilogSourceEditor, &QPlainTextEdit::modificationChanged, this, &MainWindow::updateUi);
     verilogSourceEditor->addAction(saveAction);
 
     /******** "另存为"动作 *********/
-    saveAsAction = new QAction(QIcon(QDir::toNativeSeparators(":/save.png")), tr("Save&As"), this);
+    saveAsAction = new QAction(QIcon(QDir::toNativeSeparators(":/save.png")), tr("Save &As…"), this);
     saveAsAction->setShortcuts(QKeySequence::SaveAs);
-    saveAsAction->setStatusTip(tr("Save as a file"));
+    saveAsAction->setStatusTip(tr("Save the current design under a new name"));
     connect(saveAsAction, &QAction::triggered, this, &MainWindow::slotSaveAs);
 
+    for (auto *action : {newAction, openAction, saveAction, saveAsAction}) {
+        const auto key = action->shortcut().toString(QKeySequence::NativeText);
+        action->setToolTip(key.isEmpty() ? action->statusTip() : action->statusTip() + " (" + key + ")");
+    }
     createEditActions();
 
     toggleCellGridAction = new QAction(tr("Grid"), this);
@@ -120,8 +114,8 @@ void MainWindow::createActions()
     connect(toggleStatusBarAction, &QAction::toggled, this, &MainWindow::toggleStatusBar);
 
     /******** "全屏截图"动作 *********/
-    captureFullScreen = new QAction(QIcon(QDir::toNativeSeparators(":/camera.png")), tr("Capture"), this);
-    captureFullScreen->setStatusTip(tr("Capture Full Screen"));
+    captureFullScreen = new QAction(QIcon(QDir::toNativeSeparators(":/camera.png")), tr("Save Workspace Screenshot…"), this);
+    captureFullScreen->setStatusTip(tr("Save an image of the current design workspace"));
     captureFullScreen->setShortcut(tr("Ctrl+P"));
     connect(captureFullScreen, &QAction::triggered, this, &MainWindow::slotCaptureFullWindow);
 
@@ -244,6 +238,9 @@ void MainWindow::createActions()
     showEnergyResultsAction = analysisAction(energyHistory, tr("Energy Results"),
                                              tr("Energy History"), "showEnergyResults");
 
+    waveformHistory.runAgain->setStatusTip(tr("Run the last simulation method on the current layout"));
+    energyHistory.runAgain->setStatusTip(tr("Review the previous settings before analyzing the current layout"));
+
     SimWithSelective = new QAction(tr("Edit Input &Vectors…"), this);
     SimWithSelective->setShortcut(tr("Ctrl+F"));
     SimWithSelective->setStatusTip(tr("Edit input vectors for selective simulations"));
@@ -255,20 +252,21 @@ void MainWindow::createActions()
     connect(this, &MainWindow::savedinputname, simulationManager, &SimulationManager::slotSavedinputname);
     
     /******** "添加元胞层"动作 *********/
-    addLayerAction = new QAction(QIcon(QDir::toNativeSeparators(":/addLayerAction.png")), tr("&AddLayer"), this);
+    addLayerAction = new QAction(QIcon(QDir::toNativeSeparators(":/addLayerAction.png")), tr("&Add Cell Layer"), this);
     addLayerAction->setObjectName("addCellLayer");
-    addLayerAction->setToolTip(tr("Add cell layer"));
+    addLayerAction->setToolTip(tr("Add a layer and select it for cell placement"));
     connect(addLayerAction, SIGNAL(triggered()), this, SLOT( slotAddLayer() ));
     
     /******** "删除元胞层"动作 *********/
-    deleteLayerAction = new QAction(QIcon(QDir::toNativeSeparators(":/deleteLayerAction.png")), tr("&DeleteLayer"), this);
+    deleteLayerAction = new QAction(QIcon(QDir::toNativeSeparators(":/deleteLayerAction.png")), tr("&Delete Cell Layer"), this);
     deleteLayerAction->setObjectName("deleteCellLayer");
-    deleteLayerAction->setToolTip(tr("Delete current cell layer"));
+    deleteLayerAction->setToolTip(tr("Delete the active layer and all cells on it"));
     connect(deleteLayerAction, SIGNAL(triggered()), this, SLOT( slotDeleteLayer() ));
     
     /******** "layer comboBox" *********/
     layerComboBox = new LayerComboBox(this); 
     layerComboBox->setObjectName(QStringLiteral("layerComboBox"));
+    layerComboBox->setToolTip(tr("Choose the layer to edit or show and hide individual layers"));
     connect(layerComboBox, SIGNAL(currentActiveIndex(int)), this, SLOT(slotLayerActiveChanged(int)));
     connect(layerComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(slotLayerActiveChanged(int)));
     
@@ -276,27 +274,30 @@ void MainWindow::createActions()
     clockComboBox = new QComboBox(this);
     clockComboBox->setObjectName("clockPhase");
     clockComboBox->installEventFilter(this);
-    clockComboBox->setToolTip(tr("Clock phase for placement and selected cells"));
-    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock0.png")), tr("Clock0"), 0);
-    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock1.png")), tr("Clock1"), 1);
-    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock2.png")), tr("Clock2"), 2);
-    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock3.png")), tr("Clock3"), 3);
+    clockComboBox->setToolTip(tr("Set the clock phase for selected cells and new placements"));
+    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock0.png")), tr("Phase %1").arg(0), 0);
+    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock1.png")), tr("Phase %1").arg(1), 1);
+    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock2.png")), tr("Phase %1").arg(2), 2);
+    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock3.png")), tr("Phase %1").arg(3), 3);
     clockComboBox->addItem(tr("Unassigned"), -1);
     connect(clockComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT( slotClockIndexChanged(int) ));
 
     //view mode
     selectModeButton = new QToolButton;
     selectModeButton->setText(tr("Select"));
+    selectModeButton->setToolTip(tr("Click a cell to select it or drag a box around several cells"));
     selectModeButton->setCheckable(true);
     selectModeButton->setChecked(true);
 
     insertModeButton = new QToolButton;
     insertModeButton->setText(tr("Insert"));
+    insertModeButton->setToolTip(tr("Choose a cell in the library, then click the canvas to place it"));
     insertModeButton->setCheckable(true);
     insertModeButton->setChecked(false);
 
     dragModeButton = new QToolButton;
-    dragModeButton->setText(tr("Drag"));
+    dragModeButton->setText(tr("Pan"));
+    dragModeButton->setToolTip(tr("Drag to pan the canvas without moving cells"));
     dragModeButton->setCheckable(true);
     dragModeButton->setChecked(false);
 
@@ -318,11 +319,13 @@ void MainWindow::createActions()
     connect(dragModeButton, &QToolButton::toggled, this, &MainWindow::viewModeChange);
 
     placeRouteMenu = new QMenu(tr("Place && Route"), this);
+    placeRouteMenu->setToolTipsVisible(true);
     for (const auto method : LayoutMethods::all) {
         if (method == LayoutMethods::combinational.front()) placeRouteMenu->addSection(tr("Combinational"));
         if (method == LayoutMethods::sequential.front()) placeRouteMenu->addSection(tr("Sequential"));
         auto *action = placeRouteMenu->addAction(LayoutMethods::icon(method), LayoutMethods::title(method));
         action->setStatusTip(LayoutMethods::description(method));
+        action->setToolTip(action->statusTip());
         connect(action, &QAction::triggered, this, [this, method] { configureLayout(method); });
     }
 
@@ -331,7 +334,7 @@ void MainWindow::createActions()
     placeRouteButton->setText(tr("Place && Route"));
     placeRouteButton->setMenu(placeRouteMenu);
     placeRouteButton->setPopupMode(QToolButton::MenuButtonPopup);
-    placeRouteButton->setToolTip(tr("Choose a layout method and configure a Verilog run"));
+    placeRouteButton->setToolTip(tr("Set up placement and routing from Verilog. Use the arrow to choose an algorithm."));
     connect(placeRouteButton, &QToolButton::clicked, this, &MainWindow::slotGenerateFromVerilogSource);
     const auto enableLayout = [this](bool enabled) {
         placeRouteButton->setEnabled(enabled);
@@ -347,14 +350,15 @@ void MainWindow::createActions()
     connect(verilogHandler, &VerilogHandler::operationFailed, this, [enableLayout] { enableLayout(true); });
 
     // cell-level layout graph generation
-    generateCellLevelLayoutGraph = new QAction(QIcon(QDir::toNativeSeparators(":/cameraColor.png")), tr("Save cell-level layout"), this);
+    generateCellLevelLayoutGraph = new QAction(QIcon(QDir::toNativeSeparators(":/cameraColor.png")), tr("Export Layout as SVG or PDF…"), this);
+    generateCellLevelLayoutGraph->setObjectName("exportCellLayout");
     generateCellLevelLayoutGraph->setStatusTip(tr("Save cell-level layout as SVG or cropped PDF"));
     connect(generateCellLevelLayoutGraph, &QAction::triggered, verilogHandler, &VerilogHandler::generateSVG);
 
-    contractCellLevelIoAction = new QAction(tr("Contract Cell-level IO"), this);
+    contractCellLevelIoAction = new QAction(tr("Shorten I/O Wires"), this);
     contractCellLevelIoAction->setCheckable(true);
     contractCellLevelIoAction->setStatusTip(
-        tr("Toggle reversible IO contraction for the current cell-level layout"));
+        tr("Shorten input and output wires and remove unused crossovers. Uncheck to restore the original layout."));
     connect(contractCellLevelIoAction, &QAction::toggled,
             this, [this](bool checked) {
                 setCellLevelIoContractionEnabled(checked);
@@ -384,6 +388,7 @@ void MainWindow::createMenus()
 
     /******** "视图"菜单 *********/
     viewMenu = menuBar()->addMenu(tr("&View"));
+    viewMenu->setObjectName("viewMenu");
     viewMenu->addAction(toggleCellGridAction);
     viewMenu->addAction(toggleClockGridAction);
     viewMenu->addAction(toggleHighQualityViewAction);
@@ -401,8 +406,11 @@ void MainWindow::createMenus()
     toolsMenu->addAction(deleteLayerAction);
     toolsMenu->addSeparator();
     toolsMenu->addAction(contractCellLevelIoAction);
-    toolsMenu->addAction(tr("Encode clock regions"), this, &MainWindow::slotEncodeClockRegions);
-    toolsMenu->addAction(tr("Show layered 3D clock and cell structure"), this, &MainWindow::showStructure3DView);
+    toolsMenu->addAction(encodeClockPhasesAction);
+    viewStructureAction = toolsMenu->addAction(tr("View clock zones and cell layers in 3D"),
+                                              this, &MainWindow::showStructure3DView);
+    viewStructureAction->setIconText(tr("3D View"));
+    viewStructureAction->setToolTip(viewStructureAction->text());
     toolsMenu->addSeparator();
     /******** "仿真"菜单 *********/
     auto *simulationMenu = menuBar()->addMenu(tr("&Simulation"));
@@ -470,24 +478,17 @@ void MainWindow::createMenus()
 
 void MainWindow::createToolBars()
 {
-    auto *encodeButton = createWorkspaceToolButton(this,
-                                                   tr("Encode"),
-                                                   tr("Encode clock regions"));
+    auto *encodeButton = new QToolButton(this);
+    encodeButton->setDefaultAction(encodeClockPhasesAction);
     encodeButton->setObjectName(QStringLiteral("workspaceEncodeButton"));
-    connect(encodeButton, &QToolButton::clicked,
-            this, &MainWindow::slotEncodeClockRegions);
 
-    auto *structureButton = createWorkspaceToolButton(this,
-                                                      tr("3D"),
-                                                      tr("Show layered 3D clock and cell structure"));
+    auto *structureButton = new QToolButton(this);
+    structureButton->setDefaultAction(viewStructureAction);
     structureButton->setObjectName(QStringLiteral("workspaceStructureButton"));
-    connect(structureButton, &QToolButton::clicked,
-            this, &MainWindow::showStructure3DView);
 
-    ioContractionCheckBox = new QCheckBox(tr("IO Contract"), this);
+    ioContractionCheckBox = new QCheckBox(tr("Shorten I/O"), this);
     ioContractionCheckBox->setObjectName(QStringLiteral("workspaceIoContractCheckBox"));
-    ioContractionCheckBox->setToolTip(
-        tr("Checked: contract IO stems and remove obsolete crossovers; unchecked: restore the original layout"));
+    ioContractionCheckBox->setToolTip(contractCellLevelIoAction->statusTip());
     connect(ioContractionCheckBox, &QCheckBox::toggled,
             this, [this](bool checked) {
                 setCellLevelIoContractionEnabled(checked);
@@ -525,4 +526,16 @@ void MainWindow::createToolBars()
     workspaceTool->addWidget(ioContractionCheckBox);
     workspaceTool->addWidget(encodeButton);
     workspaceTool->addWidget(structureButton);
+
+    auto *more = new QToolButton(this);
+    more->setObjectName("moreLayoutTools");
+    more->setText(tr("More"));
+    more->setToolTip(tr("Shorten I/O wires, encode clock phases or open the 3D view"));
+    more->setPopupMode(QToolButton::InstantPopup);
+    auto *menu = new QMenu(more);
+    menu->setToolTipsVisible(true);
+    contractCellLevelIoAction->setToolTip(contractCellLevelIoAction->statusTip());
+    menu->addActions({contractCellLevelIoAction, encodeClockPhasesAction, viewStructureAction});
+    more->setMenu(menu);
+    moreLayoutTools = workspaceTool->addWidget(more);
 }

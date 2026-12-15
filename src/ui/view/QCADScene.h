@@ -64,7 +64,9 @@ public:
     void clearPhaseRecord();
     void notifyClockRegionsChanged();
     void beginFastRenderBuild(int layerCount);
-    void addFastCell(int x, int y, int layer, int phase, CellType type, const QString &name = QString());
+    bool addFastCell(int x, int y, int layer, int phase, CellType type, const QString &name = QString());
+    // Takes ownership of the newly created item, including on a rejected placement.
+    bool insertFastCell(QCADCellItem *cell, int layer);
     void addFastClock(int x, int y, int phase);
     void finalizeFastRenderBuild();
     void placeCellLabels(QCADCellItem *inserted = nullptr);
@@ -107,6 +109,7 @@ protected:
 
 private:
     static quint64 packTileKey(int x, int y);
+    void appendInteractiveFastCell(QCADCellItem *item);
     void rebuildInteractiveFastLayer();
     void clearInteractiveFastLayer();
     bool shouldUseInteractiveFastLayer() const;

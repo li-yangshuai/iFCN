@@ -15,7 +15,7 @@ using IrregularCandidateCallback = std::function<void(
 
 struct IrregularLayoutOptions {
     int phaseCount = 4;
-    int maxAttempts = 320;
+    int maxAttempts = 200;
     double timeBudgetSeconds = 120.0;
     IrregularCandidateCallback onCandidate;
     // Zero leaves the topology size unrestricted. Each prepared topology is

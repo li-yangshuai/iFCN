@@ -336,7 +336,11 @@ jobs:
           git archive --format=tar.gz --prefix="iFCN-${{ needs.version.outputs.number }}/" -o dist/iFCN-source.tar.gz HEAD
           (cd dist && sha256sum * > SHA256SUMS)
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
-          git tag --list --format='%(contents:body)' "$RELEASE_TAG" > release-notes.md
+          # A shallow Actions checkout can point the local tag directly at the
+          # commit. Read the original annotation without replacing that ref.
+          git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:refs/ifcn/release"
+          test "$(git rev-parse 'refs/ifcn/release^{commit}')" = "$(git rev-parse HEAD)"
+          git for-each-ref --format='%(contents:body)' refs/ifcn/release > release-notes.md
           cat >> release-notes.md <<EOF
           ## Install iFCN
 

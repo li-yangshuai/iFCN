@@ -493,7 +493,7 @@ void MainWindow::createMenus()
     connect(updates, &QAction::triggered, this, [this] {
         UpdateDialog::check(window());
     });
-    auto *references = help->addAction(tr("Algorithm References…"));
+    auto *references = help->addAction(tr("Research Timeline…"));
     references->setObjectName("algorithmReferences");
     references->setStatusTip(tr("Find papers, copy citations and open the iFCN source code"));
     connect(references, &QAction::triggered, this, [this] {

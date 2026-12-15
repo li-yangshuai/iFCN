@@ -8,9 +8,13 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QLabel>
+#include <QLayout>
+#include <QListView>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -67,6 +71,7 @@ QString copyText(QDialog *dialog, const QString &name)
 
 void checkReferences(QDialog *dialog)
 {
+    assert(dialog->windowTitle() == "Research Timeline");
     const auto links = checkLinks(dialog);
     bool hasLgdGuide = false;
     for (const auto *label : dialog->findChildren<QLabel *>())
@@ -78,22 +83,61 @@ void checkReferences(QDialog *dialog)
                               "10.1109/TNANO.2003.820815", "10.1109/TCAD.2018.2789782", "10.1063/1.1421217",
                               "10.1109/TCSII.2020.3039532"};
     auto *jump = dialog->findChild<QComboBox *>("referenceNavigator");
-    const QStringList methods = {"Energy dissipation model", "QCA simulation", "Energy analysis",
-        "Simulation object model", "Simulation framework", "Spars", "Heuristic (GA+A*)", "iFCN",
-        "Cell-level mapping", "Sequential circuits", "2DDWave-LGD"};
+    const QStringList methods = {"2026 · Sequential circuits", "2026 · Cell-level mapping",
+        "2026 · 2DDWave-LGD", "2025 · iFCN", "2022 · Heuristic (GA+A*)", "2021 · Spars",
+        "2019 · Simulation framework", "2019 · Simulation object model", "2018 · Energy analysis",
+        "2004 · QCA simulation", "2002 · Energy dissipation model"};
     assert(jump && jump->count() == methods.size());
+    auto *timeline = dialog->findChild<QListView *>("referenceTimeline");
+    auto *reader = dialog->findChild<QScrollArea *>();
+    assert(timeline && reader && timeline->model() == jump->model());
+    assert(timeline->accessibleName() == dialog->windowTitle());
     const auto headings = dialog->findChildren<QLabel *>("method");
     assert(headings.size() == methods.size());
     for (int i = 0; i < methods.size(); ++i) {
-        assert(jump->itemText(i).endsWith(methods[i]));
+        assert(jump->itemText(i) == methods[i]);
         assert(headings[i]->text() == jump->itemText(i));
-        assert(headings[i]->text().left(4).toInt() >= 2002);
-        if (i) assert(jump->itemText(i).left(4) >= jump->itemText(i-1).left(4));
+        if (i) assert(headings[i]->y() > headings[i-1]->y());
     }
-    assert(jump->itemText(5) == "2021 · Spars" && jump->itemText(7) == "2025 · iFCN");
-    assert(jump->itemText(10) == "2026 · 2DDWave-LGD");
+    dialog->resize(1020, 660);
+    QApplication::processEvents();
+    assert(timeline->isVisible() && !jump->isVisible());
+    assert(timeline->currentIndex().row() == 0 && reader->verticalScrollBar()->value() == 0);
+    const auto checkAnchor = [&](int row) {
+        QApplication::processEvents();
+        assert(timeline->currentIndex().row() == row && jump->currentIndex() == row);
+        const int y = headings[row]->mapTo(reader->viewport(), QPoint()).y();
+        assert(y >= 0 && y + headings[row]->height() <= reader->viewport()->height());
+        assert(reader->horizontalScrollBar()->maximum() == 0);
+    };
+    const auto firstRow = timeline->visualRect(timeline->model()->index(0, 0));
+    timeline->setCurrentIndex(timeline->model()->index(3, 0));
+    checkAnchor(3);
+    assert(timeline->visualRect(timeline->model()->index(0, 0)) == firstRow);
+    reader->verticalScrollBar()->setValue(headings[6]->y() - reader->widget()->layout()->contentsMargins().top());
+    checkAnchor(6);
+    dialog->resize(425, 530);
+    checkAnchor(6);
+    assert(!timeline->isVisible() && jump->isVisible());
+    jump->setCurrentIndex(9);
+    jump->activated(9);
+    checkAnchor(9);
+    dialog->resize(1020, 660);
+    checkAnchor(9);
+    reader->verticalScrollBar()->setValue(0);
+    checkAnchor(0);
+    reader->verticalScrollBar()->setValue(reader->verticalScrollBar()->maximum());
+    checkAnchor(10);
+    reader->verticalScrollBar()->setValue(0);
+    checkAnchor(0);
     assert(dialog->findChildren<QLabel *>("keywords").size() == methods.size());
-    assert(dialog->findChildren<QLabel *>("contribution").size() == methods.size());
+    const auto contributions = dialog->findChildren<QLabel *>("contribution");
+    const auto authors = dialog->findChildren<QLabel *>("authors");
+    assert(contributions.size() == methods.size());
+    assert(authors.size() == 10); // LGD is an implementation guide.
+    assert(authors[0]->text().startsWith("Yangshuai Li, Hao Xiao"));
+    assert(authors[1]->text().startsWith("Xiansheng Tong, Yangshuai Li"));
+    assert(authors[0]->y() > headings[0]->y() && authors[0]->y() < contributions[0]->y());
     for (const auto *label : dialog->findChildren<QLabel *>())
         assert(!label->text().contains("TCAS-I") && !label->text().contains("IJCTA"));
     for (int i = 0; i < dois.size(); ++i) {
@@ -191,6 +235,7 @@ int main(int argc, char **argv)
     assert(help && help->title().remove('&') == "Help");
     assert(window.menuBar()->actions().contains(help->menuAction()));
     assert(action && help->actions().contains(action) && action->isEnabled() && action->isVisible());
+    assert(action->text() == "Research Timeline…");
     bool opened = false;
     QTimer::singleShot(0, [&] {
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());

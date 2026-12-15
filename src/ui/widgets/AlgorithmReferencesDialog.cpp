@@ -8,9 +8,14 @@
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QLabel>
+#include <QListView>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QStyle>
+#include <QStyledItemDelegate>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -102,7 +107,7 @@ const Paper papers[] = {
      {{"Random clocking", "include/autopr/algorithms/irregularLayout.cpp"},
       {"Device mapping", "src/controllers/GateLevelMapping.cpp"}}},
     {202612, "Sequential circuits", "Sequential logic · Feedback routing · Clock constraints",
-     "The algorithm routes feedback paths and assigns clock phases across the circuit to coordinate signal arrival times.",
+     "The router assigns clock phases along feedback paths to coordinate signal arrival times.",
      "Feedback-Aware Placement and Routing for Sequential Quantum-Dot Cellular Automata Circuits",
      {"Yangshuai Li", "Hao Xiao", "Tianyu Ma", "Liang Yao", "Qian Han", "Guangjun Xie"},
      "International Journal of Circuit Theory and Applications", "Dec. 6,", "2026",
@@ -166,192 +171,377 @@ const Paper papers[] = {
 
 QString link(const QString &label, const QString &url)
 {
-    return QString("<a style='color:%1' href='%2' title='%2'>%3</a>")
+    return QString("<a style='color:%1; text-decoration:none' href='%2' title='%2'>%3</a>")
         .arg(UiScale::color(QColor("#165cb6")).name(), url.toHtmlEscaped(),
-             label.toHtmlEscaped().replace(" ", "&nbsp;"));
+             label.toHtmlEscaped());
 }
+
+// The list and the compact selector share one model. Keep the full caption
+// for accessibility even when a year is only drawn on its first row.
+enum TimelineRole { YearRole = Qt::UserRole, MethodRole };
+
+class TimelineDelegate final : public QStyledItemDelegate
+{
+    static QFont selectedFont(QFont font)
+    {
+        if (font.pixelSize() > 0) font.setPixelSize(qRound(font.pixelSize() * 1.125));
+        else font.setPointSizeF(font.pointSizeF() * 1.125);
+        font.setWeight(QFont::Bold);
+        return font;
+    }
+
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        // Always measure the bold selection so the axis and rows stay still.
+        const QFontMetrics metrics(selectedFont(option.font));
+        const int height = option.fontMetrics.height();
+        return {metrics.horizontalAdvance("0000") + metrics.horizontalAdvance(index.data(MethodRole).toString())
+                + height * 4, height * 2 + 4};
+    }
+
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const auto &r = option.rect;
+        const int em = option.fontMetrics.height();
+        const auto bold = selectedFont(option.font);
+        const int yearWidth = QFontMetrics(bold).horizontalAdvance("0000") + 2;
+        const int axis = r.left() + em * 2 + yearWidth;
+        const int y = r.center().y();
+        const bool selected = option.state & QStyle::State_Selected;
+        const bool hover = option.state & QStyle::State_MouseOver;
+        const auto rule = UiScale::color(QColor("#b9c3cf"));
+        const auto background = UiScale::color(QColor(selected ? "#dbeaff" : hover ? "#e2e7ed" : "#f5f6f8"));
+        p->save();
+        if (selected || hover) {
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(background);
+            p->drawRoundedRect(r.adjusted(5, 2, -5, -2), 4, 4);
+        }
+        p->setRenderHint(QPainter::Antialiasing, false);
+        p->setPen(rule);
+        const bool last = index.row() == index.model()->rowCount() - 1;
+        p->drawLine(axis, index.row() ? r.top() : y, axis, last ? y : r.bottom());
+        p->setRenderHint(QPainter::Antialiasing);
+        const QPointF center(axis + 0.5, y + 0.5);
+        if (selected) {
+            const QColor marker(UiScale::isDark() ? "#ff787e" : "#d7333f");
+            QColor halo = marker;
+            halo.setAlpha(42);
+            p->setPen(Qt::NoPen);
+            p->setBrush(halo);
+            p->drawEllipse(center, em * 0.52, em * 0.52);
+            p->setBrush(marker);
+            p->drawEllipse(center, em * 0.32, em * 0.32);
+        } else {
+            p->setPen(QPen(UiScale::color(QColor("#8798af")), 1.5));
+            p->setBrush(background);
+            p->drawEllipse(center, em * 0.18, em * 0.18);
+        }
+        p->setFont(selected ? bold : option.font);
+        const QString year = index.data(YearRole).toString();
+        if (index.row() == 0 || index.sibling(index.row() - 1, 0).data(YearRole).toString() != year) {
+            p->setPen(UiScale::color(QColor(selected ? "#273342" : "#53667c")));
+            p->drawText(QRect(r.left() + em, r.top(), yearWidth, r.height()), Qt::AlignCenter, year);
+        }
+        p->setPen(selected ? (UiScale::isDark() ? QColor("#ffffff") : QColor("#152a43"))
+                           : UiScale::color(QColor("#273342")));
+        const auto textRect = r.adjusted(axis - r.left() + em, 0, -em / 2, 0);
+        p->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
+                    p->fontMetrics().elidedText(index.data(MethodRole).toString(), Qt::ElideRight, textRect.width()));
+        p->restore();
+    }
+};
 } // namespace
 
 AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(parent)
 {
-    setWindowTitle(tr("Algorithm References"));
+    setWindowTitle(tr("Research Timeline"));
     setObjectName("algorithmReferencesDialog");
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
-    auto *navigation = new QHBoxLayout;
-    auto *jumpLabel = new QLabel(tr("Timeline"), this);
-    auto *jump = new QComboBox(this);
-    jump->setObjectName("referenceNavigator");
-    jump->setToolTip(tr("Jump to a method by year and name."));
-    jump->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    jump->setMinimumContentsLength(12);
-    jumpLabel->setBuddy(jump);
-    navigation->addWidget(jumpLabel);
-    navigation->addWidget(jump, 1);
-    outer->addLayout(navigation);
 
-    auto *scroll = new QScrollArea(this);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidgetResizable(true);
+    compactBar = new QWidget(this);
+    auto *compact = new QHBoxLayout(compactBar);
+    auto *jumpLabel = new QLabel(tr("Research Timeline"));
+    navigator = new QComboBox;
+    navigator->setObjectName("referenceNavigator");
+    navigator->setToolTip(tr("Jump to a method by year and name."));
+    navigator->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    navigator->setMinimumContentsLength(12);
+    navigator->setItemDelegate(new TimelineDelegate(navigator));
+    jumpLabel->setBuddy(navigator);
+    compact->addWidget(jumpLabel);
+    compact->addWidget(navigator, 1);
+    outer->addWidget(compactBar);
+
+    auto *body = new QHBoxLayout;
+    body->setSpacing(0);
+    outer->addLayout(body, 1);
+    sidebar = new QWidget;
+    sidebar->setObjectName("referenceSidebar");
+    auto *side = new QVBoxLayout(sidebar);
+    side->setContentsMargins(0, 0, 0, 0);
+    side->setSpacing(0);
+    auto *header = new QHBoxLayout;
+    auto *title = new QLabel(tr("Research Timeline"));
+    title->setObjectName("timelineTitle");
+    auto *order = new QLabel(tr("Latest first"));
+    order->setToolTip(tr("Sorted by first publication or implementation year. Citations use the journal issue date."));
+    header->addWidget(title);
+    header->addStretch();
+    header->addWidget(order);
+    side->addLayout(header);
+    timeline = new QListView;
+    timeline->setObjectName("referenceTimeline");
+    timeline->setAccessibleName(tr("Research Timeline"));
+    timeline->setAccessibleDescription(order->toolTip());
+    timeline->setModel(navigator->model());
+    timeline->setItemDelegate(new TimelineDelegate(timeline));
+    timeline->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    timeline->setMouseTracking(true);
+    timeline->viewport()->setCursor(Qt::PointingHandCursor);
+    timeline->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    timeline->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    timeline->setFrameShape(QFrame::NoFrame);
+    title->setBuddy(timeline);
+    side->addWidget(timeline, 1);
+    body->addWidget(sidebar);
+
+    reader = new QScrollArea;
+    reader->setFrameShape(QFrame::NoFrame);
+    reader->setWidgetResizable(true);
     auto *content = new QWidget;
     content->setObjectName("referenceList");
     auto *list = new QVBoxLayout(content);
-    scroll->setWidget(content);
-    outer->addWidget(scroll, 1);
+    reader->setWidget(content);
+    body->addWidget(reader, 1);
 
     auto *status = new QLabel(this);
     status->setAccessibleName(tr("Citation status"));
     status->setWordWrap(true);
-    const auto links = [this, status](const QString &html) {
+    auto *clearStatus = new QTimer(status);
+    clearStatus->setSingleShot(true);
+    connect(clearStatus, &QTimer::timeout, status, &QLabel::clear);
+    const auto links = [this, status, clearStatus](const QString &html) {
         auto *label = new QLabel(html);
         label->setTextFormat(Qt::RichText);
         label->setTextInteractionFlags(Qt::TextBrowserInteraction);
         label->setWordWrap(true);
-        connect(label, &QLabel::linkActivated, this, [status](const QString &url) {
-            if (!QDesktopServices::openUrl(QUrl(url)))
+        connect(label, &QLabel::linkActivated, this, [status, clearStatus](const QString &url) {
+            if (!QDesktopServices::openUrl(QUrl(url))) {
+                clearStatus->stop();
                 status->setText(tr("Could not open the link. Right-click it to copy the address."));
+            }
         });
         return label;
     };
 
-    QList<QLabel *> anchors;
-    const auto heading = [&](const QString &name, int year) {
-        if (!anchors.isEmpty()) {
-            auto *line = new QFrame(content);
-            line->setObjectName("divider");
-            line->setFixedHeight(1);
-            list->addSpacing(6);
-            list->addWidget(line);
-            list->addSpacing(6);
-        }
-        const QString caption = QString::number(year) + " · " + name;
-        auto *label = new QLabel(caption, content);
-        label->setObjectName("method");
+    // The LGD guide only has an implementation year. Month zero places it
+    // after the dated publications in that year without inventing a date.
+    struct Entry { int month; int paperIndex; };
+    QVector<Entry> entries{{202600, -1}};
+    for (int i = 0; i < int(std::size(papers)); ++i)
+        entries.append({papers[i].timelineMonth, i});
+    std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.month > b.month;
+    });
+
+    const auto addText = [](QVBoxLayout *layout, const QString &text, const QString &role) {
+        auto *label = new QLabel(text);
+        label->setTextFormat(Qt::PlainText);
+        label->setObjectName(role);
         label->setWordWrap(true);
-        anchors << label;
-        jump->addItem(caption);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        layout->addWidget(label);
         return label;
     };
-    // Keep action identities stable when a newly cited work predates an existing one.
-    QVector<int> timeline;
-    for (int i = 0; i < int(std::size(papers)); ++i) timeline.append(i);
-    std::stable_sort(timeline.begin(), timeline.end(), [](int a, int b) {
-        return papers[a].timelineMonth < papers[b].timelineMonth;
-    });
-    for (int index : timeline) {
-        const auto &paper = papers[index];
-        auto *method = heading(tr(paper.method), paper.timelineMonth / 100);
-        auto *bar = new QHBoxLayout;
+    for (const auto &entry : entries) {
+        if (!headings.isEmpty()) {
+            auto *line = new QFrame;
+            line->setObjectName("divider");
+            line->setFixedHeight(1);
+            list->addWidget(line);
+        }
+        const int index = entry.paperIndex;
+        const Paper *paper = index < 0 ? nullptr : &papers[index];
+        const QString name = paper ? tr(paper->method) : LayoutMethods::title(LayoutMethod::Fixed2DDWave);
+        const int year = entry.month / 100;
+        const QString caption = QString::number(year) + " · " + name;
+        navigator->addItem(caption, year);
+        navigator->setItemData(headings.size(), name, MethodRole);
+        navigator->setItemData(headings.size(), caption, Qt::ToolTipRole);
+        auto *method = new QLabel(caption);
+        method->setObjectName("method");
+        method->setWordWrap(true);
+        headings << method;
+        auto *bar = new QBoxLayout(QBoxLayout::LeftToRight);
+        bar->setObjectName("referenceHeading");
         bar->addWidget(method, 1);
-        const auto copyButton = [&](const QString &label, const QString &name, const QString &hint,
-                                    const QString &text, const QString &confirmation) {
-            auto *button = new QPushButton(label);
-            button->setObjectName(name + QString::number(index));
-            button->setAccessibleName(label + " — " + method->text());
-            button->setToolTip(hint);
-            button->setAutoDefault(false);
-            connect(button, &QPushButton::clicked, this, [status, text, confirmation] {
-                QApplication::clipboard()->setText(text);
-                status->setText(confirmation);
-            });
-            bar->addWidget(button);
-        };
-        copyButton(tr("Copy citation"), "copyCitation", tr("Copy the formatted reference as plain text."),
-                   paper.citation(), tr("Citation copied."));
-        copyButton(tr("Copy BibTeX"), "copyBibTeX", tr("Copy this paper's BibTeX entry for a .bib file."),
-                   paper.bibTeX(), tr("BibTeX copied."));
         list->addLayout(bar);
 
-        const auto addText = [&](const QString &text, const QString &role = {}) {
-            auto *label = new QLabel(text);
-            label->setTextFormat(Qt::PlainText);
-            label->setObjectName(role);
-            label->setWordWrap(true);
-            label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-            list->addWidget(label);
-            return label;
+        if (!paper) {
+            addText(list, tr("iFCN implementation · Layered graph drawing · Row and column compaction"),
+                    "keywords")->setAccessibleName(tr("Keywords"));
+            addText(list, tr("Under Place & Route → Combinational, choose %1 to keep inputs aligned "
+                             "on the four-phase 2DDWave grid. Choose %2 to remove more rows and columns "
+                             "with relaxed input timing. Check Input sync before using the layout.")
+                        .arg(name, LayoutMethods::title(LayoutMethod::MaxCompaction2DDWave)),
+                    "contribution")->setAccessibleName(tr("Contribution"));
+            list->addWidget(links(tr("Source code").toHtmlEscaped() + "&nbsp;&nbsp; " +
+                link(tr("2DDWave layout"), releaseSource + "layout/backend/src/algorithm/main/test_normal_graph_draw.py")));
+            continue;
+        }
+
+        auto *actions = new QHBoxLayout;
+        bar->addLayout(actions);
+        const auto copyButton = [&](const QString &label, const QString &id, const QString &hint,
+                                    const QString &text, const QString &confirmation) {
+            auto *button = new QPushButton(label);
+            button->setObjectName(id + QString::number(index));
+            button->setAccessibleName(label + " — " + caption);
+            button->setToolTip(hint);
+            button->setAutoDefault(false);
+            connect(button, &QPushButton::clicked, this, [status, clearStatus, text, confirmation] {
+                QApplication::clipboard()->setText(text);
+                status->setText(confirmation);
+                clearStatus->start(2500);
+            });
+            actions->addWidget(button);
         };
-        addText(tr(paper.keywords), "keywords")->setAccessibleName(tr("Keywords"));
-        addText(tr(paper.contribution), "contribution")->setAccessibleName(tr("Contribution"));
-        addText(paper.title, "paperTitle");
-        addText(paper.authors.join(", "));
-        addText(paper.publication());
+        copyButton(tr("Copy citation"), "copyCitation", tr("Copy the formatted reference as plain text."),
+                   paper->citation(), tr("Citation copied."));
+        copyButton(tr("Copy BibTeX"), "copyBibTeX", tr("Copy this paper's BibTeX entry for a .bib file."),
+                   paper->bibTeX(), tr("BibTeX copied."));
+
+        addText(list, paper->authors.join(", "), "authors")->setAccessibleName(tr("Authors"));
+        addText(list, tr(paper->keywords), "keywords")->setAccessibleName(tr("Keywords"));
+        addText(list, tr(paper->contribution), "contribution")->setAccessibleName(tr("Contribution"));
+        auto *publication = new QFrame;
+        publication->setObjectName("publication");
+        auto *details = new QVBoxLayout(publication);
+        addText(details, paper->title, "paperTitle");
+        addText(details, paper->publication(), "journal");
+        QString article = paper->doi.isEmpty() ? link(tr("Journal article"), paper->url())
+                                               : "DOI&nbsp; " + link(paper->doi, paper->url());
+        if (!paper->doi.isEmpty() && !paper->articleUrl.isEmpty())
+            article += " &nbsp;· " + link(tr("HFUT project history"), paper->articleUrl);
+        details->addWidget(links(article));
+        list->addWidget(publication);
+
         QStringList sources;
-        for (const auto &source : paper.sources) {
+        for (const auto &source : paper->sources) {
             const auto url = source.path.startsWith("https://") ? source.path : publishedSource + source.path;
             sources << link(tr(source.label), url);
         }
-        QString details = paper.doi.isEmpty() ? link(tr("Journal article"), paper.url())
-                                              : "DOI&nbsp; " + link(paper.doi, paper.url());
-        if (!paper.doi.isEmpty() && !paper.articleUrl.isEmpty())
-            details += " &nbsp;· " + link(tr("HFUT project history"), paper.articleUrl);
         if (!sources.isEmpty())
-            details += " &nbsp;&nbsp; " + tr("Source code").toHtmlEscaped() + "&nbsp; " + sources.join(" &nbsp;· ");
-        list->addWidget(links(details));
+            list->addWidget(links(tr("Source code").toHtmlEscaped() + "&nbsp;&nbsp; " + sources.join(" &nbsp;·&nbsp; ")));
     }
-    // The year here is the implementation year of LGD and LGD Max in iFCN.
-    list->addWidget(heading(LayoutMethods::title(LayoutMethod::Fixed2DDWave), 2026));
-    auto *lgdKeywords = new QLabel(tr("iFCN implementation · Layered graph drawing · Row and column compaction"));
-    lgdKeywords->setObjectName("keywords");
-    lgdKeywords->setWordWrap(true);
-    list->addWidget(lgdKeywords);
-    auto *guide = new QLabel(tr("Under Place & Route → Combinational, choose %1 to keep inputs aligned "
-                                "on the four-phase 2DDWave grid. Choose %2 to remove more rows and columns "
-                                "with relaxed input timing. Check Input sync before using the layout.")
-                             .arg(LayoutMethods::title(LayoutMethod::Fixed2DDWave),
-                                  LayoutMethods::title(LayoutMethod::MaxCompaction2DDWave)));
-    guide->setWordWrap(true);
-    guide->setObjectName("contribution");
-    list->addWidget(guide);
-    list->addWidget(links(tr("Source code").toHtmlEscaped() + "&nbsp; " +
-        link(tr("2DDWave layout"), releaseSource + "layout/backend/src/algorithm/main/test_normal_graph_draw.py")));
     list->addStretch();
 
-    // Jump within a single scrollable list, keeping every citation available
-    // for keyboard navigation and text selection.
-    connect(jump, qOverload<int>(&QComboBox::activated), this, [jump, scroll, anchors, list](int index) {
-        auto *target = anchors.value(index);
-        if (!target) return;
-        scroll->verticalScrollBar()->setValue(target->y() - list->contentsMargins().top());
-        // The last entries may fit entirely below an earlier heading.
-        jump->setCurrentIndex(index);
+    // Wrapping changes all subsequent positions. Wait for the new geometry
+    // before restoring the user's place in the list.
+    reflow = new QTimer(this);
+    reflow->setSingleShot(true);
+    connect(reflow, &QTimer::timeout, this, [this] { jumpTo(navigator->currentIndex()); });
+    // The scrollbar may clamp its value before the dialog gets resizeEvent.
+    connect(reader->verticalScrollBar(), &QScrollBar::rangeChanged, reflow, qOverload<>(&QTimer::start));
+    connect(navigator, qOverload<int>(&QComboBox::activated), this, &AlgorithmReferencesDialog::jumpTo);
+    connect(timeline->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex &index) {
+        if (index.row() != navigator->currentIndex()) jumpTo(index.row());
     });
-    connect(scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [jump, anchors, list](int top) {
-        int index = 0;
-        while (index + 1 < anchors.size() && anchors[index + 1]->y() <= top + list->contentsMargins().top())
-            ++index;
-        jump->setCurrentIndex(index);
+    connect(reader->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, list](int top) {
+        if (reflow->isActive()) return;
+        int row = 0;
+        while (row + 1 < headings.size() && headings[row + 1]->y() <= top + list->contentsMargins().top())
+            ++row;
+        if (top && top == reader->verticalScrollBar()->maximum()) row = headings.size() - 1;
+        if (row != navigator->currentIndex()) selectRow(row);
     });
+    selectRow(0);
 
     auto *footer = new QHBoxLayout;
-    footer->addWidget(links(link(tr("iFCN on GitHub"), repository)));
+    auto *github = links(link(tr("iFCN on GitHub"), repository));
+    github->setWordWrap(false);
+    footer->addWidget(github);
     footer->addWidget(status, 1, Qt::AlignCenter);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     footer->addWidget(buttons);
     outer->addLayout(footer);
     UiScale::installZoomShortcuts(this);
-    UiScale::onChanged(this, [this, navigation, list, footer] {
+    UiScale::onChanged(this, [this, header, compact, list, footer] {
         const int scale = parentWidget() ? UiScale::workspacePercent(parentWidget()->window()->size()) : UiScale::percent();
-        const int margin = UiScale::px(18, scale);
-        const int gap = UiScale::px(8, scale);
-        navigation->setSpacing(gap);
-        navigation->setContentsMargins(margin, gap, margin, gap);
-        list->setContentsMargins(margin, gap, margin, gap);
-        list->setSpacing(UiScale::px(5, scale));
-        footer->setContentsMargins(margin, gap, margin, gap);
+        const auto px = [scale](int n) { return UiScale::px(n, scale); };
+        compact->setContentsMargins(px(16), px(9), px(16), px(9));
+        header->setContentsMargins(px(18), px(20), px(18), px(14));
+        list->setContentsMargins(px(26), px(22), px(26), px(22));
+        list->setSpacing(px(11));
+        for (auto *block : reader->findChildren<QFrame *>("publication")) {
+            block->layout()->setContentsMargins(px(15), px(10), px(12), px(10));
+            block->layout()->setSpacing(px(5));
+        }
+        footer->setContentsMargins(px(16), px(9), px(16), px(9));
         setFont(UiScale::uiFont(scale));
         setStyleSheet(UiScale::style(QStringLiteral(
             "QWidget#referenceList { background: #ffffff; }"
-            "QLabel, QComboBox, QPushButton { font-size: @uiFont; }"
+            "QWidget#referenceSidebar { background: #f5f6f8; border-right: 1px solid #e2e7ed; }"
+            "QListView#referenceTimeline { background: #f5f6f8; border: none; }"
+            "QComboBox, QPushButton { font-size: @uiFont; }"
+            "QLabel { font-size: 14px; }"
+            "QListView#referenceTimeline { font-size: 16px; }"
             "QLabel { background: transparent; color: #53667c; }"
-            "QLabel#method { color: #202c38; font-size: 15px; font-weight: 500; }"
+            "QLabel#timelineTitle { color: #202c38; font-size: 18px; font-weight: 600; }"
+            "QLabel#method { color: #202c38; font-size: 21px; font-weight: 600; }"
+            "QLabel#authors { color: #34445a; font-size: 15px; font-weight: 500; }"
             "QLabel#keywords { color: #144d81; font-weight: 500; }"
-            "QLabel#contribution { color: #273342; }"
-            "QLabel#paperTitle { color: #435269; font-weight: 500; padding-top: 4px; }"
-            "QFrame#divider { background: #b9c3cf; }"
+            "QLabel#contribution { color: #273342; font-size: 16px; }"
+            "QFrame#publication { background: #f5f6f8; border: none; border-left: 3px solid #b9c3cf; }"
+            "QLabel#paperTitle { color: #293849; font-weight: 600; font-size: 15px; }"
+            "QFrame#divider { background: #e2e7ed; }"
             "QPushButton { min-height: 21px; padding: 2px 9px; }"), scale));
+        timeline->ensurePolished();
+        sidebar->setFixedWidth(timeline->sizeHintForColumn(0) + timeline->style()->pixelMetric(QStyle::PM_ScrollBarExtent));
+        updateNavigation();
     });
-    resize(UiScale::windowSize(this, {900, 640}));
+    resize(UiScale::windowSize(this, {1180, 780}));
+}
+
+void AlgorithmReferencesDialog::selectRow(int row)
+{
+    navigator->setCurrentIndex(row);
+    const QModelIndex item = timeline->model()->index(row, 0);
+    timeline->setCurrentIndex(item);
+    timeline->scrollTo(item);
+}
+
+void AlgorithmReferencesDialog::jumpTo(int row)
+{
+    if (auto *heading = headings.value(row)) {
+        reader->verticalScrollBar()->setValue(heading->y() - reader->widget()->layout()->contentsMargins().top());
+        // Several entries can share the last viewport. Keep the chosen one selected.
+        selectRow(row);
+    }
+}
+
+void AlgorithmReferencesDialog::updateNavigation()
+{
+    reflow->start(0);
+    const int em = font().pixelSize();
+    const bool wide = width() >= sidebar->width() + 36 * em;
+    sidebar->setVisible(wide);
+    compactBar->setVisible(!wide);
+    const int available = width() - (wide ? sidebar->width() : 0);
+    for (auto *bar : reader->findChildren<QBoxLayout *>("referenceHeading"))
+        bar->setDirection(available < 40 * em ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+}
+
+void AlgorithmReferencesDialog::resizeEvent(QResizeEvent *event)
+{
+    QDialog::resizeEvent(event);
+    updateNavigation();
 }

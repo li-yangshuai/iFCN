@@ -32,7 +32,7 @@ Selecting **2DDWave** under **Heuristic (GA+A\*)** keeps the genetic algorithm a
 
 In **Energy Analysis**, use **Bath energy** or **Residual** to change the per-cycle plot. Select a bar or a point to locate its row. **Open waveform** switches to the signals from that run. **Back to energy** restores the chart or heatmap. Ctrl+S saves the active chart or heatmap as PNG, PDF or SVG. The chart uses vector graphics in PDF and SVG. The heatmap keeps its original pixel resolution.
 
-In **Help → Algorithm References…**, select a year and method from **Timeline** to jump to the contribution, paper and available source code. **Help → Contact Us…** opens bug and feature request drafts on GitHub.
+In **Help → Research Timeline…**, select a method to see the authors, contribution, paper and available source code. The newest work appears first. On narrow screens, use the drop-down above the list. **Help → Contact Us…** opens bug and feature request drafts on GitHub.
 
 | View | Screenshot |
 | --- | --- |
@@ -40,3 +40,4 @@ In **Help → Algorithm References…**, select a year and method from **Timelin
 | Layout | [XOR2 logic](images/xor2-logic.png) · [XOR2 cells and connections](images/xor2-layout.png) |
 | Simulation | [Input vectors](images/xor2-vectors.png) · [Waveforms and cursors](images/xor2-waveform.png) |
 | Power analysis | [Energy and average power](images/xor2-energy.png) |
+| Research Timeline | [Authors, contributions and citations](images/research-timeline.png) |

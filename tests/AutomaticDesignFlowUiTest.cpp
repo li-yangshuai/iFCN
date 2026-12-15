@@ -18,6 +18,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
@@ -209,6 +210,9 @@ int main(int argc, char **argv)
     assert(cells > 0);
 
     auto *simulation = editorMenu(*editor, "Simulation");
+    auto *energy = editorMenu(*editor, "Energy Analysis");
+    assert(host.menuBar()->actions().contains(simulation->menuAction()));
+    assert(host.menuBar()->actions().contains(energy->menuAction()));
     action(simulation, "Start Bistable Simulation")->trigger();
     WaveformWindow *viewer = nullptr;
     waitFor("bistable simulation", [&] {
@@ -216,7 +220,9 @@ int main(int argc, char **argv)
             if (auto *window = qobject_cast<WaveformWindow *>(widget)) viewer = window;
         return viewer && viewer->isVisible();
     });
-    assert(viewer->traceCount() == 7);
+    assert(viewer->traceCount() == 7 && viewer->windowFilePath() == base + ".rst");
+    auto *status = child<QLabel>(editor->customStatusBar, "latestStatusMessage");
+    assert(QDir::fromNativeSeparators(status->toolTip()).contains(base + ".rst"));
     checkWaveform(base + ".rst");
     const auto bistable = contents(base + ".rst");
     viewer->close();
@@ -236,13 +242,14 @@ int main(int argc, char **argv)
         child<QSpinBox>(dialog, "energyCycles")->setValue(8);
         child<QPushButton>(dialog, "runEnergy")->click();
     });
-    action(simulation, "Energy Analysis")->trigger();
+    action(energy, "Start Energy Analysis…")->trigger();
     QWidget *results = nullptr;
     waitFor("energy analysis", [&] {
         for (auto *widget : QApplication::topLevelWidgets())
             if (widget->objectName() == "energyResults") results = widget;
         return results && results->isVisible();
     });
+    assert(QDir::fromNativeSeparators(status->toolTip()).contains(base + "_energy.txt"));
     checkWaveform(base + "_energy.rst");
     assert(contents(existing) == "preserve");
     assert(QDir(dir.path()).entryList({"ifcn_simulation_*.qca"}, QDir::Files).isEmpty());
@@ -263,6 +270,22 @@ int main(int argc, char **argv)
     qInfo("GA/USE mapped %d cells, estimated bath power %s", cells, qPrintable(power));
     assert(editor->currentFilePath() == layout && contents(layout) == mapped);
     assert(contents(base + ".rst") == bistable && metric(*editor, "Current cells").toInt() == cells);
+    child<QPushButton>(results, "openEnergyWaveform")->click();
+    WaveformWindow *energyWave = nullptr;
+    for (auto *widget : QApplication::topLevelWidgets())
+        if (widget->isVisible()) {
+            if (auto *window = qobject_cast<WaveformWindow *>(widget)) energyWave = window;
+        }
+    assert(energyWave && energyWave != viewer && energyWave->windowTitle().contains("_energy.rst"));
+    assert(energyWave->windowFilePath() == base + "_energy.rst");
+    energyWave->close();
+    results->close();
+    action(simulation, "Simulation Waveform")->trigger();
+    assert(viewer->isVisible() && !results->isVisible());
+    assert(viewer->windowTitle().contains(QFileInfo(base + ".rst").fileName()));
+    viewer->close();
+    action(energy, "Energy Results")->trigger();
+    assert(results->isVisible() && !viewer->isVisible());
     results->close();
     const auto qca = base + ".qca";
     saveQca(*editor, qca, cells);
@@ -291,4 +314,12 @@ int main(int argc, char **argv)
             if (!QFile::copy(path, target)) qFatal("Cannot export %s", qPrintable(target));
         }
     }
+    auto *mapping = editor->findChild<GateLevelMapping *>();
+    assert(mapping && !mapping->nodes.isEmpty());
+    editor->loadFile(qca, false);
+    assert(mapping->nodes.isEmpty() && mapping->metadata.isEmpty());
+    assert(!editor->scene->usesFastCells() && !editor->isWindowModified());
+    int loaded = 0;
+    for (const auto &layer : editor->layers) loaded += layer.size();
+    assert(loaded == cells);
 }

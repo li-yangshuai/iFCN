@@ -118,7 +118,8 @@ LayerComboBox::LayerComboBox(QWidget *parent) : QComboBox(parent)
     // Qt may refresh the line edit from the raw model on a reset or a
     // selection change even while the combo box signals are blocked.
     connect(pLineEdit, &QLineEdit::textChanged, this, [this](const QString &name) {
-        const auto shown = displayName(name);
+        const auto shown = name == "Main Cell Layer" && property("shortLayer").toBool()
+            ? tr("Main") : displayName(name);
         if (name != shown) pLineEdit->setText(shown);
     });
 

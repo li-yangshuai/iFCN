@@ -10,8 +10,6 @@
 #include<QScrollBar>
 
 class QResizeEvent;
-class QGridLayout;
-class QScrollArea;
 
 class QCADView : public QGraphicsView
 {
@@ -20,21 +18,34 @@ class QCADView : public QGraphicsView
     public:
         explicit QCADView(QWidget *parent = 0);
         void fitLayout(const QRectF &rect);
+        void setCanvasScale(qreal scale, QPoint anchor);
         void setHighQualityMode(bool enabled);
         bool isHighQualityMode() const;
         void setCellGridVisible(bool visible);
         bool isCellGridVisible() const { return cellGridVisible; }
+        void setClockPainting(bool active);
+        void setClockMenuTarget(const QRectF &region);
         void setEmptyStateVisible(bool visible);
         bool isEmptyStateVisible() const;
 
         void setStartPanelEnabled(bool enabled);
+        void setSourceReady(bool ready);
+        void refreshRecentDesigns();
+        static void rememberDesign(const QString &path);
         void setSearchPreview(const QImage &image, const QString &caption);
 
     signals:
+        void canvasScaleChanged(qreal scale);
+        void canvasEmptyChanged();
         void layoutRequested(LayoutMethod method);
         void openRequested();
+        void manualRequested();
+        void importRequested();
+        void recentRequested(const QString &path);
 
     protected:
+        bool viewportEvent(QEvent *event) override;
+        void scrollContentsBy(int dx, int dy) override;
         void mousePressEvent(QMouseEvent *event) override;
         // void mouseClickedEvent(QMouseEvent *event) override;
         void mouseMoveEvent(QMouseEvent *event) override;
@@ -46,18 +57,21 @@ class QCADView : public QGraphicsView
 
     private:
         void ensurePanTargetVisible(const QPointF &targetCenter);
+        void updateClockHighlight();
 
         QWidget *parentWindow;
         QRectF fittedBounds;
         QTransform fittedViewport;
         bool highQualityMode = false;
         bool cellGridVisible = false;
+        bool clockPainting = false;
+        QPoint clockPointer{-1, -1};
+        QRectF clockMenuTarget;
+        QRectF clockHighlight;
+        class StartPanel;
+        StartPanel *startPanel = nullptr;
+        void createStartPanel();
         void updateStartPanel();
-        QScrollArea *startScroll = nullptr;
-        QWidget *startPanel = nullptr;
-        QGridLayout *methodGrid = nullptr;
-        int columns = 0;
-        int startScale = 0;
         QImage searchPreview;
         QString previewCaption;
         bool startPanelEnabled = true;

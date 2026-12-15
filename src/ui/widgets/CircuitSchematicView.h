@@ -39,7 +39,8 @@ public:
     void setCircuit(const QString &circuitName,
                     const QVector<NodeRecord> &nodes,
                     const QVector<EdgeRecord> &edges,
-                    const QVector<ClockRecord> &clockGrid = {});
+                    const QVector<ClockRecord> &clockGrid = {}, bool logicOnly = false);
+    bool previewSource(const QString &text);
     void clearCircuit();
     void selectNode(int nodeIndex);
     void zoomIn();

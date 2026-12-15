@@ -1,4 +1,5 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/UiScale.h"
 #include "layout/LayoutPaths.h"
 
 #include <QApplication>
@@ -9,10 +10,12 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QPainter>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cassert>
+#include <optional>
 
 namespace {
 void clickCanvas(QCADScene *scene, int x, int y)
@@ -23,6 +26,49 @@ void clickCanvas(QCADScene *scene, int x, int y)
     press.setScenePos(QPointF(x, y));
     QApplication::sendEvent(scene, &press);
     QApplication::processEvents();
+}
+
+// A missing phase means blank canvas. An existing, unassigned zone has phase -1.
+void rightClickZone(QCADScene *scene, int x, std::optional<int> phase, const QString &command)
+{
+    bool opened = false;
+    QTimer::singleShot(0, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        assert(menu && menu->objectName() == "clockZoneMenu");
+        opened = true;
+        const auto actions = menu->actions();
+        const auto named = [&](const QString &id) -> QAction * {
+            for (auto *action : actions)
+                if (action->objectName() == id) return action;
+            return nullptr;
+        };
+        if (scene->isClockGridVisible()) {
+            for (int i = -1; i < 4; ++i) {
+                auto *action = named(i < 0 ? "unsetZonePhase" : QString("setZonePhase%1").arg(i));
+                assert(action && action->isCheckable() && action->isVisible());
+                if (phase) assert(action->isChecked() == (*phase == i));
+            }
+            auto *remove = named("deleteClockZone");
+            assert(phase ? remove && actions.last() == remove : !remove);
+        } else {
+            assert(actions.size() == 1 && named("showClockZones"));
+        }
+        if (!command.isEmpty()) {
+            auto *action = named(command);
+            assert(action && action->isEnabled() && action->isVisible());
+            menu->setActiveAction(action);
+        }
+        QKeyEvent key(QEvent::KeyPress, command.isEmpty() ? Qt::Key_Escape : Qt::Key_Return,
+                      Qt::NoModifier);
+        QApplication::sendEvent(menu, &key);
+        if (menu->isVisible()) menu->close(); // Never leave exec() waiting on a failed selection.
+    });
+    QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+    press.setButton(Qt::RightButton);
+    press.setButtons(Qt::RightButton);
+    press.setScenePos(QPointF(x, 740));
+    QApplication::sendEvent(scene, &press);
+    assert(opened);
 }
 
 void checkGridControls(bool mapped, bool useOverlay)
@@ -66,25 +112,39 @@ void checkGridControls(bool mapped, bool useOverlay)
         QApplication::processEvents();
         return view->viewport()->grab().toImage();
     };
-    const auto pixel = [&](const QImage &frame, int x) {
-        return frame.pixelColor(view->mapFromScene(x, 740) * frame.devicePixelRatio());
+    const auto center = [&](const QImage &frame) {
+        return frame.pixelColor(view->mapFromScene(740, 740) * frame.devicePixelRatio());
+    };
+    const auto hasGridLine = [&](const QImage &frame) {
+        // The cosmetic pen draws one physical pixel halfway between cells.
+        // At fractional DPR, Qt can rasterize it beside the rounded coordinate.
+        const auto p = view->mapFromScene(750, 740) * frame.devicePixelRatio();
+        const auto background = center(frame);
+        for (int dx = -1; dx <= 1; ++dx)
+            if (frame.pixelColor(p.x() + dx, p.y()) != background) return true;
+        return false;
     };
     const auto both = image();
-    assert(pixel(both, 740) == QColor(CLOCK_ZONE_2));
-    assert(pixel(both, 750) != pixel(both, 740)); // Halfway between cell centers.
+    assert(center(both) == QColor(CLOCK_ZONE_2) && hasGridLine(both));
     zones->click();
     const auto lines = image();
-    assert(pixel(lines, 740) == Qt::white && pixel(lines, 750) != Qt::white);
+    assert(center(lines) == Qt::white && hasGridLine(lines));
     QImage exported(100, 100, QImage::Format_RGB32);
     QPainter painter(&exported);
     scene->renderForExport(&painter, exported.rect(), QRectF(690, 690, 100, 100));
     painter.end();
     assert(exported.pixelColor(60, 50) == Qt::white);
     grid->click();
-    assert(pixel(image(), 750) == Qt::white);
+    const auto blank = image();
+    assert(center(blank) == Qt::white && !hasGridLine(blank));
     zones->click();
     const auto shaded = image();
-    assert(pixel(shaded, 750) == QColor(CLOCK_ZONE_2));
+    assert(center(shaded) == QColor(CLOCK_ZONE_2) && !hasGridLine(shaded));
+    rightClickZone(scene, 956, std::nullopt, {}); // Cancel creation on blank canvas.
+    zones->click();
+    assert(!scene->isClockGridVisible());
+    rightClickZone(scene, 740, 2, "showClockZones");
+    assert(zones->isChecked() && scene->isClockGridVisible());
     assert(scene->clockRegions().size() == 2 && window.isWindowModified() == modified);
     assert(!window.findChild<QAction *>("editUndo")->isEnabled());
 
@@ -122,21 +182,128 @@ void checkGridControls(bool mapped, bool useOverlay)
     undo->trigger();
     assert(phase() == 2 && scene->clockRegions().first().phase == 2);
 
-    QTimer::singleShot(0, [] {
-        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-        assert(menu);
-        menu->setActiveAction(menu->actions().last());
-        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-        QApplication::sendEvent(menu, &enter);
-    });
-    QGraphicsSceneMouseEvent rightClick(QEvent::GraphicsSceneMousePress);
-    rightClick.setButton(Qt::RightButton);
-    rightClick.setScenePos(QPointF(840, 740));
-    QApplication::sendEvent(scene, &rightClick);
+    assert(!window.selectModeButton->isChecked());
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(view, &escape);
+    assert(window.selectModeButton->isChecked());
+
+    rightClickZone(scene, 740, 2, "setZonePhase3");
+    assert(phase() == 3 && scene->clockRegions().first().phase == 3);
+    // Synchronizing a cell-level override is explicit and undoable.
+    cell = scene->itemAt(QPointF(740, 740), QTransform());
+    assert(cell && cell->type() == QCADCellItem::Type);
+    cell->setSelected(true);
+    window.clockComboBox->setCurrentIndex(0);
+    assert(phase() == 0);
+    auto *sync = zones->menu()->findChild<QAction *>("syncZonePhases");
+    assert(sync && sync->isEnabled());
+    sync->trigger();
+    assert(phase() == 3 && window.clockComboBox->currentIndex() == 0);
+    undo->trigger();
+    assert(phase() == 0);
+    undo->trigger();
+    assert(phase() == 3);
+    rightClickZone(scene, 740, 3, "unsetZonePhase");
+    assert(phase() == 3 && scene->clockRegions().first().phase == -1);
+    rightClickZone(scene, 740, -1, "deleteClockZone");
+    assert(phase() == 3 && scene->clockRegions().size() == 1 && scene->clockRegions().first().x == 840);
+    undo->trigger();
+    assert(phase() == 3 && scene->clockRegions().first().phase == -1);
+    undo->trigger();
+    assert(phase() == 3 && scene->clockRegions().first().phase == 3);
+    undo->trigger();
+    assert(phase() == 2 && scene->clockRegions().first().phase == 2);
+
+    rightClickZone(scene, 956, std::nullopt, "setZonePhase0");
+    const auto created = scene->clockRegions();
+    assert(created.size() == 3 && created.last().x == 940 && created.last().y == 740);
+    assert(created.last().phase == 0 && phase() == 2);
+    undo->trigger();
+    assert(scene->clockRegions().size() == 2);
+    rightClickZone(scene, 840, 3, "deleteClockZone");
     assert(scene->clockRegions().size() == 1 && scene->clockRegions().first().x == 740);
     undo->trigger();
     assert(scene->clockRegions().size() == 2);
     qunsetenv("IFCN_FAST_CLOCK_OVERLAY_ITEM_LIMIT");
+}
+
+void checkManualTemplates()
+{
+    const int zoom = UiScale::percent();
+    UiScale::setPercent(140);
+    MainWindow window;
+    window.disableStartupRestore();
+    window.resize(1728, 950);
+    window.show();
+    QApplication::processEvents();
+    auto *view = window.view;
+    view->findChild<QPushButton *>("newDesign")->click();
+    window.toolBox->setCurrentIndex(1);
+    QApplication::processEvents();
+    view->setCanvasScale(0.74, view->viewport()->rect().center());
+    QApplication::processEvents();
+    const auto transform = view->viewportTransform();
+    assert(qFuzzyCompare(transform.m11(), 0.74));
+
+    const QColor colors[] = {CLOCK_ZONE_0, CLOCK_ZONE_1, CLOCK_ZONE_2, CLOCK_ZONE_3};
+    auto *zones = window.findChild<QToolButton *>("clockZoneButton");
+    assert(zones && zones->menu());
+    const auto check = [&](const QString &name, const fcngraph::Pattern (*pattern)[4], bool fromToolbar) {
+        if (fromToolbar) {
+            for (auto *action : zones->menu()->actions())
+                if (action->text() == name) action->trigger();
+        } else {
+            for (auto *button : window.clockSchemeGroup->buttons())
+                if (button->text() == name) button->click();
+        }
+        QApplication::processEvents();
+        const auto *selected = window.clockSchemeGroup->checkedButton();
+        assert(selected && selected->text() == name);
+        assert(view->viewportTransform() == transform);
+
+        const auto phase = [pattern](int x, int y) {
+            return pattern ? pattern[y % 4][x % 4].value - 1 : x % 4;
+        };
+        // The old template stopped just before (5000, 4000), leaving three
+        // quadrants of a new design blank. Sample tile centers across all four.
+        const auto frame = view->viewport()->grab().toImage();
+        for (int y = 37; y <= 42; ++y) {
+            for (int x = 46; x <= 53; ++x) {
+                const auto p = view->mapFromScene(40 + 100 * x, 40 + 100 * y);
+                assert(view->viewport()->rect().contains(p));
+                assert(frame.pixelColor(p * frame.devicePixelRatio()) == colors[phase(x, y)]);
+            }
+        }
+
+        // This lower-right tile has a nonzero phase in all four templates.
+        assert(phase(53, 42) != 0);
+        window.clockComboBox->setCurrentIndex(0);
+        window.insertModeButton->click();
+        clickCanvas(window.scene, 5340, 4240);
+        assert(window.layers.first().size() == 1);
+        const auto *cell = static_cast<QCADCellItem *>(window.layers.first().first());
+        assert(simon::timezone(*cell) == phase(53, 42));
+        window.findChild<QAction *>("editUndo")->trigger();
+        assert(window.layers.first().isEmpty());
+    };
+    for (const bool fromToolbar : {false, true}) {
+        check("ONE-D", nullptr, fromToolbar);
+        check("2DDWave", fcngraph::tdd_pattern, fromToolbar);
+        check("USE", fcngraph::use_pattern, fromToolbar);
+        check("RES", fcngraph::res_pattern, fromToolbar);
+    }
+    auto *undo = window.findChild<QAction *>("editUndo");
+    auto *redo = window.findChild<QAction *>("editRedo");
+    undo->trigger();
+    assert(window.clockSchemeGroup->checkedButton()->text() == "USE");
+    redo->trigger();
+    assert(window.clockSchemeGroup->checkedButton()->text() == "RES");
+    zones->menu()->actions().last()->trigger();
+    assert(window.scene->clockRegions().isEmpty());
+    undo->trigger();
+    assert(window.clockSchemeGroup->checkedButton()->text() == "RES");
+    assert(!window.scene->clockRegions().isEmpty() && view->viewportTransform() == transform);
+    UiScale::setPercent(zoom);
 }
 
 void runLayout(MainWindow &window, const QString &source, const LayoutOptions &options)
@@ -239,6 +406,7 @@ int main(int argc, char **argv)
     checkGridControls(false, false);
     checkGridControls(true, true);
     checkGridControls(true, false);
+    checkManualTemplates();
     const auto source = dir.filePath("xor2.v");
     assert(argc == 5 && QFile::copy(QString::fromLocal8Bit(argv[1]), source));
     const QFileInfo bundled(QString::fromLocal8Bit(argv[1]));

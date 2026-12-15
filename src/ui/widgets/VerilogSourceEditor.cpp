@@ -126,7 +126,7 @@ VerilogSourceEditor::VerilogSourceEditor(QWidget *parent)
         else lineNumbers->update(0, rect.y(), lineNumbers->width(), rect.height());
     });
     UiScale::onChanged(this, [this] {
-        setWorkspaceScale(UiScale::workspacePercent(window()->width()));
+        setWorkspaceScale(UiScale::workspacePercent(window()->size()));
         highlightCurrentLine();
     });
 }

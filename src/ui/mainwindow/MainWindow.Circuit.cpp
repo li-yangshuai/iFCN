@@ -133,6 +133,7 @@ void MainWindow::updateCircuitSchematicFromRawData(const QString &circuitName,
     clearCircuitNodeHighlight();
     if (gateLevelMapping != nullptr) {
         updateLayoutInfoFromMapping(*gateLevelMapping);
+        refreshWorkspace();
     }
 }
 

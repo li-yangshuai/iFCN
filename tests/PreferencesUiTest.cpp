@@ -13,6 +13,7 @@
 #include <QGraphicsScene>
 #include <QKeyEvent>
 #include <QMessageBox>
+#include <QMenu>
 #include <QMenuBar>
 #include <QLineEdit>
 #include <QProcess>
@@ -22,6 +23,7 @@
 #include <QSettings>
 #include <QSlider>
 #include <QSplitter>
+#include <QTabBar>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextLayout>
@@ -30,6 +32,59 @@
 #include <cassert>
 
 namespace {
+void checkWindowControls(TabbedMainWindow &host)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
+    host.resize(1280, 750);
+    QApplication::processEvents();
+    auto *bar = host.menuBar();
+    auto *controls = bar->cornerWidget(Qt::TopRightCorner);
+    assert((host.windowFlags() & Qt::FramelessWindowHint) && controls && controls->isVisible());
+    assert(bar->y() == 0 && bar->actionGeometry(bar->actions().last()).right() < controls->x());
+    auto *minimize = controls->findChild<QAbstractButton *>("windowMinimize");
+    auto *maximize = controls->findChild<QAbstractButton *>("windowMaximize");
+    auto *close = controls->findChild<QAbstractButton *>("windowClose");
+    assert(minimize && maximize && close);
+    const QPoint caption = bar->rect().center();
+    assert(!bar->actionAt(caption));
+    QMouseEvent twice(QEvent::MouseButtonDblClick, caption, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(bar, &twice);
+    QApplication::processEvents();
+    assert(host.isMaximized() && maximize->toolTip() == "Restore");
+    maximize->click();
+    QApplication::processEvents();
+    assert(!host.isMaximized() && maximize->toolTip() == "Maximize");
+    minimize->click();
+    assert(host.isMinimized());
+    host.showNormal();
+    QApplication::processEvents();
+    // Exercise the fallback used when a compositor cannot move/resize the frame.
+    if (QApplication::platformName() == "offscreen") {
+        const auto drag = [](QWidget *target, QPoint start, QPoint delta) {
+            const auto point = target->mapToGlobal(start);
+            QMouseEvent down(QEvent::MouseButtonPress, start, point, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(target, &down);
+            QMouseEvent move(QEvent::MouseMove, start + delta, point + delta, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(target, &move);
+            QMouseEvent up(QEvent::MouseButtonRelease, start, point + delta, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(target, &up);
+            QApplication::processEvents();
+        };
+        const QRect before = host.geometry();
+        drag(bar, bar->rect().center(), {20, 15});
+        assert(host.pos() == before.topLeft() + QPoint(20, 15));
+        auto *corner = host.childAt(host.rect().bottomRight() - QPoint(2, 2));
+        assert(corner && corner->cursor().shape() == Qt::SizeFDiagCursor);
+        drag(corner, corner->rect().center(), {40, 30});
+        assert(host.size() == before.size() + QSize(40, 30));
+    }
+    close->click();
+    assert(!host.isVisible());
+#else
+    Q_UNUSED(host)
+#endif
+}
+
 void checkFonts(const TabbedMainWindow &host, const MainWindow *editor)
 {
     const auto ui = QApplication::font();
@@ -49,12 +104,43 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
     const bool chinese = expected == "zh_CN";
     assert(UiScale::language() == expected);
     assert(host.menuBar()->actions().first()->text() == (chinese ? QStringLiteral("文件(&F)") : QStringLiteral("&File")));
-    assert(editor->placeRouteButton->text() == (chinese ? QStringLiteral("布局布线") : QStringLiteral("Place && Route")));
+    const QString routeTitle = chinese ? QStringLiteral("布局布线") : QStringLiteral("Place && Route");
+    assert(editor->placeRouteButton->menu()->title() == routeTitle);
+    assert(editor->placeRouteButton->text() == routeTitle ||
+           (!chinese && host.width() < 900 && editor->placeRouteButton->text() == "P&&R"));
+    const auto checkMenu = [&](const char *menuName, const QString &title, const char *actionName,
+                               const QString &caption) {
+        auto *menu = editor->findChild<QMenu *>(menuName);
+        assert(menu && menu->title() == title && host.menuBar()->actions().contains(menu->menuAction()));
+        auto *results = editor->findChild<QAction *>(actionName);
+        assert(results && results->text() == caption && !results->isEnabled());
+        assert(menu->actions().contains(results));
+    };
+    checkMenu("simulationMenu", chinese ? QStringLiteral("仿真(&S)") : QStringLiteral("&Simulation"),
+              "showSimulationResults", chinese ? QStringLiteral("仿真波形") : QStringLiteral("Simulation Waveform"));
+    checkMenu("energyMenu", chinese ? QStringLiteral("功耗分析(&N)") : QStringLiteral("E&nergy Analysis"),
+              "showEnergyResults", chinese ? QStringLiteral("功耗结果") : QStringLiteral("Energy Results"));
+    auto *contact = editor->findChild<QAction *>("contactUs");
+    assert(contact && contact->text() == (chinese ? QStringLiteral("联系我们…") : QStringLiteral("Contact Us…")));
+    QTimer::singleShot(0, [chinese] {
+        auto *dialog = QApplication::activeModalWidget();
+        assert(dialog && dialog->windowTitle() == (chinese ? QStringLiteral("联系我们") : QStringLiteral("Contact Us")));
+        auto *bug = dialog->findChild<QPushButton *>("reportBug");
+        auto *idea = dialog->findChild<QPushButton *>("suggestFeature");
+        assert(bug && bug->text() == (chinese ? QStringLiteral("反馈问题") : QStringLiteral("Report a Bug")));
+        assert(idea && idea->text() == (chinese ? QStringLiteral("提出建议") : QStringLiteral("Suggest a Feature")));
+        dialog->close();
+    });
+    contact->trigger();
     assert(editor->view->backgroundBrush().color() == Qt::white);
     assert(editor->clockComboBox->itemText(0) == (chinese ? QStringLiteral("时钟 0") : QStringLiteral("Clock0")));
     assert(editor->layerComboBox->GetSelItemText() == "Main Cell Layer");
-    assert(editor->layerComboBox->lineEdit()->text() ==
-           (chinese ? QStringLiteral("主单元层") : QStringLiteral("Main Cell Layer")));
+    const auto fullLayer = chinese ? QStringLiteral("主单元层") : QStringLiteral("Main Cell Layer");
+    const auto shortLayer = chinese ? QStringLiteral("主层") : QStringLiteral("Main");
+    assert(editor->layerComboBox->lineEdit()->text() == (host.width() < 720 ? shortLayer : fullLayer));
+    host.resize(1280, 730);
+    QApplication::processEvents();
+    assert(editor->layerComboBox->lineEdit()->text() == fullLayer);
     auto *action = editor->findChild<QAction *>("preferences");
     assert(action && action->text() == (chinese ? QStringLiteral("偏好设置…") : QStringLiteral("Preferences…")));
     auto *quality = editor->findChild<QAction *>("highQualityView");
@@ -88,6 +174,24 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
         assert(host.size() == QSize(width, height));
         auto *bar = editor->findChild<QToolBar *>("workspaceToolBar");
         assert(bar && editor->clockComboBox->isVisible());
+        for (auto *other : editor->findChildren<QToolBar *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (other->isVisible() && editor->toolBarArea(other) == Qt::TopToolBarArea)
+                assert(other == bar);
+        }
+        // All visible toolbar controls share one row.
+        int end = 0;
+        for (auto *action : bar->actions()) {
+            auto *widget = bar->widgetForAction(action);
+            if (!widget || !widget->isVisible() || widget->size().isEmpty() || action->isSeparator()) continue;
+            const QRect bounds(widget->mapTo(bar, QPoint()), widget->size());
+            assert(bar->rect().contains(bounds) && bounds.left() >= end);
+            assert(bounds.top() <= bar->rect().center().y() && bounds.bottom() >= bar->rect().center().y());
+            end = bounds.right() + 1;
+        }
+        for (const auto *name : {"showSimulationResults", "showEnergyResults"}) {
+            auto *action = editor->findChild<QAction *>(name);
+            assert(action && !bar->actions().contains(action));
+        }
         const QList<QWidget *> workflow{
             editor->selectModeButton, editor->insertModeButton, editor->dragModeButton,
             bar->widgetForAction(editor->findChild<QAction *>("cellGrid")),
@@ -104,7 +208,9 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
             right = x + widget->width();
         }
         const int left = workflow.first()->mapTo(&host, QPoint()).x();
-        assert(right <= width && qAbs(left - (width - right)) <= 4);
+        assert(right <= width);
+        // The file controls and utilities on either side have different widths.
+        if (width >= 1280) assert(qAbs((left + right) / 2 - width / 2) <= width / 8);
     };
     // Window size changes can compact the controls without changing the user's zoom.
     auto *tabs = qobject_cast<QTabWidget *>(host.centralWidget());
@@ -127,6 +233,12 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     };
     resize(1280, 750);
     const auto wideFonts = checkFonts(100, 9.5, 10.5);
+    // A source buffer initially needs just the editor and algorithm list.
+    assert(!editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
+    assert(!editor->layoutInfoDock->isVisible() && !editor->circuitSchematicDock->isVisible());
+    for (const auto *panel : {"panel_library", "panel_circuit", "panel_layout"})
+        editor->findChild<QAction *>(panel)->trigger();
+    QApplication::processEvents();
     assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
     assert(editor->circuitSchematicDock->isVisible() && editor->layoutInfoDock->isVisible());
 
@@ -149,6 +261,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     drag(QEvent::MouseMove, end);
     assert(editor->verilogSourceDock->width() > sourceWidth && editor->view->width() < canvasWidth);
     drag(QEvent::MouseButtonRelease, end);
+    assert(UiScale::settings().value("workspace/source").toDouble() > 0.4);
 
     auto *circuit = editor->findChild<QAction *>("panel_circuit");
     assert(circuit && circuit->isChecked());
@@ -174,25 +287,34 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     editor->findChild<QAction *>("preferences")->trigger();
     QApplication::processEvents();
     assert(UiScale::percent() == 150);
-    assert(editor->toolBox->isHidden() && editor->verilogSourceDock->isHidden());
-    assert(editor->view->width() > host.width() / 2);
-    resize(640, 480);
+    assert(editor->toolBox->isHidden() && editor->verilogSourceDock->isVisible());
+    assert(editor->view->width() > host.width() / 3);
+    resize(1024, 600);
+    const auto laptopFonts = checkFonts(150, 8.0, 12.5);
+    resize(800, 600);
     checkFonts(150, 8.0, 11.0);
+    resize(640, 480);
+    const auto smallFonts = checkFonts(150, 8.0, 10.5);
+    assert(editor->layerComboBox->lineEdit()->text() == "Main");
+    assert(editor->layerComboBox->GetSelItemText() == "Main Cell Layer");
+    assert(smallFonts.first() < laptopFonts.first());
     assert(editor->clockComboBox->isVisible() && editor->layerComboBox->isVisible());
     auto *activity = editor->findChild<QToolBar *>("activityBar");
     assert(activity && activity->widgetForAction(editor->findChild<QAction *>("preferences"))->isVisible());
     assert(editor->clockComboBox->mapTo(&host, editor->clockComboBox->rect().topRight()).x() < host.width());
     assert(editor->selectModeButton->toolButtonStyle() == Qt::ToolButtonIconOnly);
 
+    resize(480, 320);
+    assert(editor->placeRouteButton->isVisible() && editor->clockComboBox->isVisible());
     resize(2548, 1495);
     checkFonts(150, 14.5, 15.5);
-    auto *files = editor->findChild<QToolBar *>("fileToolBar");
-    assert(files && files->iconSize().width() >= 30 && activity->iconSize().width() >= 36);
+    auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
+    assert(workspace && workspace->iconSize().width() >= 30 && activity->iconSize().width() >= 36);
     assert(editor->selectModeButton->toolButtonStyle() == Qt::ToolButtonTextBesideIcon);
     assert(editor->toolBox->width() < 185);
     for (auto *cell : editor->buttonGroup->buttons()) {
         assert(cell->iconSize().width() >= 22 && cell->iconSize().width() <= 25);
-        assert(cell->iconSize().width() < files->iconSize().width());
+        assert(cell->iconSize().width() < workspace->iconSize().width());
         assert(cell->icon().actualSize(cell->iconSize()) == cell->iconSize());
     }
     auto *logo = host.menuBar()->cornerWidget(Qt::TopLeftCorner);
@@ -202,6 +324,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     resize(1280, 750);
     assert(checkFonts(100, 9.5, 10.5) == wideFonts);
     assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
+    assert(editor->view->width() > editor->verilogSourceDock->width());
     assert(editor->layoutInfoDock->isVisible() && editor->circuitSchematicDock->isHidden());
     circuit->trigger();
     assert(editor->circuitSchematicDock->isVisible());
@@ -268,6 +391,133 @@ void checkSchematicResize()
     assert(view.transform().m11() > fit && view.transform().m11() < fit * 1.01);
     view.zoomOut();
     assert(qFuzzyCompare(view.transform().m11(), fit));
+}
+
+void checkWelcomePage()
+{
+    QTemporaryDir files;
+    assert(files.isValid());
+    const QString source = files.filePath("input.sv"), layout = files.filePath("a&b.ifcn");
+    for (const auto &path : {source, layout}) {
+        QFile file(path);
+        assert(file.open(QIODevice::WriteOnly));
+        file.close();
+        QCADView::rememberDesign(path);
+    }
+    QCADView::rememberDesign(source);
+    QCADView::rememberDesign(files.filePath("missing.v"));
+
+    QCADView view;
+    view.resize(840, 520);
+    view.show();
+    QApplication::processEvents();
+    auto *home = view.findChild<QWidget *>("welcome");
+    auto *methods = view.findChild<QTabBar *>("startCircuitFamily");
+    assert(home && home->isVisible() && methods && methods->isVisible());
+    const auto familyPosition = methods->mapTo(&view, {});
+    methods->setCurrentIndex(1);
+    QApplication::processEvents();
+    assert(methods->mapTo(&view, {}) == familyPosition);
+    methods->setCurrentIndex(0);
+    bool manual = false, opened = false, imported = false;
+    QObject::connect(&view, &QCADView::manualRequested, [&] { manual = true; });
+    QObject::connect(&view, &QCADView::openRequested, [&] { opened = true; });
+    QObject::connect(&view, &QCADView::importRequested, [&] { imported = true; });
+    for (const auto *name : {"newDesign", "openDesign", "importVerilog"}) {
+        auto *button = home->findChild<QPushButton *>(name);
+        assert(button && !button->visibleRegion().isEmpty());
+        button->click();
+    }
+    assert(manual && opened && imported);
+
+    QStringList recent;
+    QObject::connect(&view, &QCADView::recentRequested, [&](const QString &path) { recent << path; });
+    const auto entries = home->findChildren<QPushButton *>("recentDesign");
+    assert(entries.size() >= 2);
+    for (auto *button : entries)
+        if (button->isVisible()) button->click();
+    assert(recent.mid(0, 2) == QStringList({source, layout}));
+    assert(recent.count(source) == 1 && recent.count(layout) == 1);
+    assert(entries.first()->findChild<QLabel *>("recentFile")->text() == "input.sv");
+
+    view.setSourceReady(true);
+    view.resize(350, 490);
+    QApplication::processEvents();
+    assert(!home->isVisible() && !methods->visibleRegion().isEmpty());
+    assert(QFile::remove(source));
+    view.setSourceReady(false);
+    view.resize(780, 475);
+    QApplication::processEvents();
+    assert(home->isVisible() && entries.first()->accessibleName() == "a&b.ifcn");
+    assert(entries.first()->findChild<QLabel *>("recentFile")->text() == "a&b.ifcn");
+    view.setEmptyStateVisible(false);
+    assert(!home->isVisible() && !methods->isVisible());
+}
+
+void checkDesignWorkspaces()
+{
+    TabbedMainWindow host;
+    host.resize(1440, 850);
+    host.show();
+    QApplication::processEvents();
+    auto *tabs = qobject_cast<QTabWidget *>(host.centralWidget());
+    auto *editor = qobject_cast<MainWindow *>(tabs->currentWidget());
+    auto *bar = editor->customStatusBar;
+    auto *canvas = bar->findChild<QToolButton *>("canvasZoom");
+    auto *fit = bar->findChild<QToolButton *>("fitCanvas");
+    assert(editor->toolBox->isHidden() && editor->layoutInfoDock->isHidden());
+    assert(!canvas->isVisible() && !fit->isVisible());
+    editor->view->findChild<QPushButton *>("newDesign")->click();
+    QApplication::processEvents();
+    assert(editor->insertModeButton->isChecked() && editor->toolBox->isVisible());
+    assert(editor->layoutInfoDock->isVisible() && !editor->circuitSchematicDock->isVisible());
+    editor->selectModeButton->click();
+    assert(!editor->view->findChild<QWidget *>("startPanel")->isVisible());
+    assert(canvas->isVisible() && fit->isVisible());
+    const int zoom = UiScale::percent();
+    canvas->menu()->actions().first()->trigger();
+    assert(editor->view->transform().m11() == 0.25 && canvas->text().contains("25%"));
+    assert(UiScale::percent() == zoom);
+    editor->scene->addRect(500, 600, 150, 200);
+    fit->click();
+    assert(editor->view->transform().m11() > 0.25 && UiScale::percent() == zoom);
+
+    auto *panel = editor->layoutInfoDock->widget()->findChild<QWidget *>("panelTitle");
+    const auto twice = [panel] {
+        QMouseEvent click(QEvent::MouseButtonDblClick, QPoint(8, 8), Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(panel, &click);
+        QApplication::processEvents();
+    };
+    twice();
+    assert(editor->layoutInfoFloatWindow && editor->layoutInfoFloatWindow->isMaximized());
+    twice();
+    assert(!editor->layoutInfoFloatWindow && editor->layoutInfoDock->isVisible());
+    editor->findChild<QAction *>("panel_library")->trigger();
+    assert(editor->toolBox->isHidden());
+    editor->findChild<QAction *>("resetWorkspace")->trigger();
+    QApplication::processEvents();
+    assert(editor->toolBox->isVisible() && !editor->scene->items().isEmpty());
+
+    const auto source = QStringLiteral("module top(input a, input b, output y); assign y=a&b; endmodule");
+    auto *next = host.openVerilogSourceInNewTab(source, {});
+    QEventLoop wait;
+    QTimer::singleShot(450, &wait, &QEventLoop::quit);
+    wait.exec();
+    assert(next->verilogSourceDock->isVisible() && next->toolBox->isHidden());
+    assert(next->circuitSchematicDock->isVisible() && next->layoutInfoDock->isHidden());
+    assert(!next->circuitSchematicView->scene()->items().isEmpty());
+    assert(next->scene->items().isEmpty() && !next->isWindowModified());
+    host.resize(640, 480);
+    QApplication::processEvents();
+    assert(next->circuitSchematicDock->isHidden() && next->verilogSourceDock->isVisible());
+    next->verilogSourceEditor->setPlainText("module partial;");
+    QTimer::singleShot(450, &wait, &QEventLoop::quit);
+    wait.exec();
+    host.resize(1440, 850);
+    QApplication::processEvents();
+    assert(next->circuitSchematicDock->isHidden());
+    assert(next->circuitSchematicView->scene()->items().isEmpty());
 }
 
 void checkCanvasResize()
@@ -476,16 +726,20 @@ int main(int argc, char **argv)
     QApplication::processEvents();
     assert(UiScale::isDark() && UiScale::language() == "en" && UiScale::percent() == 100);
     assert(second->view->backgroundBrush().color() == Qt::white);
-    assert(second->verilogSourceDock->isVisible() && second->toolBox->isVisible());
+    assert(second->verilogSourceDock->isHidden() && second->toolBox->isHidden());
+    assert(!UiScale::settings().contains("workspace/source"));
     tabs->setCurrentWidget(first);
     QApplication::processEvents();
-    assert(first->verilogSourceDock->isVisible() && first->toolBox->isVisible());
+    assert(first->verilogSourceDock->isVisible() && first->toolBox->isHidden());
     assert(first->view->transform() == canvas);
     code->undo();
     assert(first->verilogSourceContent() == source);
     code->redo();
     assert(first->verilogSourceContent() == source + "// edited\n");
     saveSource(first, dir.filePath("edited.v"));
+    checkDesignWorkspaces();
+    checkWelcomePage();
     checkCanvasResize();
     checkSchematicResize();
+    checkWindowControls(host);
 }

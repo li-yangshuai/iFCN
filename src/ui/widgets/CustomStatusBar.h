@@ -27,6 +27,12 @@ public:
     void failOperation(const QString &message);
     void setMessagesMuted(bool muted);
     bool messagesMuted() const;
+    void setCanvasScale(qreal scale);
+    void showCanvasControls(bool show);
+
+signals:
+    void canvasScaleRequested(qreal scale);
+    void fitRequested();
 
 private:
     void ensureOperationWidget();
@@ -41,6 +47,8 @@ private:
     class SummaryLabel;
     SummaryLabel *latestMessageLabel = nullptr;
     QToolButton *detailsButton = nullptr;
+    QToolButton *canvasZoom = nullptr;
+    QToolButton *fitCanvas = nullptr;
     QWidget *statusContent = nullptr;
     QScrollArea *scrollArea = nullptr;
     QVBoxLayout *statusLayout = nullptr;

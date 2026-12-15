@@ -23,7 +23,7 @@ struct EnergyRunInfo {
 EnergyRunInfo previewEnergyRun(const EnergySettings &settings, std::size_t cellCount);
 
 struct EnergyReport {
-    QString sourceFile, message, waveformFile, reportFile, distributionImage;
+    QString sourceFile, waveformFile, reportFile, distributionImage;
     EnergyRunInfo info;
     simon::EnergyAnalysisSummary summary;
 };

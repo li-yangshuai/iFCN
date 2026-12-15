@@ -1,12 +1,10 @@
 #include "QCADScene.h"
 #include "ui/UiScale.h"
-#include <QAction>
 #include <QByteArray>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsSimpleTextItem>
-#include <QMenu>
 #include <QSignalBlocker>
 #include<QStandardItem>
 #include <QStyleOptionGraphicsItem>
@@ -27,6 +25,7 @@ constexpr qreal kCellLabelMinLod = 0.45;
 constexpr qreal kFastRenderAggregateLod = 0.12;
 constexpr qulonglong kDefaultInteractiveFastLayerCellLimit = 20000;
 constexpr qulonglong kDefaultFastClockOverlayItemLimit = 12000;
+constexpr int kIndexedClockThreshold = 2000;
 
 qulonglong environmentLimit(const char *name, qulonglong defaultValue)
 {
@@ -214,7 +213,7 @@ QCADScene::ClockHit QCADScene::clockSchemeAt(const QPointF &pos) const
                 for (int index : tile.value()) {
                     const auto &clock = fastClocks.at(index);
                     const auto region = clockRectForPosition(clock.x, clock.y);
-                    if (!region.contains(pos)) continue;
+                    if (!region.contains(pos) || pos.x() == region.right() || pos.y() == region.bottom()) continue;
                     auto *item = static_cast<QCADClockScheme *>(fastClockOverlayItems.value(index));
                     return {item, index, region, clock.phase};
                 }
@@ -228,9 +227,11 @@ QCADScene::ClockHit QCADScene::clockSchemeAt(const QPointF &pos) const
         if (item == nullptr || item->type() != QCADClockScheme::Type || item->data(FastClockRole).toBool()) {
             continue;
         }
-        if (item->contains(item->mapFromScene(pos))) {
+        // Ignore the pen margin and use the same half-open tiles as the indexed grid.
+        const auto region = clockRectForPosition(qRound(item->x()), qRound(item->y()));
+        if (region.contains(pos) && pos.x() < region.right() && pos.y() < region.bottom()) {
             auto *clock = static_cast<QCADClockScheme *>(item);
-            return {clock, -1, clock->sceneBoundingRect(), clock->phase()};
+            return {clock, -1, region, clock->phase()};
         }
     }
     return {};
@@ -242,75 +243,49 @@ int QCADScene::phaseAtPosition(const QPointF &pos, int fallbackPhase) const
     return phase >= 0 ? phase : normalizedCellPhase(fallbackPhase);
 }
 
-void QCADScene::insertOrUpdateClockScheme(const QPointF &pos)
+QRectF QCADScene::clockZoneRectAt(const QPointF &pos) const
 {
-    const QPointF center = clockCenterForPosition(pos);
-    if (const auto clock = clockSchemeAt(center)) {
-        applyClockPhase(clock, currentClockIndex);
+    if (const auto clock = clockSchemeAt(pos)) return clock.region;
+    const auto center = clockCenterForPosition(pos).toPoint();
+    return clockRectForPosition(center.x(), center.y());
+}
+
+void QCADScene::insertOrUpdateClockScheme(const QPointF &pos, int phase)
+{
+    if (!clockGridVisible) return;
+    if (const auto clock = clockSchemeAt(pos)) {
+        applyClockPhase(clock, phase);
         return;
     }
 
-    auto *item = new QCADClockScheme(currentClockIndex);
+    const auto center = clockCenterForPosition(pos).toPoint();
+    auto *item = new QCADClockScheme(phase);
     item->setPos(center);
     item->setZValue(-1);
-    item->setVisible(clockGridVisible);
     addItem(item);
-    syncCellsWithClockScheme(item->sceneBoundingRect(), item->phase());
-    update(item->sceneBoundingRect());
+    const auto region = clockRectForPosition(center.x(), center.y());
+    if (phase >= 0) visitZoneCells(region, [phase](QPointF) { return phase; });
+    update(region);
+    emit clockZoneEdited();
     commitEdit();
     notifyClockRegionsChanged();
-}
-
-bool QCADScene::showClockPhaseMenu(const QPointF &pos, const QPoint &screenPos)
-{
-    const auto clock = clockSchemeAt(pos);
-    if (!clock) {
-        return false;
-    }
-
-    QMenu menu;
-    connect(this, &QCADScene::clockRegionsChanged, &menu, &QMenu::close);
-    const QVector<int> phases = {-1, 0, 1, 2, 3};
-    for (int phase : phases) {
-        QAction *phaseAction = menu.addAction(phase < 0 ? tr("No Phase (-1)")
-                                                        : tr("Phase %1").arg(phase));
-        phaseAction->setCheckable(true);
-        phaseAction->setChecked(clock.phase == phase);
-        phaseAction->setData(phase);
-    }
-    menu.addSeparator();
-    QAction *deleteAction = menu.addAction(tr("Delete"));
-
-    QAction *selectedAction = menu.exec(screenPos);
-    // The popup runs a nested event loop. An undo or reloaded design can
-    // have replaced the clock overlay while the menu was open.
-    const auto current = clockSchemeAt(pos);
-    if (!selectedAction || !current || current.item != clock.item ||
-        current.fastIndex != clock.fastIndex || current.region != clock.region) {
-        return true;
-    }
-
-    if (selectedAction == deleteAction) {
-        deleteClockScheme(current);
-        return true;
-    }
-
-    applyClockPhase(current, selectedAction->data().toInt());
-    return true;
 }
 
 void QCADScene::applyClockPhase(const ClockHit &clock, int phase)
 {
     const int nextPhase = qBound(-1, phase, 3);
     const bool phaseChanged = clock.phase != nextPhase;
-    if (clock.fastIndex >= 0) fastClocks[clock.fastIndex].phase = nextPhase;
-    if (clock.item) clock.item->setPhase(nextPhase);
-
-    const bool cellsChanged = syncCellsWithClockScheme(clock.region, nextPhase);
-    if (phaseChanged || cellsChanged) commitEdit();
     if (phaseChanged) {
-        notifyClockRegionsChanged();
+        if (clock.fastIndex >= 0) fastClocks[clock.fastIndex].phase = nextPhase;
+        if (clock.item) clock.item->setPhase(nextPhase);
+        emit clockZoneEdited();
     }
+
+    // A zone without an assigned phase leaves each cell's own phase intact.
+    const bool cellsChanged = nextPhase >= 0 &&
+        visitZoneCells(clock.region, [nextPhase](QPointF) { return nextPhase; }).changed;
+    if (phaseChanged || cellsChanged) commitEdit();
+    if (phaseChanged) notifyClockRegionsChanged();
     update(clock.region);
 }
 
@@ -332,45 +307,67 @@ void QCADScene::deleteClockScheme(const ClockHit &clock)
         delete clock.item;
     }
 
+    emit clockZoneEdited();
     commitEdit();
     notifyClockRegionsChanged();
     update(clock.region);
 }
 
-bool QCADScene::syncCellsWithClockScheme(const QRectF &region, int phase)
+// Use the same layer traversal for the menu count and the actual edit. An
+// empty rectangle addresses the whole layout. No callback means count only.
+QCADScene::ZoneEdit QCADScene::visitZoneCells(const QRectF &region, const std::function<int(QPointF)> &phaseAt)
 {
-    if (phase < 0) return false;
-
-    bool changed = false;
-    // Only one layer has interactive graphics items. The same clock zone
-    // also governs cells stored solely in the fast layer index.
+    ZoneEdit result;
+    const bool all = region.isEmpty();
+    const auto visit = [&](QPointF pos, int previous, auto updatePhase) {
+        if (!all && !region.contains(pos)) return;
+        ++result.cells;
+        if (!phaseAt) return;
+        const int phase = phaseAt(pos);
+        if (phase < 0 || phase == previous) return;
+        updatePhase(phase);
+        ++result.changed;
+    };
     for (int layer = 0; layer < fastCellsPerLayer.size(); ++layer) {
-        if (layer == interactiveFastLayerIndex) continue;
-        const auto &tiles = fastCellTilesPerLayer.at(layer);
-        for (int x = fastTileIndex(region.left()); x <= fastTileIndex(region.right()); ++x) {
-            for (int y = fastTileIndex(region.top()); y <= fastTileIndex(region.bottom()); ++y) {
-                for (int index : tiles.value(packTileKey(x, y))) {
-                    const auto &record = fastCellsPerLayer.at(layer).at(index);
-                    if (record.phase != phase && region.contains(QPointF(record.x, record.y))) {
-                        updateFastCellPhase(layer, index, phase);
-                        changed = true;
-                    }
-                }
-            }
+        const auto process = [&](int index) {
+            const auto &record = fastCellsPerLayer.at(layer).at(index);
+            visit({qreal(record.x), qreal(record.y)}, record.phase, [&](int phase) {
+                if (layer == interactiveFastLayerIndex)
+                    setCellPhase(static_cast<QCADCellItem *>(interactiveFastLayerItems.at(index)), phase);
+                else
+                    updateFastCellPhase(layer, index, phase);
+            });
+        };
+        if (all) {
+            for (int i = 0; i < fastCellsPerLayer.at(layer).size(); ++i) process(i);
+        } else {
+            const auto &tiles = fastCellTilesPerLayer.at(layer);
+            for (int x = fastTileIndex(region.left()); x <= fastTileIndex(region.right()); ++x)
+                for (int y = fastTileIndex(region.top()); y <= fastTileIndex(region.bottom()); ++y)
+                    for (int index : tiles.value(packTileKey(x, y))) process(index);
         }
     }
-    const auto overlappingItems = items(region, Qt::IntersectsItemShape, Qt::DescendingOrder, QTransform());
-    for (QGraphicsItem *item : overlappingItems) {
-        if (item == nullptr || item->type() != QCADCellItem::Type) {
-            continue;
-        }
-        auto *cellItem = static_cast<QCADCellItem *>(item);
-        if (!region.contains(cellItem->pos())) {
-            continue;
-        }
-        changed = setCellPhase(cellItem, phase) || changed;
+    // Scene queries by rectangle skip hidden layers. The document owns the
+    // complete manual cell lists, separate from the mapped cell proxies.
+    const auto manual = [&](QGraphicsItem *item) {
+        auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
+        if (!cell || cell->data(FastLayerRole).isValid()) return;
+        visit(cell->pos(), simon::timezone(*cell), [&](int phase) { setCellPhase(cell, phase); });
+    };
+    if (const auto *editor = qobject_cast<MainWindow *>(parent())) {
+        for (const auto &layer : editor->layers)
+            for (auto *item : layer) manual(item);
+    } else {
+        for (auto *item : items()) manual(item);
     }
-    return changed;
+    return result;
+}
+
+int QCADScene::syncCellPhasesToZones()
+{
+    const auto result = visitZoneCells({}, [this](QPointF pos) { return clockSchemeAt(pos).phase; });
+    if (result.changed) commitEdit();
+    return result.changed;
 }
 
 bool QCADScene::setCellPhase(QCADCellItem *cellItem, int phase)
@@ -401,23 +398,26 @@ int QCADScene::normalizedCellPhase(int phase) const
 }
 
 
-void QCADScene::placeClockScheme( const int _clock_scheme [4][4] ) {
-
-    //坐标起点(40,40)是校准过的，更换会无法正常识别相位
-    QPoint startPoint(40,40);
-    for (int xs = startPoint.x(); xs <= SCENE_WIDTH / 2; xs += CLOCK_SCHEME_SIZE_5) {
-        const int column = (xs - startPoint.x()) / CLOCK_SCHEME_SIZE_5;
-        for (int ys = startPoint.y(); ys <= SCENE_HEIGHT / 2; ys += CLOCK_SCHEME_SIZE_5) {
-            const int row = (ys - startPoint.y()) / CLOCK_SCHEME_SIZE_5;
-            const int _phase = _clock_scheme[row % 4][column % 4];
-            QCADClockScheme *item = new QCADClockScheme( _phase);
-            item->setPos(xs, ys);
-            item->setZValue(-1);
-            item->setVisible(clockGridVisible);
-            addItem(item);
+bool QCADScene::placeClockScheme(const int phases[4][4])
+{
+    // The initial viewport is centred halfway across the sheet. Cover both
+    // sides of that point without moving the view or shifting the phase origin.
+    const auto origin = clockCenterForPosition(QPointF()).toPoint();
+    constexpr int pitch = CLOCK_SCHEME_SIZE_5;
+    QVector<ClockRegionRecord> regions;
+    regions.reserve((SCENE_WIDTH / pitch) * (SCENE_HEIGHT / pitch));
+    for (int col = 0; col * pitch < SCENE_WIDTH; ++col) {
+        for (int row = 0; row * pitch < SCENE_HEIGHT; ++row) {
+            regions.append({origin.x() + col * pitch, origin.y() + row * pitch, phases[row % 4][col % 4]});
         }
     }
-    notifyClockRegionsChanged();
+    const auto existing = clockRegions();
+    if (existing.size() == regions.size() &&
+        std::equal(existing.cbegin(), existing.cend(), regions.cbegin(), [](const auto &a, const auto &b) {
+            return a.x == b.x && a.y == b.y && a.phase == b.phase;
+        })) return false;
+    restoreClockRegions(regions);
+    return true;
 }
 
 
@@ -447,6 +447,7 @@ void QCADScene::clearPhaseRecord(){
         }
     }
     if (removedClockItem) {
+        update();
         notifyClockRegionsChanged();
     }
 }
@@ -502,20 +503,16 @@ void QCADScene::addFastCell(int x, int y, int layer, int phase, CellType type, c
 
 void QCADScene::addFastClock(int x, int y, int phase)
 {
-    if (!fastRenderEnabled) {
-        return;
-    }
-
     const quint64 key = packSceneKey(x, y);
     if (fastClockOccupancy.contains(key)) {
         return;
     }
     fastClockOccupancy.insert(key);
 
-    FastClockRecord record;
+    ClockRegionRecord record;
     record.x = x;
     record.y = y;
-    record.phase = phase;
+    record.phase = qBound(-1, phase, 3);
 
     const int index = fastClocks.size();
     fastClocks.push_back(record);
@@ -605,14 +602,14 @@ QRectF QCADScene::fastRenderBounds() const
 
 QRectF QCADScene::exportContentBounds() const
 {
-    if (!hasFastRender()) {
+    if (!hasFastRender() && fastClocks.isEmpty()) {
         return itemsBoundingRect();
     }
 
     QRectF bounds;
 
     if (clockGridVisible) {
-        for (const FastClockRecord &clock : fastClocks) {
+        for (const ClockRegionRecord &clock : fastClocks) {
             includeRect(bounds, clockRectForPosition(clock.x, clock.y));
         }
     }
@@ -723,10 +720,6 @@ void QCADScene::replaceFastCells(const QVector<QVector<FastCellRecord>> &cellsBy
 void QCADScene::replaceFastClockRegions(
     const QVector<ClockRegionRecord> &regions)
 {
-    if (!fastRenderEnabled) {
-        return;
-    }
-
     clearFastClockOverlay();
     fastClocks.clear();
     fastClockTiles.clear();
@@ -916,12 +909,14 @@ void QCADScene::renderForExport(QPainter *painter,
 
 QVector<QCADScene::ClockRegionRecord> QCADScene::clockRegions() const
 {
-    QVector<ClockRegionRecord> regions;
+    // Indexed clocks are unique. Preserve QVector sharing between undo
+    // snapshots until a clock changes or a custom zone is added.
+    QVector<ClockRegionRecord> regions = fastClocks;
     QSet<quint64> seen;
 
-    auto appendRegion = [&regions, &seen](int x, int y, int phase) {
+    auto appendRegion = [this, &regions, &seen](int x, int y, int phase) {
         const quint64 key = packSceneKey(x, y);
-        if (seen.contains(key)) {
+        if (fastClockOccupancy.contains(key) || seen.contains(key)) {
             return;
         }
         seen.insert(key);
@@ -931,10 +926,6 @@ QVector<QCADScene::ClockRegionRecord> QCADScene::clockRegions() const
         record.phase = phase < 0 ? -1 : qBound(0, phase, 3);
         regions.push_back(record);
     };
-
-    for (const auto &clock : fastClocks) {
-        appendRegion(clock.x, clock.y, clock.phase);
-    }
 
     const auto allItems = items();
     for (QGraphicsItem *item : allItems) {
@@ -948,19 +939,29 @@ QVector<QCADScene::ClockRegionRecord> QCADScene::clockRegions() const
                      clockItem->phase());
     }
 
-    std::sort(regions.begin(), regions.end(), [](const ClockRegionRecord &lhs,
-                                                 const ClockRegionRecord &rhs) {
+    const auto byPosition = [](const ClockRegionRecord &lhs, const ClockRegionRecord &rhs) {
         if (lhs.x != rhs.x) {
             return lhs.x < rhs.x;
         }
         return lhs.y < rhs.y;
-    });
+    };
+    if (!std::is_sorted(regions.cbegin(), regions.cend(), byPosition))
+        std::sort(regions.begin(), regions.end(), byPosition);
     return regions;
 }
 
 void QCADScene::restoreClockRegions(const QVector<ClockRegionRecord> &regions)
 {
-    clearPhaseRecord();
+    {
+        QSignalBlocker blocker(this);
+        clearPhaseRecord();
+    }
+    // Large manual templates use the same spatial index as mapped clocks,
+    // independently of the cell storage mode. Paint only the visible zones.
+    if (regions.size() >= kIndexedClockThreshold) {
+        replaceFastClockRegions(regions);
+        return;
+    }
     for (const ClockRegionRecord &region : regions) {
         auto *item = new QCADClockScheme(region.phase);
         item->setPos(region.x, region.y);
@@ -975,7 +976,7 @@ void QCADScene::restoreClockRegions(const QVector<ClockRegionRecord> &regions)
 void QCADScene::drawBackground(QPainter *painter, const QRectF &rect)
 {
     painter->fillRect(rect, QColor("#FFFFFF"));
-    if (hasFastRender() && clockGridVisible && fastClockOverlayItems.isEmpty()) {
+    if (!fastClocks.isEmpty() && clockGridVisible && fastClockOverlayItems.isEmpty()) {
         painter->save();
         drawFastClockRecords(painter, rect);
         painter->restore();
@@ -1037,7 +1038,7 @@ void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
 
     if (currentMode == EditMode::ClockScheme) {
         if (event->button() == Qt::LeftButton) {
-            insertOrUpdateClockScheme(event->scenePos());
+            insertOrUpdateClockScheme(event->scenePos(), currentClockIndex);
             event->accept();
             return;
         }
@@ -1177,7 +1178,7 @@ void QCADScene::drawFastClockRecords(QPainter *painter, const QRectF &rect)
     const qreal lod = exportRenderMode
         ? qMax<qreal>(1.0, QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform()))
         : QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
-    if (lod < kFastRenderAggregateLod) {
+    if (fastRenderEnabled && lod < kFastRenderAggregateLod) {
         painter->save();
         painter->setPen(Qt::NoPen);
         const int minTileX = static_cast<int>(std::floor(rect.left() / kFastRenderTileSize));
@@ -1218,7 +1219,7 @@ void QCADScene::drawFastClockRecords(QPainter *painter, const QRectF &rect)
                 continue;
             }
             for (int index : it.value()) {
-                const FastClockRecord &clock = fastClocks[index];
+                const ClockRegionRecord &clock = fastClocks[index];
                 const QRectF clockRect = clockRectForPosition(clock.x, clock.y);
                 if (!rect.intersects(clockRect)) {
                     continue;

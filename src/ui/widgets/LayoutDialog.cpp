@@ -20,6 +20,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QStylePainter>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabBar>
@@ -44,8 +45,8 @@ QString title(LayoutMethod method)
 static QString subtitle(LayoutMethod method)
 {
     switch (method) {
-    case LayoutMethod::Irregular: return QObject::tr("Circuit placement and routing");
-    case LayoutMethod::Fixed2DDWave: return QObject::tr("Layered graph drawing");
+    case LayoutMethod::Irregular: return QObject::tr("Flexible clock phases");
+    case LayoutMethod::Fixed2DDWave: return QObject::tr("Aligned inputs");
     case LayoutMethod::MaxCompaction2DDWave: return QObject::tr("Relaxed input timing");
     case LayoutMethod::Heuristic: return QObject::tr("USE · RES · 2DDWave");
     case LayoutMethod::MultiAgent: return QObject::tr("Cooperative search");
@@ -169,6 +170,7 @@ QPushButton *button(LayoutMethod method, QWidget *parent)
     auto *name = new QLabel(method == LayoutMethod::Irregular ? QObject::tr("Random Clocking") : title(method), button);
     auto *hint = new QLabel(subtitle(method), button);
     name->setObjectName("methodTitle");
+    hint->setObjectName("methodHint");
     for (auto *label : {image, name, hint}) label->setAttribute(Qt::WA_TransparentForMouseEvents);
     grid->addWidget(image, 0, 0, 2, 1, Qt::AlignVCenter);
     grid->addWidget(name, 0, 1, Qt::AlignBottom);
@@ -203,6 +205,30 @@ int arrangeCard(QWidget *button, bool compact)
 }
 } // namespace LayoutMethods
 
+namespace {
+// Keep the source extension visible even when the dialog is narrower than
+// the file name. The popup and the selected path retain the original text.
+class SourceComboBox final : public QComboBox
+{
+public:
+    using QComboBox::QComboBox;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QStyleOptionComboBox option;
+        initStyleOption(&option);
+        const QRect field = style()->subControlRect(QStyle::CC_ComboBox, &option,
+                                                     QStyle::SC_ComboBoxEditField, this);
+        option.currentText = fontMetrics().elidedText(option.currentText, Qt::ElideMiddle,
+                                                       qMax(0, field.width() - 6));
+        QStylePainter painter(this);
+        painter.drawComplexControl(QStyle::CC_ComboBox, option);
+        painter.drawControl(QStyle::CE_ComboBoxLabel, option);
+    }
+};
+}
+
 LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
                            const QString &editorPath, QWidget *parent)
     : QDialog(parent), settings(initial), hasEditor(hasEditorSource)
@@ -210,11 +236,11 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
     setWindowTitle(tr("Place & Route"));
     setObjectName("layoutDialog");
     const auto target = UiScale::windowSize(this, QSize(744, 510));
-    controlScale = UiScale::workspacePercent(target.width());
+    controlScale = UiScale::workspacePercent(target);
     auto *outer = new QVBoxLayout(this);
     auto *input = new QHBoxLayout;
     input->addWidget(new QLabel(tr("Verilog source"), this));
-    source = new QComboBox(this);
+    source = new SourceComboBox(this);
     source->setObjectName("layoutSource");
     source->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     if (hasEditorSource) {
@@ -273,7 +299,6 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
         page->setVisible(index == family->currentIndex());
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(px(6));
         auto *group = new QButtonGroup(page);
         for (auto method : methods) {
             auto *choice = LayoutMethods::button(method, page);
@@ -301,7 +326,7 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
                                 "Separate custom pairs with commas."), sequential->parentWidget());
     guide->setWordWrap(true);
     guide->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    guide->setStyleSheet(UiScale::style("color: #52647a; background: #eaf1fb; border-radius: 8px; padding: 10px;", controlScale));
+    guide->setObjectName("sequentialGuide");
     sequential->addWidget(guide);
 
     auto *panel = new QWidget(contents);
@@ -367,6 +392,8 @@ void LayoutDialog::applyScale(int scale)
         "QStackedWidget, QStackedWidget > QWidget, QLabel, QCheckBox, QRadioButton { background: transparent; }"
         "QLabel#heading { color: #142b49; font-size: 18px; font-weight: 600; }"
         "QLabel#description { color: #52647a; }"
+        "QLabel#sequentialGuide { color: #52647a; background: #eaf1fb; border-radius: 4px; padding: 8px; }"
+        "QLabel#exportHeading { font-weight: 600; color: #142b49; padding-top: 6px; }"
         "QTabBar#circuitFamily { font-size: 14px; }"
         "QTabBar#circuitFamily::tab { min-width: 0; padding: 6px 5px; background: #e7edf5; color: #52647a; border: none; border-radius: 3px; }"
         "QTabBar#circuitFamily::tab:selected { background: @primary; color: white; }"
@@ -374,19 +401,28 @@ void LayoutDialog::applyScale(int scale)
         "QRadioButton::indicator:checked { width: 6px; height: 6px; border: 4px solid #2563eb; }"
         "QCheckBox::indicator { width: 15px; height: 15px; background: #ffffff; border: 1px solid #a7b7c9; border-radius: 4px; }"
         "QCheckBox::indicator:checked { background: #2563eb; border-color: #2563eb; image: url(:/checked.svg); }"), scale));
-    layout()->setContentsMargins(px(14), px(12), px(14), px(12));
-    layout()->setSpacing(px(12));
-    body->setSpacing(px(12));
-    body->itemAt(0)->layout()->setSpacing(px(8));
+    layout()->setContentsMargins(px(10), px(9), px(10), px(9));
+    layout()->setSpacing(px(9));
+    body->setSpacing(px(9));
+    body->itemAt(0)->layout()->setSpacing(px(6));
     auto *right = heading->parentWidget()->layout();
-    right->setContentsMargins(px(14), px(12), px(14), px(12));
-    right->setSpacing(px(8));
+    right->setContentsMargins(px(11), px(9), px(11), px(9));
+    right->setSpacing(px(6));
+    for (auto *form : pages->findChildren<QFormLayout *>()) {
+        form->setVerticalSpacing(px(7));
+        form->setContentsMargins(0, px(4), 0, 0);
+    }
+    for (auto *grid : heuristicPage->findChildren<QGridLayout *>())
+        grid->setVerticalSpacing(px(5));
+    fixedPage->layout()->setSpacing(px(6));
     runButton->setMinimumWidth(px(110));
-    for (int i = 0; i < methodButtons.size(); ++i)
+    for (int i = 0; i < methodButtons.size(); ++i) {
+        methodButtons.at(i)->parentWidget()->layout()->setSpacing(px(5));
         LayoutMethods::scaleCard(methodButtons.at(i), LayoutMethods::all.at(i), scale);
+    }
     for (auto *scheme : heuristicPage->findChildren<QToolButton *>()) {
-        scheme->setIconSize(QSize(px(40), px(40)));
-        scheme->setMinimumHeight(px(54) + scheme->fontMetrics().height());
+        scheme->setIconSize(QSize(px(34), px(34)));
+        scheme->setMinimumHeight(px(46) + scheme->fontMetrics().height());
     }
     backendStatus->setMargin(px(8));
     backendStatus->setMinimumHeight(backendStatus->fontMetrics().height() + px(16));
@@ -396,18 +432,27 @@ void LayoutDialog::resizeEvent(QResizeEvent *event)
 {
     QDialog::resizeEvent(event);
     if (!body) return;
-    const int scale = UiScale::workspacePercent(width());
+    const int scale = UiScale::workspacePercent(size());
     if (scale != controlScale) applyScale(scale);
     // The layout can still have its previous geometry during a scale change.
-    const int available = width() - 2 * px(14) - body->spacing()
+    const int available = contentsRect().width() - 2 * layout()->contentsMargins().left() - body->spacing()
                         - style()->pixelMetric(QStyle::PM_ScrollBarExtent);
-    const int sidebar = available - px(285);
+    // Reserve room for the widest options page, so switching algorithms
+    // never makes the dialog jump between a row and a column.
+    int panelWidth = px(285);
+    for (int i = 0; i < pages->count(); ++i)
+        panelWidth = qMax(panelWidth, pages->widget(i)->minimumSizeHint().width() + px(22));
+    const int sidebar = available - panelWidth;
     // Drop decorative icons before moving options beneath the method list.
-    const bool compact = sidebar >= px(174) && sidebar < px(226);
+    const bool compact = sidebar < px(226);
     int minimum = px(174);
     for (auto *button : methodButtons)
         minimum = qMax(minimum, LayoutMethods::arrangeCard(button, compact));
     const bool narrow = sidebar < minimum;
+    for (auto *button : methodButtons) {
+        button->findChild<QLabel *>("methodHint")->setVisible(!narrow);
+        button->layout()->activate();
+    }
     body->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     body->setStretch(0, narrow ? 0 : 2);
 }
@@ -458,6 +503,13 @@ void LayoutDialog::selectMethod(LayoutMethod method)
     } else {
         pages->setCurrentWidget(method == LayoutMethod::Heuristic ? heuristicPage : searchPage);
     }
+    // A hidden settings page (especially the expanded GA options) should
+    // not reserve space or force scrolling in the active algorithm.
+    for (int i = 0; i < pages->count(); ++i) {
+        auto *page = pages->widget(i);
+        const auto policy = page == pages->currentWidget() ? QSizePolicy::Expanding : QSizePolicy::Ignored;
+        page->setSizePolicy(policy, policy);
+    }
     updateRunButton();
 }
 
@@ -475,8 +527,6 @@ QWidget *LayoutDialog::searchOptions()
 {
     auto *page = new QWidget;
     auto *form = new QFormLayout(page);
-    form->setContentsMargins(0, px(8), 0, 0);
-    form->setVerticalSpacing(px(10));
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto *phases = new QComboBox(page);
@@ -503,8 +553,6 @@ QWidget *LayoutDialog::sequentialOptions()
 {
     auto *page = new QWidget;
     auto *form = new QFormLayout(page);
-    form->setContentsMargins(0, px(4), 0, 0);
-    form->setVerticalSpacing(px(8));
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
@@ -586,7 +634,6 @@ QWidget *LayoutDialog::heuristicOptions(QPushButton *fixedChoice)
     auto *page = new QWidget;
     auto *grid = new QGridLayout(page);
     grid->setContentsMargins(0, 0, 0, 0);
-    grid->setVerticalSpacing(px(8));
     auto *schemes = new QButtonGroup(page);
     const QStringList names = {"USE", "RES", "2DDWave"};
     const QStringList images = {":/use.svg", ":/res.svg", ":/2dd.svg"};
@@ -688,14 +735,13 @@ QWidget *LayoutDialog::fixedClockOptions()
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, px(4), 0, 0);
-    layout->setSpacing(px(8));
     backendStatus = new QLabel(page);
     backendStatus->setObjectName("backendStatus");
     backendStatus->setWordWrap(true);
     backendStatus->setTextFormat(Qt::PlainText);
     layout->addWidget(backendStatus);
     auto *exports = new QLabel(tr("Optional exports"), page);
-    exports->setStyleSheet(UiScale::style("font-weight: 600; color: #142b49; padding-top: 6px;", controlScale));
+    exports->setObjectName("exportHeading");
     layout->addWidget(exports);
     const auto addExport = [this, page, layout](const QString &text, bool &value) {
         auto *check = new QCheckBox(text, page);

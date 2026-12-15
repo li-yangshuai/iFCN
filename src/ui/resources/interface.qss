@@ -7,6 +7,9 @@ QMenu { background: @tabInactive; padding: 4px; border: 1px solid #c0c8d0; }
 QMenu::item { padding: 5px 28px 5px 22px; }
 QMenu::separator { height: 1px; margin: 4px 6px; background: #d2d8e1; }
 QMenu::item:disabled, QWidget:disabled { color: #8b949e; }
+QMenu#clockToolsMenu QLabel#clockSchemeHeading { color: #53667c; background: transparent; padding: 4px 8px; font-weight: 600; }
+QMenu#clockToolsMenu::item:checked { background: #dbeaff; color: #144d81; }
+QMenu#clockToolsMenu::item:checked:selected { background: #d9eaff; }
 QTabWidget::pane { border: 0; }
 QTabBar { background: @tabs; }
 QTabBar::tab { padding: 5px 12px; border-top: 2px solid transparent; border-right: 1px solid #d7dce2; background: @tabInactive; color: #505d6e; }
@@ -31,7 +34,9 @@ QToolButton:hover, QPushButton:hover { background: #e2e7ed; }
 QToolButton:pressed, QPushButton:pressed { background: #d3deea; }
 QToolButton:checked, QPushButton:checked { background: #dbeaff; color: #144d81; }
 QToolButton#clockZoneButton { padding: 2px 20px 2px 5px; }
-QToolButton#clockZoneButton::menu-button { width: 16px; }
+QToolButton#clockZoneButton::menu-button { width: 16px; background: transparent; border: none; }
+QToolButton#clockZoneButton::menu-button:hover { background: #d3deea; }
+QToolButton#clockZoneButton::menu-arrow { image: url(:/chevron-down.svg); width: 10px; height: 7px; }
 QPushButton:default, QToolButton#primaryAlgorithmButton { background: @primary; border: 1px solid transparent; color: white; }
 QToolButton#primaryAlgorithmButton { padding: 2px 20px 2px 12px; font-weight: bold; }
 QToolButton#primaryAlgorithmButton::menu-button { width: 16px; }
@@ -57,10 +62,13 @@ QWidget#panelTitle QToolButton#verilogGenerateButton { color: #1156a6; font-weig
 QWidget#panelTitle QComboBox { padding: 0 4px; }
 QMainWindow::separator, QSplitter::handle { background: #b9c3cf; width: 5px; height: 5px; }
 QMainWindow::separator:hover, QSplitter::handle:hover { background: @accent; }
-QToolBox { border: none; }
-QToolBox::tab { padding: 5px 4px; font-weight: bold; background: @tabActive; }
-QToolBox::tab:selected { background: #dee5ec; }
-QToolBox QToolButton { padding: 0; min-height: 0; }
+QTabWidget#library QTabBar::tab { padding: 5px 1px; border: none; border-bottom: 2px solid transparent; }
+QTabWidget#library QTabBar::tab:hover { background: #e2e7ed; }
+QTabWidget#library QTabBar::tab:selected { background: #f5f6f8; border-bottom-color: @accent; color: #144d81; }
+QTabWidget#library QToolButton { padding: 3px 0; min-height: 0; }
+QTabWidget#library QToolButton:checked { border-color: @accent; }
+QTabWidget#library QToolButton:checked:hover { background: #d3deea; }
+QTabWidget#library QToolButton:disabled { background: transparent; border-color: transparent; color: #8b949e; }
 QGraphicsView, QTextEdit, QPlainTextEdit { border: 0; background: #ffffff; }
 QPlainTextEdit#verilogSourceEditor { padding: 4px 2px; }
 QScrollArea { border: 0; }
@@ -76,6 +84,7 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QWidget#statusSummary { background: @status; border-top: 1px solid #d9dfe6; }
 QWidget#statusSummary QLabel, QWidget#statusSummary QToolButton { background: transparent; color: @statusText; padding: 0 4px; border: none; min-height: 16px; }
 QWidget#operationStatus QLabel { color: @statusText; }
+QWidget#statusSummary QToolButton#canvasZoom { padding-right: 14px; }
 QWidget#statusSummary QToolButton:hover { background: @statusHover; }
 QWidget#statusSummary QLabel#statusBadge { color: @statusBadge; font-weight: bold; }
 QWidget#statusSummary QLabel#statusBadge[state="error"] { color: @statusError; }

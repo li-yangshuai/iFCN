@@ -122,6 +122,7 @@ int defaultPercent(QSize available)
     if (w >= 2304 && h >= 1240) return 140;
     if (w >= 1850 && h >= 960) return 120;
     if (w >= 1560 && h >= 820) return 110;
+    if (w < 760 || h < 500) return 80;
     if (w < 1200 || h < 670) return 90;
     return 100;
 }
@@ -167,6 +168,14 @@ int workspacePercent(int windowWidth)
     // Use bands so a drag does not trigger a full font/layout change per pixel.
     const int steps = qBound(0, (1240 - windowWidth) / 80, 7);
     return percent() - qRound((percent() - 70) * steps / 10.0);
+}
+
+int workspacePercent(QSize available)
+{
+    // A short landscape display can be very wide. Keep enough vertical space
+    // for content even when a large zoom was saved on an external monitor.
+    const int verticalLimit = 80 + 5 * qBound(0, (available.height() - 340) / 32, 14);
+    return qMin(workspacePercent(available.width()), verticalLimit);
 }
 
 int px(int n, int scale) { return n == 0 ? 0 : qMax(1, qRound(qAbs(n) * scale / 100.0)) * (n < 0 ? -1 : 1); }

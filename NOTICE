@@ -13,6 +13,18 @@ Eichhammer contain its original copyright and GPL-3.0-or-later notices.
 The Linux package uses system-provided Qt, Graphviz and Python libraries.
 Their own licenses apply.
 
+Simulation and energy analysis
+
+The simon C++ simulation framework is copyright (c) 2019 HFUT. The original
+notices are in src/simulation/Model.hpp, IO.hpp and Simulation.hpp.
+
+The energy analysis in src/power/EnergyAnalysis.hpp adapts the coherence
+vector energy model from QCADesigner-E, an extension of QCADesigner.
+https://github.com/FSillT/QCADesigner-E
+https://doi.org/10.1109/TNANO.2003.820815
+https://doi.org/10.1109/TCAD.2018.2789782
+https://doi.org/10.1063/1.1421217
+
 Circuit benchmarks from cda-tum/fiction
 
 Copyright 2018-2023 Marcel Walter

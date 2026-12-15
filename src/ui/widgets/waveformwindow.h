@@ -9,6 +9,8 @@ class QSpinBox;
 class QMenu;
 class QToolBar;
 class QToolButton;
+class QTreeWidget;
+class QTreeWidgetItem;
 class PlotWidget;
 
 class WaveformWindow final : public QMainWindow
@@ -16,6 +18,9 @@ class WaveformWindow final : public QMainWindow
     Q_OBJECT
 public:
     explicit WaveformWindow(QWidget *parent, const QString &filePath);
+    void setRunBar(QWidget *bar);
+    static void openStandalone(const QString &filePath);
+    static void populateRecentFiles(QMenu *menu);
     bool loadFile(const QString &path, QString *error = nullptr);
     int traceCount() const;
     int visibleTraceCount() const;
@@ -27,6 +32,7 @@ private:
     int px(int value) const;
     void updateLayout(bool refreshTheme = false);
     void updateReadouts();
+    void updateParameters();
     void populateSignalMenu(QMenu *menu);
     void chooseExport(bool snapshot);
 
@@ -45,6 +51,11 @@ private:
     QLabel *count;
     QToolButton *picker;
     QToolButton *fitButton;
+    QToolButton *parametersButton;
+    QTreeWidget *parameters;
+    QTreeWidgetItem *captureGroup;
+    QTreeWidgetItem *signalGroup;
+    bool compactParameters = false;
     QAction *panSeparator;
     QAction *marker;
     QAction *hideTrace;

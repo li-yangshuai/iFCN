@@ -296,6 +296,7 @@ void MainWindow::restoreOriginalLayoutBeforeIoContraction()
 
     ioContractionPreviewActive = false;
     setCurrentFile(originalFilePath);
+    if (!originalDirty) analysisDesignChanged();
     setDirty(originalDirty);
     resetUndoHistory();
     const bool mappedIfcn = QFileInfo(originalFilePath).suffix().compare(

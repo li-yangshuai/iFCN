@@ -384,9 +384,6 @@ void SimulationManager::runEnergyAnalysisForFile(const QString &fileName, const 
                     outputBase + "_energy_distribution.png", result);
                 if (!self) return;
                 report.summary = std::move(result.energy_analysis);
-                report.message = QObject::tr("%1 · %2 measured cycles · Mean bath energy %3 eV/cycle")
-                                     .arg(outputInfo.fileName()).arg(report.summary.cycle_count)
-                                     .arg(report.summary.average_bath_eV, 0, 'g', 6);
                 QObject::connect(QThread::currentThread(), &QThread::finished, self.data(),
                     [self, report = std::move(report)] {
                         emit self->operationFinished(QObject::tr("Energy analysis completed: %1").arg(report.reportFile));

@@ -7,6 +7,7 @@
 #include <QFileDialog>
 #include <QGraphicsSceneMouseEvent>
 #include <QKeyEvent>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -24,10 +25,20 @@ QAction *action(MainWindow *editor, const char *name)
 void click(MainWindow *editor, const char *name)
 {
     auto *command = action(editor, name);
-    auto *bar = editor->findChild<QToolBar *>("editToolBar");
-    auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(command));
-    if (!button || !button->isVisible() || !button->isEnabled()) qFatal("Unavailable command %s", name);
-    button->click();
+    auto *bar = editor->findChild<QToolBar *>("workspaceToolBar");
+    assert(bar && command->isEnabled());
+    if (command->objectName() == "editUndo" || command->objectName() == "editRedo") {
+        auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(command));
+        assert(button && button->isVisible() && button->isEnabled());
+        button->click();
+    } else {
+        assert(!bar->actions().contains(command));
+        QMenu *edit = nullptr;
+        for (auto *menu : editor->findChildren<QMenu *>())
+            if (menu->title().remove('&') == "Edit") edit = menu;
+        assert(edit && edit->actions().contains(command) && command->isVisible());
+        command->trigger();
+    }
     QApplication::processEvents();
 }
 
@@ -113,7 +124,9 @@ int main(int argc, char **argv)
 
     // A source selection takes precedence over a still selected cell.
     editor->layers[0][0]->setSelected(true);
+    action(editor, "panel_source")->trigger();
     auto *code = editor->verilogSourceEditor;
+    assert(code->isVisible());
     code->setPlainText("wire a;");
     code->setFocus();
     code->selectAll();

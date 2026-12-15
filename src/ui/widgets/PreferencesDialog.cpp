@@ -77,6 +77,10 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
         grid->addWidget(box, checks.size() / 2, checks.size() % 2);
         checks.append(box);
     }
+    auto *panelHint = new QLabel(tr("Panels open automatically when relevant and space permits."));
+    panelHint->setWordWrap(true);
+    panelHint->setObjectName("preferenceHint");
+    grid->addWidget(panelHint, (checks.size() + 1) / 2, 0, 1, 2);
     stack->addWidget(group);
     stack->addStretch();
     scroll->setWidget(body);
@@ -87,6 +91,10 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     auto apply = [=] {
         UiScale::setLanguage(language->currentData().toString());
         UiScale::setAppearance(theme->currentData().toString(), slider->value() * 10);
+        if (buttons->property("restoreWorkspace").toBool()) {
+            editor->findChild<QAction *>("resetWorkspace")->trigger();
+            buttons->setProperty("restoreWorkspace", false);
+        }
         for (int i = 0; i < panels.size(); ++i) {
             auto *action = panels.at(i);
             const bool show = checks.at(i)->isChecked();
@@ -107,6 +115,7 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     connect(buttons, &QDialogButtonBox::accepted, this, [this, apply] { apply(); accept(); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [=] {
+        buttons->setProperty("restoreWorkspace", true);
         slider->setValue(10);
         theme->setCurrentIndex(0);
         language->setCurrentIndex(0);
@@ -117,7 +126,7 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     // screen. A dialog remains scrollable even below its preferred height.
     UiScale::onChanged(this, [this, editor] {
         const auto available = UiScale::windowSize(this, QSize(2400, 1600));
-        const int scale = UiScale::workspacePercent(qMin(available.width(), editor->window()->width()));
+        const int scale = UiScale::workspacePercent(available.boundedTo(editor->window()->size()));
         setStyleSheet(scale == UiScale::percent() ? QString() : UiScale::style(
             "QWidget { font-size: 15px; }"
             "QCheckBox::indicator { width: 12px; height: 12px; }"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QTemporaryDir>
 
 struct EnergyReport;
 
@@ -10,4 +11,6 @@ public:
     explicit EnergyResultsDialog(const EnergyReport &report, QWidget *parent = nullptr);
 signals:
     void waveformRequested(const QString &file);
+private:
+    QTemporaryDir snapshots;
 };

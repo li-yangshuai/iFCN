@@ -2,6 +2,7 @@
 #define HFUT_GUI_MAINWINDOW_H
 
 #include <QMainWindow>
+#include <QPointer>
 #include <QMenu>
 #include <QToolBar>
 #include <QAction>
@@ -12,7 +13,7 @@
 #include "ui/view/QCADView.h"
 #include "ui/items/QCADCellItem.h"
 #include "ui/widgets/LayerComboBox.h"
-#include <QToolBox>
+#include <QTabWidget>
 #include <QBoxLayout>
 #include <QSplitter>
 #include "ui/view/QCADScene.h"
@@ -138,7 +139,7 @@ protected:
 
 public:
         //ToolBox
-        QToolBox *toolBox;
+        QTabWidget *toolBox;
         QVBoxLayout *verticalLayout;
         QButtonGroup *buttonGroup;
         QButtonGroup* clockSchemeGroup;
@@ -204,11 +205,25 @@ private:
         double inspectorFraction = 0.24;
         double inspectorTopFraction = 0.0; // Zero follows the schematic aspect ratio.
         int libraryWidth = 0;
+        double sourceFraction = 335.0 / (335 + 565);
         bool phaseWasActive = false;
-        bool workspaceShowsSource = false;
+        enum class Workspace { Welcome, Manual, Source, Mapped };
+        Workspace workspace = Workspace::Welcome;
+        bool manualCanvas = false;
+        bool sourcePreview = false;
+        void setupWorkspace();
+        void enterManualDesign();
+        void refreshWorkspace();
+        void updateSourcePreview();
+        void loadPanelSizes();
+        void resetWorkspace();
+        void togglePanelSize(QDockWidget *dock, QDialog **floating);
+        void arrangePanels(int scale, bool rescaled);
+        bool panelsNeedLayout = true;
         int workspaceWidth = -1;
         int workspaceHeight = -1;
         int workspaceZoom = -1;
+        int workspaceScale = -1;
         bool draggingInspector = false;
         bool draggingInspectorSplit = false;
         bool inspectorFitPending = false;
@@ -225,16 +240,9 @@ private:
         QMenu *editMenu;
         QMenu *viewMenu;
         QMenu *toolsMenu;
-        QMenu *simulationMenu;
 
         /********各项工具栏********/
-        QToolBar *fileTool = nullptr;
-        QToolBar *editTool = nullptr;
-        QToolBar *layersTool = nullptr;
-        QToolBar *clockTool = nullptr;
-        QToolBar *viewTool = nullptr;
         QToolBar *workspaceTool = nullptr;
-        QToolBar *verilogTool = nullptr;
 
         /********各项菜单项*********************************/
         /********文件菜单项********/
@@ -269,6 +277,8 @@ private:
         QAction *startAcceleratedCoherenceSimAction;
         QAction *startCoherenceSimWithSelectiveAction;
         QAction *energyAnalysisAction;
+        QAction *showSimulationResultsAction;
+        QAction *showEnergyResultsAction;
         QAction *SimWithSelective;
         // QThread *sthread;              // 线程指针  
         /********帮助菜单项********/
@@ -287,7 +297,29 @@ private:
 private:
         void writeQcaDesign(QTextStream &out) const;
         QString createAnalysisSnapshot(QString &sourceFileName);
-        bool prepareSimulationInput();
+        bool prepareSimulationInput(QAction *engine);
+        void clearAnalysisResults();
+        void analysisDesignChanged();
+        struct AnalysisResult {
+            QWidget *window;
+            QLabel *warning;
+            QAction *rerun;
+        };
+        struct AnalysisHistory {
+            QMenu *menu = nullptr;
+            QAction *runAgain = nullptr;
+            QList<AnalysisResult> results;
+        };
+        AnalysisHistory waveformHistory, energyHistory;
+        void updateAnalysisMenus();
+        void setAnalysisBusy(bool busy);
+        void addAnalysisResult(AnalysisHistory &history, QWidget *window,
+                               QVBoxLayout *layout, QAction *engine);
+        void configureEnergyAnalysis(const EnergySettings &initial);
+        QAction *simulationEngine = nullptr;
+        QString analysisTitle;
+        bool analysisSnapshotStale = false;
+        bool analysisForCurrentDesign = false;
         void initialDesign();           //初始化layer[0]
         bool shouldMapIfcnFile(const QString &fileName) const;
         bool saveFile(const QString &fileName, bool updateCurrentFile = true, bool showStatus = true);    //保存.qca文件
@@ -323,6 +355,8 @@ private:
             bool fastRender = false;
             QVector<QVector<QCADScene::FastCellRecord>> fastCellsByLayer;
             QVector<QCADScene::ClockRegionRecord> clockRegions;
+            int clockButtonId = -1;
+            QString layoutClockScheme;
         };
 
         bool ioContractionPreviewActive = false;

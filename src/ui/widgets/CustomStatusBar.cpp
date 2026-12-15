@@ -1,6 +1,7 @@
 #include "CustomStatusBar.h"
 #include <QDesktopServices>
 #include <QFrame>
+#include <QMenu>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QRegularExpression>
@@ -151,6 +152,10 @@ public:
         // Resolve paths once. Dragging the window must not query the filesystem.
         links = existingPaths(message);
         singleLine = message;
+        // Keep trailing solver statistics in Details and the tooltip. Preserve
+        // the waveform filename when the one-line message is elided.
+        if (!links.isEmpty() && message.mid(links.last().end, 2) == " [" && message.endsWith(']'))
+            singleLine.truncate(links.last().end);
         singleLine.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
         setToolTip(statusToolTip(message, links));
         updateText();
@@ -234,6 +239,28 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     summaryLayout->addWidget(latestMessageLabel, 1);
     summaryLayout->addWidget(detailsButton);
 
+    canvasZoom = new QToolButton(summaryWidget);
+    canvasZoom->setObjectName("canvasZoom");
+    canvasZoom->setToolTip(tr("Canvas zoom · Scroll over the layout to zoom"));
+    auto *scales = new QMenu(canvasZoom);
+    for (int percent : {25, 50, 75, 100, 150, 200, 400}) {
+        auto *scale = scales->addAction(QString::number(percent) + "%");
+        connect(scale, &QAction::triggered, this, [this, percent] {
+            emit canvasScaleRequested(percent / 100.0);
+        });
+    }
+    canvasZoom->setMenu(scales);
+    canvasZoom->setPopupMode(QToolButton::InstantPopup);
+    fitCanvas = new QToolButton(summaryWidget);
+    fitCanvas->setObjectName("fitCanvas");
+    fitCanvas->setText(tr("Fit"));
+    fitCanvas->setToolTip(tr("Fit Layout"));
+    connect(fitCanvas, &QToolButton::clicked, this, &CustomStatusBar::fitRequested);
+    summaryLayout->addWidget(canvasZoom);
+    summaryLayout->addWidget(fitCanvas);
+    setCanvasScale(1);
+    showCanvasControls(false);
+
     auto zoomButton = [&](QString text, QString tip, int step) {
         auto *button = new QToolButton(summaryWidget);
         button->setText(text);
@@ -249,7 +276,7 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     zoom->setObjectName("windowZoom");
     auto *plus = zoomButton(QStringLiteral("+"), tr("Zoom In"), 10);
     UiScale::onChanged(this, [minus, zoom, plus] {
-        zoom->setText(QString::number(UiScale::percent()) + "%");
+        zoom->setText(tr("UI %1%").arg(UiScale::percent()));
         minus->setEnabled(UiScale::percent() > 70);
         plus->setEnabled(UiScale::percent() < 150);
     });
@@ -275,6 +302,18 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
         detailsButton->setText(visible ? tr("Hide details") : tr("Details"));
         updateGeometry();
     });
+}
+
+void CustomStatusBar::setCanvasScale(qreal scale)
+{
+    const auto percent = QString::number(100 * scale, 'f', scale < 0.1 ? 1 : 0);
+    canvasZoom->setText(tr("Canvas %1%").arg(percent));
+}
+
+void CustomStatusBar::showCanvasControls(bool show)
+{
+    canvasZoom->setVisible(show);
+    fitCanvas->setVisible(show);
 }
 
 void CustomStatusBar::addMessage(const QString &message)
@@ -397,7 +436,7 @@ void CustomStatusBar::ensureOperationWidget()
     operationProgressBar->setObjectName("operationProgress");
     operationProgressBar->setTextVisible(false);
     operationProgressBar->setMinimumWidth(120);
-    const int scale = UiScale::workspacePercent(window()->width());
+    const int scale = UiScale::workspacePercent(window()->size());
     for (auto *label : {operationTitleLabel, operationCountLabel, operationDetailLabel})
         label->setFont(UiScale::uiFont(scale));
     operationProgressBar->setFixedHeight(UiScale::px(10, scale));

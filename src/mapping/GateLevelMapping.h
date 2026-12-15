@@ -55,6 +55,7 @@ public:
 
     MappingMode resolvedMappingMode() const noexcept { return mappingMode; }
     bool hasExplicitMappingMode() const noexcept { return mappingModeExplicit; }
+    void resetForCellLayout(const QStringList &layerNames);
 
 public slots:
         bool parseGateLevelMappingFile(const QString &filePath,
@@ -69,6 +70,7 @@ signals:
     void mappingLoaded();                             // 解析完成信号
 
 private:
+    void clearMappingData();
     void parseMetadataLine(const QString &line);
     QString metadataValue(const QStringList &keys) const;
     QString buildMappingStatusMessage() const;

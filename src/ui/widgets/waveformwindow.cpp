@@ -4,8 +4,10 @@
 
 #include <QAction>
 #include <QComboBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -14,13 +16,17 @@
 #include <QPainter>
 #include <QPdfWriter>
 #include <QResizeEvent>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QToolBar>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 namespace {
+constexpr auto recentWaveforms = "files/recentWaveforms";
 enum class Tool { Wave, Open, Export, Signals, Search, Plus, Minus, Fit, Back, Forward, Prev, Next };
 
 QIcon icon(Tool tool)
@@ -107,42 +113,70 @@ QLabel *plainLabel(const QString &text, QWidget *parent)
 QString waveformStyle(int scale)
 {
     return UiScale::style(R"(
-        QWidget#waveTitle { background: #e6e6e6; border-bottom: 1px solid #c8c8c8; }
-        QWidget#waveTitle QLabel { background: transparent; color: #363636; font-size: 12px; }
-        QWidget#waveTitle QLabel#waveFile { background: #ffffff; color: #151515; font-weight: bold;
-            padding: 3px 10px 3px 4px; border-right: 1px solid #c8c8c8; }
-        QWidget#waveTitle QLabel#waveIcon { background: #ffffff; padding: 3px 0 3px 7px; }
-        QToolBar#waveToolbar { border: 0; background: #ffffff; spacing: 1px; padding: 3px 5px; }
+        QWidget#waveTitle { background: @tabActive; border-bottom: 1px solid #d9dfe6; }
+        QWidget#waveTitle QLabel { background: transparent; color: #344355; font-size: 13px; }
+        QWidget#waveTitle QLabel#waveFile, QWidget#waveTitle QLabel#analysisCaption {
+            font-weight: bold; padding: 4px 6px; }
+        QWidget#waveTitle QLabel#waveIcon { padding: 5px 3px 5px 9px; }
+        QWidget#waveTitle QToolButton { font-size: 13px; min-height: 18px; margin-left: 8px; }
+        QWidget#waveTitle QToolButton:checked { color: #144d81; background: #dbeaff; }
+        QWidget#waveTitle QWidget#analysisRun { background: transparent; }
+        QWidget#waveTitle QWidget#analysisRun QToolButton {
+            font-weight: bold; color: #144d81; margin-right: 8px; }
+        QWidget#waveTitle QLabel#analysisWarning, QLabel#analysisWarning {
+            color: #a64b0c; padding: 4px; font-weight: bold; font-size: 13px; }
+        QTreeWidget#waveParameters { font-size: 13px; border: 0; background: #f5f6f8; }
+        QTreeWidget#waveParameters::item { padding: 6px 5px; }
+        QTreeWidget#waveParameters::item:has-children { background: #e2e7ed; }
+        QToolBar#waveToolbar { border: 0; spacing: 2px; padding: 3px 6px; }
         QToolBar#waveToolbar QToolButton, QToolButton#markerB {
-            background: transparent; color: #242424; border: 1px solid transparent;
-            border-radius: 0; min-height: 20px; padding: 1px 3px; font-size: 12px; }
-        QToolBar#waveToolbar QToolButton:hover, QToolButton#markerB:hover {
-            background: #e7effb; border-color: #9eb6df; }
+            border: 1px solid transparent; border-radius: 3px;
+            min-height: 22px; padding: 1px 4px; font-size: 13px; }
+        QToolBar#waveToolbar QToolButton:hover, QToolButton#markerB:hover { background: #e2e7ed; }
         QToolBar#waveToolbar QToolButton:pressed, QToolButton#markerB:checked {
-            background: #c5daf8; border-color: #6e93c8; }
-        QToolBar#waveToolbar QToolButton:disabled { color: #909090; }
-        QLineEdit#waveSearch QToolButton { min-height: 0; padding: 0; border: none; }
+            background: #dbeaff; border-color: @accent; }
+        QToolBar#waveToolbar QToolButton:disabled { color: #8995a3; }
+        QToolBar#waveToolbar QLineEdit#waveSearch QToolButton { min-height: 0; padding: 0; border: none; }
+        QToolBar#waveToolbar QToolButton#signalPicker { padding-right: 13px; }
         QToolButton::menu-indicator { subcontrol-position: right center; right: 2px; }
-        QToolBar#waveToolbar::separator { background: #d3d3d3; width: 1px; margin: 3px 4px; }
+        QToolBar#waveToolbar::separator { background: #b9c3cf; width: 1px; margin: 3px 4px; }
         QLineEdit#waveSearch, QComboBox#waveFormat, QSpinBox {
-            background: #ffffff; color: #161616; border: 1px solid #a8a8a8;
-            border-radius: 0; padding: 1px 4px; min-height: 18px; font-size: 12px; }
-        QLineEdit#waveSearch:focus, QComboBox#waveFormat:focus, QSpinBox:focus { border-color: #4b75ae; }
-        QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button {
-            width: 16px; background: #ededed; border-left: 1px solid #c1c1c1; }
-        QSpinBox:disabled { color: #888888; background: #f3f3f3; }
-        QWidget#waveFooter { background: #efefef; border-top: 1px solid #bcbcbc; }
-        QWidget#waveFooter QLabel { background: transparent; color: #202020; font-size: 12px; }
-        QToolButton#markerB { border-color: #aaaaaa; padding: 0 5px; background: #fafafa; }
-        QScrollBar::handle { background: #b9b9b9; border-radius: 0; }
-        QScrollBar::handle:hover { background: #999999; }
-        QScrollBar:horizontal { background: #eeeeee; height: 9px; }
-        QScrollBar:vertical { background: #eeeeee; width: 9px; }
+            background: @input; border: 1px solid #b9c3cf;
+            border-radius: 3px; padding: 1px 4px; min-height: 21px; font-size: 13px; }
+        QLineEdit#waveSearch:focus, QComboBox#waveFormat:focus, QSpinBox:focus { border-color: @accent; }
+        QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button { width: 16px; }
+        QSpinBox:disabled { color: #8995a3; background: #f5f6f8; }
+        QWidget#waveFooter { background: #f5f6f8; border-top: 1px solid #b9c3cf; }
+        QWidget#waveFooter QLabel { background: transparent; font-size: 13px; }
+        QToolButton#markerB { border-color: #b9c3cf; padding: 0 6px; }
+        QSpinBox#cursorA { border-left: 3px solid #e2b726; }
+        QSpinBox#cursorB:enabled { border-left: 3px solid #37ccdf; }
     )", scale);
 }
 }
 
-WaveformWindow::WaveformWindow(QWidget *parent, const QString &filePath) : QMainWindow(parent)
+void WaveformWindow::openStandalone(const QString &filePath)
+{
+    auto *viewer = new WaveformWindow(nullptr, filePath);
+    viewer->setAttribute(Qt::WA_DeleteOnClose);
+    viewer->show();
+}
+
+void WaveformWindow::populateRecentFiles(QMenu *menu)
+{
+    menu->clear();
+    for (const auto &path : UiScale::settings().value(recentWaveforms).toStringList()) {
+        const QFileInfo info(path);
+        if (!info.isFile()) continue;
+        const auto name = info.fileName() + "  ·  " + info.dir().dirName();
+        auto *open = menu->addAction(QString(name).replace('&', "&&"));
+        open->setStatusTip(path);
+        connect(open, &QAction::triggered, menu, [path] { openStandalone(path); });
+    }
+    if (menu->isEmpty()) menu->addAction(tr("No recent waveforms"))->setEnabled(false);
+}
+
+WaveformWindow::WaveformWindow(QWidget *parent, const QString &filePath) : QMainWindow(parent, Qt::Window)
 {
     setObjectName("waveformWindow");
     setWindowTitle(tr("Waveform · iFCN"));
@@ -164,6 +198,10 @@ WaveformWindow::WaveformWindow(QWidget *parent, const QString &filePath) : QMain
 void WaveformWindow::createTools()
 {
     auto *body = new QWidget(this);
+    // The wide header's minimum width must not block the resize event that
+    // folds it and the parameter pane on a smaller screen.
+    body->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    body->setMinimumWidth(360);
     setCentralWidget(body);
     auto *layout = new QVBoxLayout(body);
     layout->setContentsMargins(0,0,0,0);
@@ -178,10 +216,15 @@ void WaveformWindow::createTools()
     fileLabel = plainLabel({}, title);
     fileLabel->setObjectName("waveFile");
     fileLabel->setMinimumWidth(1); // A long path must not prevent the window from shrinking.
-    top->addWidget(fileLabel);
-    top->addStretch();
+    top->addWidget(fileLabel, 1);
     count = plainLabel({}, title);
     top->addWidget(count);
+    parametersButton = new QToolButton(title);
+    parametersButton->setObjectName("waveParametersButton");
+    parametersButton->setText(tr("Parameters"));
+    parametersButton->setCheckable(true);
+    parametersButton->setChecked(UiScale::settings().value("waveform/parameters", true).toBool());
+    top->addWidget(parametersButton);
     layout->addWidget(title);
 
     tools = new QToolBar(body);
@@ -195,8 +238,14 @@ void WaveformWindow::createTools()
     connect(open, &QToolButton::clicked, this, [this] {
         const auto name = QFileDialog::getOpenFileName(this, tr("Open waveform"),
                               QFileInfo(source).absolutePath(), tr("Simulation results (*.rst)"));
+        if (name.isEmpty()) return;
+        // A design tab owns its simulation viewer. Keep imported traces separate.
+        if (parentWidget()) {
+            openStandalone(name);
+            return;
+        }
         QString error;
-        if (!name.isEmpty() && !loadFile(name, &error)) QMessageBox::warning(this, tr("Open waveform"), error);
+        if (!loadFile(name, &error)) QMessageBox::warning(this, tr("Open waveform"), error);
     });
     tools->addWidget(open);
     auto *save = new QToolButton(tools);
@@ -221,6 +270,7 @@ void WaveformWindow::createTools()
     connect(search, &QLineEdit::textChanged, plot, &PlotWidget::setFilter);
     tools->addWidget(search);
     picker = new QToolButton(tools);
+    picker->setObjectName("signalPicker");
     picker->setText(tr("Signals"));
     setToolIcon(picker, Tool::Signals);
     picker->setToolTip(tr("Choose visible signals"));
@@ -274,7 +324,39 @@ void WaveformWindow::createTools()
     back = button(Tool::Back, "wavePanLeft", tr("Pan left"), tr("Pan left (Ctrl+Left)"), [this] { plot->pan(-1); });
     forward = button(Tool::Forward, "wavePanRight", tr("Pan right"), tr("Pan right (Ctrl+Right)"), [this] { plot->pan(1); });
     layout->addWidget(tools);
-    layout->addWidget(plot, 1);
+    auto *splitter = new QSplitter(Qt::Horizontal, body);
+    splitter->setChildrenCollapsible(false);
+    splitter->addWidget(plot);
+    splitter->setStretchFactor(0, 1);
+    parameters = new QTreeWidget(splitter);
+    parameters->setObjectName("waveParameters");
+    parameters->setColumnCount(2);
+    parameters->setSelectionMode(QAbstractItemView::NoSelection);
+    parameters->setHeaderHidden(true);
+    parameters->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    parameters->setRootIsDecorated(false);
+    parameters->setItemsExpandable(false);
+    parameters->setIndentation(0);
+    parameters->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    parameters->setTextElideMode(Qt::ElideMiddle);
+    const auto group = [this](const QString &title, const QStringList &labels) {
+        auto *section = new QTreeWidgetItem(parameters, {title});
+        section->setFirstColumnSpanned(true);
+        for (const auto &label : labels) {
+            auto *row = new QTreeWidgetItem(section, {label});
+            row->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+        }
+        section->setExpanded(true);
+        return section;
+    };
+    captureGroup = group(tr("Waveform"), {tr("Samples"), tr("Visible range"), tr("Signals")});
+    signalGroup = group(tr("Selected signal"), {tr("Name"), tr("Minimum"), tr("Maximum"),
+                                                tr("Cursor A"), tr("Marker B"), tr("Sample interval")});
+    connect(parametersButton, &QToolButton::toggled, parameters, &QWidget::setVisible);
+    connect(parametersButton, &QToolButton::clicked, this, [](bool checked) {
+        UiScale::settings().setValue("waveform/parameters", checked);
+    });
+    layout->addWidget(splitter, 1);
 
     auto *footer = new QWidget(body);
     footer->setObjectName("waveFooter");
@@ -316,6 +398,17 @@ void WaveformWindow::createTools()
     UiScale::onChanged(this, [this] { updateLayout(true); });
 }
 
+void WaveformWindow::setRunBar(QWidget *bar)
+{
+    // An embedded result is identified by its run, not its temporary file.
+    auto *top = qobject_cast<QHBoxLayout *>(fileLabel->parentWidget()->layout());
+    top->removeWidget(fileLabel);
+    fileLabel->hide();
+    top->insertWidget(1, bar, 1);
+    if (bar->layout()) bar->layout()->setContentsMargins(0, 0, 0, 0);
+    updateLayout();
+}
+
 void WaveformWindow::populateSignalMenu(QMenu *menu)
 {
     menu->clear();
@@ -343,10 +436,20 @@ bool WaveformWindow::loadFile(const QString &path, QString *error)
     WaveformData capture;
     if (!capture.load(path, error)) return false;
     source = QFileInfo(path).absoluteFilePath();
+    setWindowFilePath(source);
+    if (!parentWidget()) {
+        // Imported files are separate from a tab's in-memory simulation snapshots.
+        auto recent = UiScale::settings().value(recentWaveforms).toStringList();
+        recent.removeAll(source);
+        recent.prepend(source);
+        UiScale::settings().setValue(recentWaveforms, QStringList(recent.mid(0, 8)));
+    }
     fileLabel->setText(QFileInfo(source).fileName());
     fileLabel->setToolTip(source);
+    mark->setToolTip(QDir::toNativeSeparators(source));
     plot->setToolTip({});
-    setWindowTitle(tr("%1 · Waveform · iFCN").arg(fileLabel->text()));
+    const bool unsaved = parentWidget() && fileLabel->text().startsWith("untitled_ifcn_simulation_");
+    setWindowTitle(tr("%1 · Waveform · iFCN").arg(unsaved ? tr("Untitled") : fileLabel->text()));
     search->clear();
     plot->setData(std::move(capture));
     plot->setFocus();
@@ -366,26 +469,50 @@ int WaveformWindow::px(int value) const { return UiScale::px(value, uiScale); }
 
 void WaveformWindow::updateLayout(bool refreshTheme)
 {
-    const int scale = UiScale::workspacePercent(width());
+    const int scale = UiScale::workspacePercent(size());
     if (refreshTheme || uiScale != scale) {
         uiScale = scale;
         setFont(UiScale::uiFont(scale));
         setStyleSheet(waveformStyle(scale));
         mark->parentWidget()->layout()->setContentsMargins(0, 0, px(9), 0);
-        mark->setPixmap(icon(Tool::Wave).pixmap(px(16)));
-        tools->setIconSize({px(16), px(16)});
+        mark->setPixmap(icon(Tool::Wave).pixmap(px(19)));
+        for (auto *section : {captureGroup, signalGroup}) {
+            auto heading = parameters->font();
+            heading.setBold(true);
+            section->setFont(0, heading);
+            auto numeric = UiScale::codeFont(10, scale);
+            numeric.setPixelSize(qMax(11, px(13)));
+            for (int i = 0; i < section->childCount(); ++i) {
+                auto *row = section->child(i);
+                row->setFont(1, numeric);
+                row->setForeground(0, UiScale::color(QColor("#556475")));
+            }
+        }
         auto *bottom = selection->parentWidget()->layout();
         bottom->setContentsMargins(px(8), px(3), px(8), px(3));
         bottom->setSpacing(px(5));
         plot->setUiScale(scale);
     }
-    const bool compact = width() < px(720);
-    const bool hidePan = width() < px(645);
-    const bool narrow = width() < px(520);
+    const bool compact = width() < px(790);
+    const int iconSize = qMax(16, px(compact ? 17 : 19));
+    tools->setIconSize({iconSize, iconSize});
+    count->setVisible(!fileLabel->isHidden() || !compact);
+    const bool hidePan = width() < px(725);
+    const bool narrow = width() < px(610);
+    const bool compactPanel = width() < px(900);
+    if (refreshTheme || compactParameters != compactPanel) {
+        compactParameters = compactPanel;
+        const auto visible = !compactPanel && UiScale::settings().value("waveform/parameters", true).toBool();
+        parametersButton->setChecked(visible);
+        parameters->setVisible(visible);
+    }
+    const int panelWidth = qMin(width() * 2 / 5, px(compactPanel ? 208 : 250));
+    parameters->setMinimumWidth(panelWidth);
+    parameters->setMaximumWidth(qMax(panelWidth, width() / 3));
     picker->setToolButtonStyle(narrow ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     fitButton->setToolButtonStyle(narrow ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
-    format->setFixedWidth(px(narrow ? 72 : 90));
-    search->setFixedWidth(px(narrow ? 88 : compact ? 108 : 148));
+    format->setFixedWidth(qMax(75, px(narrow ? 80 : 94)));
+    search->setFixedWidth(px(narrow ? 84 : compact ? 104 : 162));
     search->setPlaceholderText(compact ? tr("Filter") : tr("Filter signals"));
     back->setVisible(!hidePan);
     forward->setVisible(!hidePan);
@@ -402,8 +529,9 @@ void WaveformWindow::updateReadouts()
     const int samples = plot->data().samples;
     count->setText(width() < px(850) ? tr("%1 samples").arg(samples) :
                    tr("%1 / %2 signals     |     %3 samples").arg(visibleTraceCount()).arg(traceCount()).arg(samples));
-    if (!source.isEmpty()) {
-        const int available = qMax(px(54), width() - count->sizeHint().width() - px(55));
+    if (!fileLabel->isHidden() && !source.isEmpty()) {
+        const int available = qMax(px(54), width() - count->sizeHint().width()
+                                           - parametersButton->sizeHint().width() - px(55));
         fileLabel->setText(fileLabel->fontMetrics().elidedText(QFileInfo(source).fileName(), Qt::ElideMiddle, available));
     }
     for (auto *field : {cursorA, cursorB}) field->setRange(0, qMax(0, samples-1));
@@ -417,8 +545,12 @@ void WaveformWindow::updateReadouts()
     const auto offset = distance == 1 ? tr("Δ  1 sample") : tr("Δ  %1 samples").arg(distance);
     delta->setText(plot->hasMarker() ? offset : tr("Δ  —"));
     const QString details = samples ? plot->selectionText() : fileLabel->toolTip();
-    const auto brief = width() < px(790) && plot->currentTrace() >= 0
-                         ? plot->data().traces.at(plot->currentTrace()).name : details;
+    auto brief = details;
+    if (width() < px(790) && plot->currentTrace() >= 0) {
+        const auto &trace = plot->data().traces.at(plot->currentTrace());
+        brief = trace.name + "  " + QString::number(trace.values.at(plot->cursorA()), 'g', 5);
+        if (trace.kind == WaveformTrace::Kind::Clock) brief += " J";
+    }
     const int freeWidth = width() - selection->parentWidget()->layout()->minimumSize().width();
     selection->setText(selection->fontMetrics().elidedText(brief, Qt::ElideRight, qMax(0, freeWidth)));
     selection->setToolTip(details);
@@ -431,13 +563,42 @@ void WaveformWindow::updateReadouts()
     hideTrace->setEnabled(plot->currentTrace() >= 0);
     prevEdge->setEnabled(plot->currentTrace() >= 0 && plot->cursorA() > 0);
     nextEdge->setEnabled(plot->currentTrace() >= 0 && plot->cursorA() < samples-1);
+    updateParameters();
+}
+
+void WaveformWindow::updateParameters()
+{
+    const auto value = [](QTreeWidgetItem *row, const QString &text) {
+        if (row->text(1) == text) return;
+        row->setText(1, text);
+        row->setToolTip(1, text);
+    };
+    const auto &capture = plot->data();
+    value(captureGroup->child(0), QString::number(capture.samples));
+    value(captureGroup->child(1), QString("%1 – %2").arg(plot->firstSample()).arg(plot->lastSample()));
+    value(captureGroup->child(2), QString("%1 / %2").arg(visibleTraceCount()).arg(traceCount()));
+    signalGroup->setHidden(plot->currentTrace() < 0);
+    if (signalGroup->isHidden()) return;
+    const auto &trace = capture.traces.at(plot->currentTrace());
+    const auto formatValue = [&trace](double sample) {
+        return QString::number(sample, 'g', 6) +
+               (trace.kind == WaveformTrace::Kind::Clock ? QStringLiteral(" J") : QString());
+    };
+    value(signalGroup->child(0), trace.name);
+    value(signalGroup->child(1), formatValue(trace.minimum));
+    value(signalGroup->child(2), formatValue(trace.maximum));
+    value(signalGroup->child(3), formatValue(trace.values.at(plot->cursorA())));
+    value(signalGroup->child(4), plot->hasMarker() ? formatValue(trace.values.at(plot->cursorB())) : "—");
+    signalGroup->child(5)->setHidden(!plot->hasMarker());
+    if (plot->hasMarker())
+        value(signalGroup->child(5), QString::number(qAbs(plot->cursorB() - plot->cursorA())));
 }
 
 bool WaveformWindow::exportWaveform(const QString &path) const { return plot->exportTo(path); }
 
 void WaveformWindow::chooseExport(bool snapshot)
 {
-    const auto info = QFileInfo(source);
+    const auto info = QFileInfo(windowFilePath());
     const QString base = info.absolutePath()+"/"+info.completeBaseName()+(snapshot ? "_window" : "_waveform");
     QString filter;
     auto path = QFileDialog::getSaveFileName(this, snapshot ? tr("Save window screenshot") : tr("Export waveform"),

@@ -18,6 +18,7 @@ jobs:
     outputs:
       number: ${{ steps.version.outputs.number }}
       verified_run: ${{ steps.verified.outputs.run }}
+      verified_macos_run: ${{ steps.verified.outputs.macos_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -35,7 +36,7 @@ jobs:
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
-      - name: Find verified Windows and Ubuntu builds
+      - name: Find verified desktop builds
         id: verified
         if: github.ref_type == 'tag'
         env:
@@ -52,13 +53,20 @@ jobs:
             run=$(gh api "$api/workflows/release.yml/runs?event=push&branch=master&head_sha=$sha&status=completed&per_page=1" \
               --jq '.workflow_runs[0].id // empty') || continue
             [[ "$run" =~ ^[0-9]+$ ]] || continue
-            gh api "$api/runs/$run/jobs" | jq -e '
-              [.jobs[] | select(.conclusion == "success") | .name] |
-              contains(["windows", "Ubuntu 24.04 x86_64"])' || continue
-            gh api "$api/runs/$run/artifacts" | jq -e --arg sha "$sha" '
-              [.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha) | .name] |
-              contains(["release-linux", "release-windows-x86_64"])' || continue
+            jobs=$(gh api "$api/runs/$run/jobs" --jq '.jobs[] | select(.conclusion == "success") | .name') || continue
+            assets=$(gh api "$api/runs/$run/artifacts" |
+              jq -r --arg sha "$sha" '.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha) | .name') || continue
+            grep -Fxq 'windows' <<< "$jobs" || continue
+            grep -Fxq 'Ubuntu 24.04 x86_64' <<< "$jobs" || continue
+            grep -Fxq 'release-linux' <<< "$assets" || continue
+            grep -Fxq 'release-windows-x86_64' <<< "$assets" || continue
             echo "run=$run" >> "$GITHUB_OUTPUT"
+            # Include the tested Mac app at launch only if it was built from this exact tag commit.
+            if [[ "$sha" == "$(git rev-parse HEAD)" ]] &&
+               grep -Fxq 'macOS 15 / Apple Silicon' <<< "$jobs" &&
+               grep -Fxq 'release-macos-arm64' <<< "$assets"; then
+              echo "macos_run=$run" >> "$GITHUB_OUTPUT"
+            fi
             break
           done
 
@@ -225,6 +233,7 @@ jobs:
 
   macos:
     needs: version
+    if: needs.version.outputs.verified_macos_run == ''
     name: macOS 15 / Apple Silicon
     runs-on: macos-15
     timeout-minutes: 60
@@ -304,13 +313,25 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ needs.version.outputs.verified_run || github.run_id }}
           name: release-windows-x86_64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.version.outputs.verified_macos_run != ''
+        with:
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.version.outputs.verified_macos_run }}
+          name: release-macos-arm64
       - name: Checksums and release notes
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          MACOS_RUN: ${{ needs.version.outputs.verified_macos_run }}
         run: |
           for asset in iFCN-ubuntu-24.04-amd64.deb iFCN-windows-x86_64-setup.exe; do
             test -s "dist/$asset"
           done
+          if [[ -n "$MACOS_RUN" ]]; then
+            test -s dist/iFCN-macos-arm64.dmg
+            test -s dist/iFCN-macos-arm64.zip
+          fi
           git archive --format=tar.gz --prefix="iFCN-${{ needs.version.outputs.number }}/" -o dist/iFCN-source.tar.gz HEAD
           (cd dist && sha256sum * > SHA256SUMS)
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
@@ -325,6 +346,10 @@ jobs:
 
           [简体中文]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/README.md) · [English]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/README.en.md)
           EOF
+          if [[ -n "$MACOS_RUN" ]]; then
+            echo >> release-notes.md
+            echo "[macOS 15+ Apple Silicon]($url/iFCN-macos-arm64.dmg) includes native engines only. The app is not notarized." >> release-notes.md
+          fi
       - name: Publish verified installers
         env:
           GH_TOKEN: ${{ github.token }}

@@ -10,6 +10,8 @@
 #include <QDockWidget>
 #include <QEvent>
 #include <QPlainTextEdit>
+#include <QMouseEvent>
+#include <QKeyEvent>
 #include <QResizeEvent>
 #include <QSettings>
 #include <QTimer>
@@ -38,6 +40,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
     initialDesign();
     createToolBox();
     createAppearanceControls();
+    setupWorkspace();
     connectEditActions();
     resetUndoHistory();
 
@@ -120,19 +123,30 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     if (event != nullptr) {
         switch (event->type()) {
+            case QEvent::KeyPress:
+                if (currentMode == EditMode::ClockScheme &&
+                    (watched == view || watched == view->viewport() || watched == clockComboBox) &&
+                    static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+                    selectModeButton->setChecked(true);
+                    return true;
+                }
+                break;
             case QEvent::Resize: {
                 const auto *resize = static_cast<QResizeEvent *>(event);
-                if (watched == toolBox && toolBox->count() >= 2) {
-                    const bool narrow = resize->size().width() < toolBox->fontMetrics().averageCharWidth() * 17;
-                    const auto title = narrow ? tr("Cells") : tr("Cell Library");
-                    const auto clocks = narrow ? tr("Clocks") : tr("Clocking");
-                    if (toolBox->itemText(0) != title) toolBox->setItemText(0, title);
-                    if (toolBox->itemText(1) != clocks) toolBox->setItemText(1, clocks);
-                }
                 if ((watched == centralWidget && resize->oldSize().height() != resize->size().height())
                     || (watched == circuitSchematicDock && resize->oldSize().width() != resize->size().width()))
                     requestInspectorFit();
                 break;
+            }
+            case QEvent::MouseButtonDblClick: {
+                auto *dock = watched->property("dock").value<QDockWidget *>();
+                if (!dock || static_cast<QMouseEvent *>(event)->button() != Qt::LeftButton) break;
+                if (dock == verilogSourceDock) togglePanelSize(dock, &verilogSourceFloatWindow);
+                if (dock == circuitSchematicDock) togglePanelSize(dock, &circuitSchematicFloatWindow);
+                if (dock == layoutInfoDock) togglePanelSize(dock, &layoutInfoFloatWindow);
+                if (dock == phaseCodecDock) togglePanelSize(dock, &phaseCodecFloatWindow);
+                if (dock == structure3DDock) togglePanelSize(dock, &structure3DFloatWindow);
+                return true;
             }
             case QEvent::DragEnter: {
                 auto *dragEvent = static_cast<QDragEnterEvent *>(event);

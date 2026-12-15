@@ -411,6 +411,7 @@ void MainWindow::setDirty(bool on)
     setWindowModified(on);
     updateUi();
     if (on) {
+        analysisDesignChanged();
         const bool mappedIfcn = QFileInfo(curFile).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0 &&
                                 gateLevelMapping != nullptr &&
                                 !gateLevelMapping->metadata.isEmpty();

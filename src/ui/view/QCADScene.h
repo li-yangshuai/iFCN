@@ -7,6 +7,7 @@
 #include "config.h"
 #include <QSet>
 #include <QHash>
+#include <functional>
 #include "ui/items/QCADCellItem.h"
 #include "ui/items/QCADClockScheme.h"
 #include<QDebug>
@@ -28,12 +29,6 @@ public:
         int phase = 0;
         CellType type = CellType::NormalCell;
         QString name;
-    };
-
-    struct FastClockRecord {
-        int x = 0;
-        int y = 0;
-        int phase = 0;
     };
 
     struct ClockRegionRecord {
@@ -61,7 +56,9 @@ public:
 
     static QPointF caculateRealPostion(int _posx, int _posy);
 
-    void placeClockScheme(const int _clock_scheme [4][4] );
+    bool placeClockScheme(const int phases[4][4]);
+    QRectF clockZoneRectAt(const QPointF &pos) const;
+    int syncCellPhasesToZones();
     // int caculateCellatCsPhase(QPointF _cellPos);
 
     void clearPhaseRecord();
@@ -129,11 +126,12 @@ private:
     };
     ClockHit clockSchemeAt(const QPointF &pos) const;
     int phaseAtPosition(const QPointF &pos, int fallbackPhase) const;
-    void insertOrUpdateClockScheme(const QPointF &pos);
+    void insertOrUpdateClockScheme(const QPointF &pos, int phase);
     bool showClockPhaseMenu(const QPointF &pos, const QPoint &screenPos);
     void applyClockPhase(const ClockHit &clock, int phase);
     void deleteClockScheme(const ClockHit &clock);
-    bool syncCellsWithClockScheme(const QRectF &region, int phase);
+    struct ZoneEdit { int cells = 0; int changed = 0; };
+    ZoneEdit visitZoneCells(const QRectF &region, const std::function<int(QPointF)> &phaseAt = {});
     void commitEdit();
     void updateFastBounds();
     int normalizedCellPhase(int phase) const;
@@ -152,7 +150,7 @@ private:
     QVector<bool> fastLayerVisible;
     QVector<QHash<quint64, QVector<int>>> fastCellTilesPerLayer;
     QVector<QSet<quint64>> fastCellOccupancyPerLayer;
-    QVector<FastClockRecord> fastClocks;
+    QVector<ClockRegionRecord> fastClocks;
     QHash<quint64, QVector<int>> fastClockTiles;
     QSet<quint64> fastClockOccupancy;
     QVector<QGraphicsItem*> fastClockOverlayItems;
@@ -166,6 +164,8 @@ signals:
     void cellItemInserted(QCADCellItem * item);
     void clockPhaseInserted(QCADClockScheme * item);
     void clockRegionsChanged();
+    void clockZoneEdited();
+    void showClockZonesRequested();
 
 
 };

@@ -89,7 +89,8 @@ private:
     QFont labelFont, valueFont;
     int ruler = 0, leftInset = 0, rightInset = 0;
     int valueHeight = 0;
-    int labelWidth = 285; // Stored at 100% to preserve a dragged divider across scale changes.
+    int labelWidth = 0; // Zero fits the signal names. Dragged widths use 100% units.
+    int nameWidth = 0;
     Drag drag = Drag::None;
     QPoint press;
     int mouseX = 0, panStart = 0;

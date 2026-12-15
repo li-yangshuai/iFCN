@@ -1,0 +1,107 @@
+#include "ContactUsDialog.h"
+#include "ui/UiScale.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QLabel>
+#include <QPushButton>
+#include <QUrlQuery>
+#include <QVBoxLayout>
+
+namespace {
+const QString issues = QStringLiteral("https://github.com/li-yangshuai/iFCN/issues");
+
+QUrl draft(const QString &title, const QString &body)
+{
+    QUrl url(issues + "/new");
+    QUrlQuery query;
+    query.addQueryItem("title", title);
+    query.addQueryItem("body", body + "\n\n---\niFCN " + QCoreApplication::applicationVersion());
+    url.setQuery(query);
+    return url;
+}
+}
+
+ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
+{
+    setWindowTitle(tr("Contact Us"));
+    setObjectName("contactUsDialog");
+    auto *layout = new QVBoxLayout(this);
+    auto *header = new QHBoxLayout;
+    auto *logo = new QLabel(this);
+    header->addWidget(logo);
+    auto *title = new QLabel("iFCN " + QCoreApplication::applicationVersion() + "  ·  GitHub Issues", this);
+    title->setObjectName("contactTitle");
+    header->addWidget(title, 1);
+    layout->addLayout(header);
+    auto *notice = new QLabel(tr("Review your draft on GitHub before submitting. Published issues are public. Leave out private designs and logs."), this);
+    notice->setWordWrap(true);
+    layout->addWidget(notice);
+
+    auto *templates = new QHBoxLayout;
+    auto *bug = new QPushButton(tr("Report a Bug"), this);
+    bug->setObjectName("reportBug");
+    auto *suggestion = new QPushButton(tr("Suggest a Feature"), this);
+    suggestion->setObjectName("suggestFeature");
+    templates->addWidget(bug, 1);
+    templates->addWidget(suggestion, 1);
+    layout->addLayout(templates);
+
+    auto *status = new QLabel(this);
+    status->setWordWrap(true);
+    status->hide();
+    layout->addWidget(status);
+    auto *footer = new QHBoxLayout;
+    auto *browse = new QPushButton(tr("Browse Issues"), this);
+    browse->setObjectName("browseIssues");
+    auto *copy = new QPushButton(tr("Copy Link"), this);
+    copy->setObjectName("copyIssuesLink");
+    copy->setToolTip(issues);
+    auto *close = new QPushButton(tr("Close"), this);
+    footer->addWidget(browse);
+    footer->addWidget(copy);
+    footer->addStretch();
+    footer->addWidget(close);
+    layout->addLayout(footer);
+
+    const auto open = [status](const QUrl &url) {
+        status->hide();
+        if (!QDesktopServices::openUrl(url)) {
+            status->setText(tr("Could not open a browser. Use Copy Link and paste the address into your browser."));
+            status->show();
+        }
+    };
+    connect(bug, &QPushButton::clicked, this, [open] {
+        open(draft("[Bug] ", tr("### Steps to reproduce\n1. \n\n### Expected behavior\n\n### Actual behavior\n\n### Operating system")));
+    });
+    connect(suggestion, &QPushButton::clicked, this, [open] {
+        open(draft("[Suggestion] ", tr("### What would you like to change?\n\n### How would this help?")));
+    });
+    connect(browse, &QPushButton::clicked, this, [open] { open(QUrl(issues)); });
+    connect(copy, &QPushButton::clicked, this, [status] {
+        QApplication::clipboard()->setText(issues);
+        status->setText(tr("GitHub Issues link copied."));
+        status->show();
+    });
+    connect(close, &QPushButton::clicked, this, &QDialog::reject);
+
+    UiScale::installZoomShortcuts(this);
+    UiScale::onChanged(this, [this, layout, logo] {
+        const int scale = parentWidget() ? UiScale::workspacePercent(parentWidget()->window()->size()) : UiScale::percent();
+        const int margin = UiScale::px(18, scale);
+        layout->setContentsMargins(margin, margin, margin, margin);
+        layout->setSpacing(UiScale::px(14, scale));
+        const int edge = UiScale::px(24, scale);
+        logo->setPixmap(QIcon(":/icons/ifcn-small.png").pixmap(edge, edge));
+        setStyleSheet(UiScale::style(QStringLiteral(
+            "QLabel, QPushButton { font-size: 13px; }"
+            "QLabel#contactTitle { font-size: 16px; font-weight: 600; }"
+            "QPushButton { padding: 4px 10px; min-height: 20px; }"
+            "QPushButton#reportBug, QPushButton#suggestFeature { min-height: 27px; font-weight: 600; }"
+            "QPushButton#browseIssues, QPushButton#copyIssuesLink { background: transparent; color: #165cb6; border: none; }"
+            "QPushButton#browseIssues:hover, QPushButton#copyIssuesLink:hover { background: #e2e7ed; }"), scale));
+        const int width = qMin(UiScale::px(432, scale), UiScale::windowSize(this, {432, 260}).width());
+        resize(width, layout->totalHeightForWidth(width));
+    });
+}

@@ -48,59 +48,38 @@ void MainWindow::initialDesign()
 
 void MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
 {
-    scene->clearFastRender();
-    scene->clearPhaseRecord();
-
     const QString suffix = QFileInfo(fileName).suffix().toLower();
     if (suffix == "ifcn" && shouldMapIfcnFile(fileName)) {
         mapIfcnFile(fileName, showStatusMessages);
         return;
     }
 
-    clearCircuitNodeHighlight();
-    if (circuitSchematicView != nullptr) {
-        circuitSchematicView->clearCircuit();
-    }
-
+    // Keep the current design and its analysis history until parsing succeeds.
     QCADesign design;
-    parse_design(fileName.toStdString(), design);
+    if (!parse_design(fileName.toStdString(), design) || !simon::size(design)) {
+        const auto message = tr("Could not read QCA layout %1").arg(fileName);
+        printToStatusBar(message);
+        if (showStatusMessages && !qEnvironmentVariableIntValue("IFCN_NONINTERACTIVE"))
+            QMessageBox::warning(this, tr("Open"), message);
+        return;
+    }
+    QStringList layerNames;
+    for (const auto &layer : design)
+        layerNames.append(QString::fromStdString(simon::description(layer)));
 
+    clearAnalysisResults();
+    clearCircuitNodeHighlight();
+    if (phaseCodecPreviewActive) slotCancelPhaseCodecEncoding();
+    circuitSchematicView->clearCircuit();
+    circuitSchematicDock->setWindowTitle(tr("Circuit Structure"));
+    if (circuitSchematicFloatWindow) circuitSchematicFloatWindow->setWindowTitle(tr("Circuit Structure"));
+    clockSchemeGroup->setExclusive(false);
+    for (auto *button : clockSchemeGroup->buttons()) button->setChecked(false);
+    clockSchemeGroup->setExclusive(true);
+    gateLevelMapping->resetForCellLayout(layerNames);
     beginSceneBatchUpdate();
-
-    int layer_size = simon::size(design);
-
-    for(int i = 0; i < layer_size; ++i)
-    {
+    for (int i = 0; i < layerNames.size(); ++i) {
         auto &layer = simon::layers(design)[i];
-        if(i == 0)
-        {
-            if(layers.size() == 0)
-            {
-                layerComboBox->AddItem(QString::fromStdString( simon::description(layer) ), true); 
-
-                QVector<QGraphicsItem*> cells_layer;
-
-                layers.push_back(cells_layer); 
-                // layers[i]->setZValue(i);     //由layerComboBox的索引号决定
-                // layers[i]->setVisible(true);
-
-                // scene->addItem(layers[i]);
-            }
-            else    //layers.size() == 1
-                layerComboBox->GetItem(0)->setText( QString::fromStdString( simon::description(layer) ) );
-        }
-        else
-        {
-            layerComboBox->AddItem(QString::fromStdString( simon::description(layer) ), true); 
-
-            QVector<QGraphicsItem*> cells_layer;
-            layers.push_back(cells_layer); 
-            // layers[i]->setZValue(i);     //由layerComboBox的索引号决定
-            // layers[i]->setVisible(true);
-
-            // scene->addItem(layers[i]);
-        }
-
         for(auto &cell : layer)
         {
             QCADCellItem *cellItem = new QCADCellItem(cell);
@@ -117,13 +96,16 @@ void MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
     }
 
     loadClockRegionsFromFile(fileName);
+    refreshInputNames();
     setCurrentFile(fileName);
+    QCADView::rememberDesign(fileName);
     customStatusBar->addMessage(tr("Loaded %1").arg(fileName));
     emit savedname(fileName);
     endSceneBatchUpdate(true);
+    // setCurrentFile ran inside the batch, where dirty-state updates are deferred.
+    setDirty(false);
     resetUndoHistory();
-    // curFile = fileName;
-    // simfileName = fileName;//for 仿真文件名
+    refreshWorkspace();
 }
 
 bool MainWindow::shouldMapIfcnFile(const QString &fileName) const
@@ -159,12 +141,13 @@ bool MainWindow::shouldMapIfcnFile(const QString &fileName) const
 bool MainWindow::mapIfcnFile(const QString &fileName,
                              bool showStatusMessage)
 {
-    scene->clearFastRender();
     clearCircuitNodeHighlight();
     if (!gateLevelMapping->parseGateLevelMappingFile(fileName, showStatusMessage)) {
         return false;
     }
+    clearAnalysisResults();
     setCurrentFile(fileName);
+    QCADView::rememberDesign(fileName);
     setDirty(true);
     resetUndoHistory();
     if (showStatusMessage) {
@@ -505,6 +488,8 @@ bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool 
         const bool preserveIoPreview = ioContractionPreviewActive;
         preserveIoContractionPreviewOnSetCurrentFile = preserveIoPreview;
         setCurrentFile(fileName);
+        QCADView::rememberDesign(fileName);
+        if (tabHost) tabHost->updateTabTitle(this, fileName);
         preserveIoContractionPreviewOnSetCurrentFile = false;
         if (preserveIoPreview) {
             // The optimized view is now backed by its new QCA file, while the
@@ -677,6 +662,7 @@ bool MainWindow::saveVerilogSource(bool saveAs)
         return false;
     }
     verilogSourceFilePath = path;
+    QCADView::rememberDesign(path);
     verilogSourceEditor->document()->setModified(false);
     const auto title = tr("Verilog Source - %1").arg(QFileInfo(path).fileName());
     verilogSourceDock->setWindowTitle(title);
@@ -815,11 +801,136 @@ void MainWindow::slotCaptureFullWindow()
     }
 }
 
+void MainWindow::updateAnalysisMenus()
+{
+    const auto update = [](const AnalysisHistory &history, QAction *action, const QString &tip) {
+        const bool hasResults = !history.results.isEmpty();
+        const bool stale = hasResults && !history.results.first().warning->isHidden();
+        action->setEnabled(hasResults);
+        action->setToolTip(stale ? tr("Layout modified. Results may be outdated.") : tip);
+        action->setStatusTip(action->toolTip());
+        history.menu->menuAction()->setVisible(hasResults);
+        history.runAgain->setVisible(hasResults);
+    };
+    update(waveformHistory, showSimulationResultsAction, tr("Show the last successful simulation for this tab"));
+    update(energyHistory, showEnergyResultsAction, tr("Show the last successful energy analysis for this tab"));
+}
+
+void MainWindow::setAnalysisBusy(bool busy)
+{
+    for (auto *action : {startBistableSimAction, startAcceleratedBistableSimAction,
+                         starBistableSimWithSelectiveAction, startCoherenceSimAction,
+                         startAcceleratedCoherenceSimAction, startCoherenceSimWithSelectiveAction,
+                         energyAnalysisAction})
+        action->setEnabled(!busy);
+    for (auto *history : {&waveformHistory, &energyHistory}) {
+        history->runAgain->setEnabled(!busy);
+        for (const auto &entry : history->results) entry.rerun->setEnabled(!busy);
+    }
+}
+
+void MainWindow::analysisDesignChanged()
+{
+    // A result belongs to the snapshot taken at launch, including edits made
+    // while a worker was running. Saving a file alone never invalidates it.
+    analysisSnapshotStale = true;
+    bool changed = false;
+    for (auto *history : {&waveformHistory, &energyHistory}) {
+        for (const auto &entry : history->results) {
+            if (!entry.warning->isHidden()) continue;
+            entry.window->findChild<QLabel *>("analysisCaption")->hide();
+            for (auto *warning : entry.window->findChildren<QLabel *>("analysisWarning"))
+                warning->show();
+            changed = true;
+        }
+    }
+    if (changed) updateAnalysisMenus();
+}
+
+void MainWindow::clearAnalysisResults()
+{
+    // Ignore the previous document's worker even if it finishes after a reload.
+    analysisForCurrentDesign = false;
+    for (auto *history : {&waveformHistory, &energyHistory}) {
+        history->menu->clear();
+        for (const auto &entry : history->results) {
+            entry.window->hide();
+            entry.window->deleteLater();
+        }
+        history->results.clear();
+    }
+    updateAnalysisMenus();
+}
+
+void MainWindow::addAnalysisResult(AnalysisHistory &history, QWidget *window,
+                                   QVBoxLayout *layout, QAction *engine)
+{
+    const auto caption = QTime::currentTime().toString("HH:mm:ss") + "  ·  " + analysisTitle;
+    window->setWindowTitle(window->windowTitle() + "  ·  " + caption);
+    auto *bar = new QWidget(window);
+    bar->setObjectName("analysisRun");
+    auto *row = new QHBoxLayout(bar);
+    row->setContentsMargins(8, 3, 8, 3);
+    auto *name = new QLabel(caption);
+    name->setObjectName("analysisCaption");
+    name->setVisible(!analysisSnapshotStale);
+    name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    name->setToolTip(caption);
+    row->addWidget(name, 1);
+    auto *warning = new QLabel(tr("Layout modified. Results may be outdated."));
+    warning->setObjectName("analysisWarning");
+    warning->setToolTip(caption);
+    warning->setWordWrap(true);
+    warning->setVisible(analysisSnapshotStale);
+    row->addWidget(warning, 1);
+    auto *rerun = new QAction(tr("Run Again"), window);
+    rerun->setObjectName("rerunAnalysis");
+    if (engine == energyAnalysisAction) {
+        connect(rerun, &QAction::triggered, this, [this, options = energySettings] {
+            configureEnergyAnalysis(options);
+        });
+    } else {
+        connect(rerun, &QAction::triggered, engine, &QAction::trigger);
+    }
+    auto *button = new QToolButton(bar);
+    button->setDefaultAction(rerun);
+    row->addWidget(button);
+    if (auto *viewer = qobject_cast<WaveformWindow *>(window))
+        viewer->setRunBar(bar);
+    else
+        layout->insertWidget(0, bar);
+
+    // Retain a bounded set of real views, including cursor positions and zoom.
+    // Each window is owned by this tab. Closing it hides the view until reopened.
+    constexpr int retainedRuns = 3;
+    if (!history.results.isEmpty()) history.results.first().window->hide();
+    if (history.results.size() == retainedRuns) {
+        auto *oldest = history.results.takeLast().window;
+        oldest->hide();
+        oldest->deleteLater();
+        delete history.menu->actions().last();
+    }
+    history.results.prepend({window, warning, rerun});
+    auto *entry = new QAction(caption, history.menu);
+    history.menu->insertAction(history.menu->actions().value(0), entry);
+    connect(entry, &QAction::triggered, window, [window] {
+        if (window->isMinimized())
+            window->setWindowState(window->windowState() & ~Qt::WindowMinimized);
+        window->show();
+        window->raise();
+        window->activateWindow();
+    });
+    updateAnalysisMenus();
+    // A successful run opens the same window that its history action restores.
+    entry->trigger();
+}
+
 void MainWindow::onSimulationFinished(const QString &outputFileName)
 {
-    auto *viewer = new WaveformWindow(nullptr, outputFileName);
-    viewer->setAttribute(Qt::WA_DeleteOnClose);
-    viewer->show();
+    if (!analysisForCurrentDesign) return;
+    auto *window = new WaveformWindow(this, outputFileName);
+    addAnalysisResult(waveformHistory, window,
+                      qobject_cast<QVBoxLayout *>(window->centralWidget()->layout()), simulationEngine);
 }
 
 void MainWindow::onSimulationFailed(const QString &message)
@@ -869,13 +980,18 @@ QString MainWindow::createAnalysisSnapshot(QString &sourceFileName)
 
 void MainWindow::slotEnergyAnalysis()
 {
+    configureEnergyAnalysis(energySettings);
+}
+
+void MainWindow::configureEnergyAnalysis(const EnergySettings &initial)
+{
     const auto cells = currentSceneCellCount();
     if (!cells) {
         QMessageBox::warning(this, tr("Energy Analysis"), tr("Place QCA cells or map a layout first."));
         return;
     }
     const QString displayName = curFile.isEmpty() || curFile == tr("Unnamed") ? tr("Untitled") : curFile;
-    EnergySettingsDialog settings(displayName, int(cells), energySettings, this);
+    EnergySettingsDialog settings(displayName, int(cells), initial, this);
     if (settings.exec() != QDialog::Accepted) return;
     energySettings = settings.settings();
 
@@ -887,11 +1003,24 @@ void MainWindow::slotEnergyAnalysis()
 
 void MainWindow::onEnergyAnalysisFinished(const EnergyReport &report)
 {
-    printToStatusBar(report.message);
+    if (!analysisForCurrentDesign) return;
+    analysisTitle = tr("%1 ps period · %2 cycles").arg(energySettings.clockPeriodPs).arg(energySettings.cycles);
     auto *dialog = new EnergyResultsDialog(report, this);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    connect(dialog, &EnergyResultsDialog::waveformRequested, this, &MainWindow::onSimulationFinished);
-    dialog->show();
+    addAnalysisResult(energyHistory, dialog, qobject_cast<QVBoxLayout *>(dialog->layout()), energyAnalysisAction);
+    connect(dialog, &EnergyResultsDialog::waveformRequested, dialog,
+            [dialog, result = energyHistory.results.first(), output = report.waveformFile](const QString &path) {
+        auto *viewer = new WaveformWindow(dialog, path);
+        // Exports belong beside the published run, outside the history cache.
+        viewer->setWindowFilePath(output);
+        viewer->setAttribute(Qt::WA_DeleteOnClose);
+        auto *warning = new QLabel(result.warning->text());
+        warning->setObjectName("analysisWarning");
+        warning->setWordWrap(true);
+        auto *layout = qobject_cast<QVBoxLayout *>(viewer->centralWidget()->layout());
+        layout->insertWidget(0, warning);
+        warning->setVisible(!result.warning->isHidden());
+        viewer->show();
+    });
 }
 
 void MainWindow::onEnergyAnalysisFailed(const QString &message)

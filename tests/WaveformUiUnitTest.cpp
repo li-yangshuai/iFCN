@@ -1,4 +1,5 @@
 #include "ui/widgets/waveformwindow.h"
+#include "ui/UiScale.h"
 
 #include <QAbstractScrollArea>
 #include <QAction>
@@ -10,9 +11,12 @@
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QMenu>
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QToolButton>
+#include <QTreeWidget>
 #include <QXmlStreamReader>
 #include <cassert>
 
@@ -142,7 +146,11 @@ int main(int argc, char **argv)
     auto *b = window.findChild<QSpinBox *>("cursorB");
     auto *search = window.findChild<QLineEdit *>("waveSearch");
     auto *format = window.findChild<QComboBox *>("waveFormat");
+    auto *parameters = window.findChild<QTreeWidget *>("waveParameters");
+    auto *toggle = window.findChild<QToolButton *>("waveParametersButton");
     assert(canvas && a && b && search && format);
+    assert(parameters && parameters->isVisible() && toggle && toggle->isChecked());
+    assert(parameters->topLevelItem(0)->child(0)->text(1) == "128");
     const auto metric = [canvas](const char *name) {
         const auto value = canvas->property(name);
         assert(value.isValid());
@@ -236,6 +244,10 @@ int main(int argc, char **argv)
     writeFile(next, fixture(40));
     QString error;
     assert(window.loadFile(next, &error));
+    assert(parameters->topLevelItem(0)->child(0)->text(1) == "40");
+    QMenu recent;
+    WaveformWindow::populateRecentFiles(&recent);
+    assert(recent.actions().size() == 2 && recent.actions().first()->statusTip() == next);
     assert(window.traceCount() == 3 && metric("visibleTraceCount") == 3);
     assert(metric("firstSample") == 0 && metric("lastSample") == 39);
     assert(a->maximum() == 39 && b->maximum() == 39);
@@ -261,9 +273,18 @@ int main(int argc, char **argv)
     assert(a->value() == 32);
     assert(window.loadFile(first, &error));
     assert(metric("lastSample") == 127 && window.traceCount() == 3);
-    window.resize(640, 480);
+    UiScale::initialize();
+    UiScale::setAppearance("dark", 150);
     QApplication::processEvents();
-    assert(format->isVisible());
+    for (const QSize size : {QSize(640, 480), QSize(480, 320)}) {
+        window.resize(size);
+        QApplication::processEvents();
+        assert(window.size() == size);
+        assert(format->isVisible() && !parameters->isVisible());
+    }
+    toggle->click();
+    assert(parameters->isVisible());
+    toggle->click();
     const auto single = dir.filePath("one sample.rst");
     auto sample = fixture(1);
     sample.replace("data_labels=result", "data_labels=a");

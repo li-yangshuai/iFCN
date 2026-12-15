@@ -13,6 +13,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
@@ -28,6 +29,25 @@ QAction *command(MainWindow &editor, const char *shortcut)
     for (auto *action : editor.findChildren<QAction *>())
         if (action->shortcut() == QKeySequence(shortcut) && action->isEnabled()) return action;
     qFatal("Missing action %s", shortcut);
+}
+
+QMenu *topMenu(TabbedMainWindow &host, const char *name, const char *title)
+{
+    for (auto *action : host.menuBar()->actions()) {
+        auto *menu = action->menu();
+        if (menu && menu->objectName() == name) {
+            assert(menu->title() == title);
+            return menu;
+        }
+    }
+    qFatal("Missing top-level menu %s", name);
+}
+
+QAction *menuAction(QMenu *menu, const char *title)
+{
+    for (auto *action : menu->actions())
+        if (action->text().remove('&') == title) return action;
+    qFatal("Missing action %s in %s", title, qPrintable(menu->title()));
 }
 
 template<class Predicate>
@@ -122,7 +142,20 @@ int main(int argc, char **argv)
     host.show();
     QApplication::processEvents();
     auto *scene = editor->scene;
-    auto *run = command(*editor, "Ctrl+B");
+    auto *simMenu = topMenu(host, "simulationMenu", "&Simulation");
+    auto *energyMenu = topMenu(host, "energyMenu", "E&nergy Analysis");
+    auto *run = menuAction(simMenu, "Start Bistable Simulation");
+    auto *runEnergy = menuAction(energyMenu, "Start Energy Analysis…");
+    assert(run == command(*editor, "Ctrl+B") && runEnergy == command(*editor, "Ctrl+E"));
+    assert(!simMenu->actions().contains(runEnergy) && !energyMenu->actions().contains(run));
+    auto *waveAction = menuAction(simMenu, "Simulation Waveform");
+    auto *energyAction = menuAction(energyMenu, "Energy Results");
+    assert(waveAction->objectName() == "showSimulationResults" && !waveAction->isEnabled());
+    assert(energyAction->objectName() == "showEnergyResults" && !energyAction->isEnabled());
+    auto *toolbar = editor->findChild<QToolBar *>("workspaceToolBar");
+    assert(toolbar && !toolbar->findChild<QToolButton *>("analysisButton"));
+    for (auto *item : {run, runEnergy, waveAction, energyAction})
+        assert(!toolbar->actions().contains(item) && !toolbar->widgetForAction(item));
     const QString original = editor->currentFilePath();
     QString expected;
     QTimer warnings;
@@ -144,6 +177,7 @@ int main(int argc, char **argv)
     expected = "output cell";
     run->trigger();
     waitFor("missing output warning", [&] { return expected.isEmpty() && noSnapshot(); });
+    assert(!waveAction->isEnabled() && !energyAction->isEnabled());
     assert(root.entryList({"*.rst"}, QDir::Files).isEmpty());
 
     for (int i = 1; i < 7; ++i) place(scene, i, CellType::NormalCell);
@@ -156,6 +190,7 @@ int main(int argc, char **argv)
     };
     unchanged();
     run->trigger();
+    assert(!run->isEnabled() && !runEnergy->isEnabled());
     WaveformWindow *viewer = nullptr;
     waitFor("unsaved simulation", [&] {
         for (auto *widget : QApplication::topLevelWidgets())
@@ -164,7 +199,19 @@ int main(int argc, char **argv)
     });
     assert(viewer->traceCount() == 6);
     const auto wave = singleFile(root, "*.rst");
+    auto *status = editor->customStatusBar->findChild<QLabel *>("latestStatusMessage");
+    // The rendered line may be elided on small screens. Its tooltip retains the full path.
+    assert(status && QDir::fromNativeSeparators(status->toolTip()).contains(wave));
+    assert(viewer->windowFilePath() == wave);
     checkWire(wave);
+    viewer->close();
+    assert(waveAction->isEnabled() && !energyAction->isEnabled());
+    assert(menuAction(simMenu, "Run Again")->isEnabled());
+    waveAction->trigger();
+    assert(viewer->isVisible() && viewer->isWindow());
+    viewer->showMinimized();
+    waveAction->trigger();
+    assert(viewer->isVisible() && !viewer->isMinimized());
     viewer->close();
     unchanged();
 
@@ -179,7 +226,9 @@ int main(int argc, char **argv)
     for (const auto *shortcut : {"Ctrl+Alt+B", "Ctrl+Shift+C", "Ctrl+Alt+C"}) {
         const auto oldFiles = root.entryList({"*.rst"}, QDir::Files);
         viewer = nullptr;
-        command(*editor, shortcut)->trigger();
+        auto *engine = command(*editor, shortcut);
+        assert(simMenu->actions().contains(engine));
+        engine->trigger();
         waitFor(shortcut, [&] {
             for (auto *widget : QApplication::topLevelWidgets()) {
                 if (auto *window = qobject_cast<WaveformWindow *>(widget))
@@ -191,6 +240,7 @@ int main(int argc, char **argv)
         for (const auto &name : oldFiles) added.removeAll(name);
         assert(added.size() == 1 && viewer->traceCount() == 6);
         const auto path = root.filePath(added.first());
+        assert(QDir::fromNativeSeparators(status->toolTip()).contains(path));
         if (QByteArray(shortcut) == "Ctrl+Shift+C") {
             WaveformData coherence;
             assert(coherence.load(path) && coherence.traces[1].minimum < -0.5 &&
@@ -203,6 +253,15 @@ int main(int argc, char **argv)
         unchanged();
     }
 
+    auto *history = editor->findChild<QMenu *>("showSimulationResultsHistory");
+    assert(history && simMenu->actions().contains(history->menuAction()) && history->actions().size() == 3);
+    assert(menuAction(simMenu, "Open Waveform…")->isEnabled());
+    history->actions().last()->trigger();
+    for (auto *window : editor->findChildren<WaveformWindow *>())
+        if (window->isVisible()) {
+            assert(window != viewer && window->traceCount() == 6);
+            window->close();
+        }
     QTimer::singleShot(0, [] {
         auto *dialog = QApplication::activeModalWidget();
         assert(dialog && !qobject_cast<QFileDialog *>(dialog));
@@ -213,7 +272,7 @@ int main(int argc, char **argv)
         dialog->findChild<QSpinBox *>("energyCycles")->setValue(8);
         dialog->findChild<QPushButton *>("runEnergy")->click();
     });
-    command(*editor, "Ctrl+E")->trigger();
+    runEnergy->trigger();
     QWidget *results = nullptr;
     waitFor("unsaved energy analysis", [&] {
         for (auto *widget : QApplication::topLevelWidgets())
@@ -222,6 +281,7 @@ int main(int argc, char **argv)
     });
     unchanged();
     const auto report = singleFile(root, "*_energy.txt");
+    assert(QDir::fromNativeSeparators(status->toolTip()).contains(report));
     QFile file(report);
     assert(file.open(QIODevice::ReadOnly));
     const auto bytes = file.readAll();
@@ -236,6 +296,19 @@ int main(int argc, char **argv)
     assert(std::isfinite(value) && value > 0);
     qInfo("Manual wire, 8 cells, estimated bath power %s", qPrintable(power));
     results->close();
+    assert(waveAction->isEnabled() && energyAction->isEnabled());
+    assert(menuAction(energyMenu, "Run Again")->isEnabled());
+    auto *energyHistory = editor->findChild<QMenu *>("showEnergyResultsHistory");
+    assert(energyHistory && energyMenu->actions().contains(energyHistory->menuAction()));
+    assert(energyHistory->actions().size() == 1);
+    energyAction->trigger();
+    assert(results->isVisible() && !viewer->isVisible());
+    assert(results->findChild<QLabel *>("estimatedBathPower")->text() == power);
+    results->close();
+    waveAction->trigger();
+    assert(viewer->isVisible() && !results->isVisible());
+    viewer->close();
+    unchanged();
 
     // Only save the design after both analyses to exercise the unsaved path.
     const auto qca = root.filePath("wire.qca");
@@ -247,6 +320,10 @@ int main(int argc, char **argv)
     });
     command(*editor, "Ctrl+S")->trigger();
     assert(!editor->isWindowModified() && editor->currentFilePath() == qca);
+    assert(waveAction->isEnabled() && energyAction->isEnabled());
+    auto *waveWarning = viewer->findChild<QLabel *>("analysisWarning");
+    auto *energyWarning = results->findChild<QLabel *>("analysisWarning");
+    assert(waveWarning && waveWarning->isHidden() && energyWarning && energyWarning->isHidden());
     QFile saved(qca);
     assert(saved.open(QIODevice::ReadOnly) && saved.readAll().count("[TYPE:QCADCell]") == 8);
     const QString exportDir = qEnvironmentVariable("IFCN_FLOW_EXPORT_DIR");
@@ -268,12 +345,23 @@ int main(int argc, char **argv)
 
     // Reload the saved wire, force a failed waveform publication, and retry
     // via the vector editor. Only the successful retry may open a viewer.
+    editor->slotAddLayer();
+    waveAction->trigger();
+    energyAction->trigger();
+    assert(waveWarning->isVisible() && energyWarning->isVisible());
+    viewer->close();
+    results->close();
     auto *reopened = host.openFileInNewTab(qca);
     assert(reopened && !reopened->isWindowModified());
+    auto *reopenedSim = topMenu(host, "simulationMenu", "&Simulation");
+    auto *reopenedEnergy = topMenu(host, "energyMenu", "E&nergy Analysis");
+    assert(reopenedSim != simMenu && reopenedEnergy != energyMenu);
+    auto *last = menuAction(reopenedSim, "Simulation Waveform");
+    assert(!last->isEnabled() && !menuAction(reopenedEnergy, "Energy Results")->isEnabled());
     const auto savedWave = root.filePath("wire.rst");
     assert(root.mkdir("wire.rst"));
     expected = "Cannot write";
-    command(*reopened, "Ctrl+B")->trigger();
+    menuAction(reopenedSim, "Start Bistable Simulation")->trigger();
     waitFor("waveform write error", [&] { return expected.isEmpty() && noSnapshot(); });
     assert(QFileInfo(savedWave).isDir() && root.rmdir("wire.rst"));
     for (auto *widget : QApplication::topLevelWidgets())
@@ -283,7 +371,9 @@ int main(int argc, char **argv)
     assert(vectors.open(QIODevice::WriteOnly));
     vectors.write("A\n1\n0\n1\n0\n");
     vectors.close();
-    command(*reopened, "Ctrl+F")->trigger();
+    auto *vectorsAction = command(*reopened, "Ctrl+F");
+    assert(reopenedSim->actions().contains(vectorsAction));
+    vectorsAction->trigger();
     Typewindow *table = nullptr;
     for (auto *widget : QApplication::topLevelWidgets())
         if (auto *window = qobject_cast<Typewindow *>(widget)) table = window;
@@ -292,12 +382,10 @@ int main(int argc, char **argv)
     assert(model->rowCount() == 1 && model->columnCount() == 6);
     assert(model->index(0, 0).data().toString() == "A");
     table->close();
-    QAction *selective = nullptr;
-    for (auto *menu : reopened->findChildren<QMenu *>())
-        for (auto *action : menu->actions())
-            if (action->shortcut() == QKeySequence("Ctrl+G")) selective = action;
-    assert(selective);
+    auto *selective = command(*reopened, "Ctrl+G");
+    assert(reopenedSim->actions().contains(selective));
     selective->trigger();
+    reopened->slotAddLayer(); // Edit during computation, before publishing the first result.
     viewer = nullptr;
     waitFor("selective simulation", [&] {
         for (auto *widget : QApplication::topLevelWidgets())
@@ -309,6 +397,42 @@ int main(int argc, char **argv)
     assert(selectiveWave.load(savedWave) && selectiveWave.samples == 12800);
     const auto &stimulus = selectiveWave.traces.front();
     assert(stimulus.name == "A" && stimulus.values[800] > 0.5 && stimulus.values[4000] < -0.5);
+    assert(viewer->findChild<QLabel *>("analysisWarning")->isVisible());
+    auto *rerun = viewer->findChild<QAction *>("rerunAnalysis");
+    assert(rerun && rerun->isEnabled());
     viewer->close();
+    auto *runAgain = menuAction(reopenedSim, "Run Again");
+    assert(runAgain->isEnabled());
+    runAgain->trigger();
+    assert(!runAgain->isEnabled() && !rerun->isEnabled());
+    viewer = nullptr;
+    waitFor("rerun with current layout", [&] {
+        for (auto *window : reopened->findChildren<WaveformWindow *>())
+            if (window->isVisible()) viewer = window;
+        return viewer && noSnapshot();
+    });
+    assert(viewer->findChild<QLabel *>("analysisWarning")->isHidden());
+    assert(selectiveWave.load(savedWave) && selectiveWave.traces.front().values[800] > 0.5);
+    viewer->close();
+    // A failed retry must leave the last successful waveform available.
+    assert(last->isEnabled() && QFile::rename(savedWave, root.filePath("previous.rst")));
+    assert(root.mkdir("wire.rst"));
+    expected = "Cannot write";
+    viewer->findChild<QAction *>("rerunAnalysis")->trigger();
+    waitFor("failed retry", [&] { return expected.isEmpty() && noSnapshot(); });
+    last->trigger();
+    assert(viewer->isVisible() && viewer->traceCount() == 6);
+    viewer->close();
+    QFile broken(root.filePath("broken.qca"));
+    assert(broken.open(QIODevice::WriteOnly));
+    broken.write("invalid design");
+    broken.close();
+    reopened->loadFile(broken.fileName(), false);
+    assert(reopened->isWindowModified() && reopened->currentFilePath() == qca);
+    assert(last->text() == "Simulation Waveform" && reopened->layers.size() == 2);
+    reopened->loadFile(qca);
+    assert(reopened->layers.size() == 1 && reopened->layers.first().size() == 8);
+    assert(!last->isEnabled() && last->text() == "Simulation Waveform");
+    assert(reopened->findChild<QMenu *>("showSimulationResultsHistory")->isEmpty());
     assert(!reopened->isWindowModified());
 }

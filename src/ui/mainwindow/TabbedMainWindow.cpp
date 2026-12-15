@@ -1,4 +1,5 @@
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/mainwindow/WindowMenuBar.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/DesignFile.h"
 #include <QApplication>
@@ -36,6 +37,9 @@ const QScreen *screenForWidget(const QWidget *widget)
 QSize initialMainWindowSize(const QScreen *screen)
 {
     const QSize available = screen ? screen->availableGeometry().size() : QSize(1440, 900);
+    // Avoid losing an extra panel's worth of space on a small laptop.
+    if (available.width() <= 1024 || available.height() <= 640)
+        return available - QSize(8, 12);
     return QSize(qMin(UiScale::px(1560), qRound(available.width() * 0.90)),
                  qMin(UiScale::px(980), qRound(available.height() * 0.88)));
 }
@@ -58,9 +62,13 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(tr("iFCN — FCN/QCA Layout Designer"));
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
+    setMenuBar(new WindowMenuBar(this));
+#endif
     auto *logo = new QLabel(menuBar());
     logo->setObjectName("applicationLogo");
     logo->setAlignment(Qt::AlignCenter);
+    logo->setAttribute(Qt::WA_TransparentForMouseEvents);
     logo->setAccessibleName("iFCN");
     menuBar()->setCornerWidget(logo, Qt::TopLeftCorner);
     tabWidget = new QTabWidget(this);
@@ -99,24 +107,31 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
     const QScreen *targetScreen = screenForWidget(this);
     const QSize initialSize = initialMainWindowSize(targetScreen);
     resize(initialSize);
-    setMinimumSize(qMin(620, initialSize.width()), qMin(400, initialSize.height()));
+    setMinimumSize(qMin(480, initialSize.width()), qMin(320, initialSize.height()));
     centerWindowOnScreen(this, targetScreen);
     UiScale::onChanged(this, [this] { updateWindowFont(); });
 }
 
 void TabbedMainWindow::updateWindowFont()
 {
-    const int scale = UiScale::workspacePercent(width());
+    const int scale = UiScale::workspacePercent(size());
     const auto text = UiScale::uiFont(scale);
-    const bool compact = scale != UiScale::percent();
+    const bool compact = scale != UiScale::percent() || width() < 900 || height() < 550;
     auto *logo = qobject_cast<QLabel *>(menuBar()->cornerWidget(Qt::TopLeftCorner));
-    const int side = UiScale::px(compact ? 21 : 26, scale);
-    const int height = side + UiScale::px(compact ? 2 : 6, scale);
-    if (logo && logo->height() != height) {
-        logo->setFixedSize(UiScale::px(compact ? 30 : 42, scale), height);
+    const int side = UiScale::px(compact ? 15 : 18, scale);
+    const int height = UiScale::px(compact ? 23 : 32, scale);
+    const QSize logoSlot(UiScale::px(compact ? 22 : 28, scale), height);
+    if (logo && logo->size() != logoSlot) {
+        logo->setFixedSize(logoSlot);
         logo->setPixmap(QIcon(":/icons/ifcn-small.png").pixmap(QSize(side, side)));
     }
-    const auto menuStyle = compact ? UiScale::style("QMenuBar::item { padding: 4px 10px; }", scale) : QString();
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
+    static_cast<WindowMenuBar *>(menuBar())->fitControls(height, scale);
+#endif
+    const int vertical = qMax(2, (height - QFontMetrics(text).height()) / 2);
+    const int horizontal = UiScale::px(width() < 540 ? 2 : width() < 700 ? 5 : 10, scale);
+    const auto menuStyle = QStringLiteral("QMenuBar::item { padding: %1px %2px; }")
+                               .arg(vertical).arg(horizontal);
     const auto tabStyle = compact ? UiScale::style(
         "QTabBar::tab { padding: 5px 12px; }"
         "QTabBar::close-button { width: 14px; height: 14px; }", scale) : QString();
@@ -285,6 +300,7 @@ void TabbedMainWindow::centerPopupWidget(QWidget *popup) const
 MainWindow *TabbedMainWindow::addEditorTab(const QString &title)
 {
     MainWindow *editor = new MainWindow(tabWidget);
+    editor->disableStartupRestore();
     editor->setTabHost(this);
     editor->menuBar()->hide();
 
@@ -312,7 +328,6 @@ MainWindow *TabbedMainWindow::openFileInNewTab(const QString &fileName, bool for
     }
 
     MainWindow *editor = addEditorTab(tr("Untitled"));
-    editor->disableStartupRestore();
     if (forceGateLevelMapping && QFileInfo(fileName).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0) {
         editor->mapIfcnFile(fileName);
     } else {
@@ -329,7 +344,6 @@ MainWindow *TabbedMainWindow::openVerilogSourceInNewTab(const QString &sourceTex
     MainWindow *editor = addEditorTab(sourceName.isEmpty()
         ? tr("Verilog Source")
         : sourceName);
-    editor->disableStartupRestore();
     editor->setVerilogSourceContent(sourceText, sourcePath);
     return editor;
 }

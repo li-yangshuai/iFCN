@@ -18,6 +18,7 @@ int percent();
 int defaultPercent(QSize available);
 void setPercent(int value);
 int workspacePercent(int windowWidth);
+int workspacePercent(QSize available);
 int px(int value, int scale = percent());
 QFont font(int pointSize, int scale = percent());
 QFont uiFont(int scale = percent());

@@ -16,11 +16,13 @@ macOS 版仅含原生算法，未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python
 
 从 **v0.10** 起，选择 **Help → Check for Updates…** 可检查 GitHub 上的新稳定版。若有适合本机的更新，先保存电路，再点击 **Download and Install**。安装版会自动下载、校验 SHA-256 并安装。Ubuntu 需要系统授权，macOS 需要安装目录的写入权限。便携版需手动完成安装。
 
+通过 **Help → Contact Us…** 可在 [GitHub Issues](https://github.com/li-yangshuai/iFCN/issues) 上反馈问题或提出建议。内容提交后会公开。
+
 ## 试跑 XOR2
 
 1. 用 **File → Open** 打开 [XOR2 网表](benchmarks/TOY/xor2_demo.v)，点击 **Place & Route**。
 2. 在 **Combinational** 中选择 **Heuristic (GA+A\*)**，保留 **Automatic**，选择 **USE** 并点击 **Run layout**。
-3. 也可直接打开[现成的 XOR2 版图](results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn)。用 **Simulation → Start Bistable Simulation** 查看波形，再用 **Simulation → Energy Analysis** 查看逐周期能量与平均功率。
+3. 也可直接打开[现成的 XOR2 版图](results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn)。用 **Simulation → Start Bistable Simulation** 查看波形，再用 **Energy Analysis → Start Energy Analysis…** 查看逐周期能量与平均功率。两项运行完成后都会自动弹出结果窗口，状态栏显示文件路径。
 
 ![iFCN 布局布线界面和组合电路算法](doc/images/layout-start.png)
 
@@ -50,12 +52,16 @@ cmake --build build -j2
 
 ## 参考文献
 
-在 **Help → Algorithm References…** 中可复制引用和 BibTeX。
+在 **Help → Algorithm References…** 中可按时间线查看各项工作的贡献和源码，复制引用和 BibTeX。
 
 | 方法 | 论文 | DOI |
 | --- | --- | --- |
+| [功耗分析](src/power/EnergyAnalysis.hpp) | QCADesigner-E, 2018 | [10.1109/TCAD.2018.2789782](https://doi.org/10.1109/TCAD.2018.2789782) |
+| [仿真对象模型](src/simulation/Model.hpp) | Electronics Letters 55(24), 1286–1288, 2019 | [10.1049/el.2019.1861](https://doi.org/10.1049/el.2019.1861) |
+| [Spars（iFCN 前身）](https://wdzxy.hfut.edu.cn/2022/0828/c11308a282182/page.htm) | TCAS-II 68(4), 1233–1237, 2021 | [10.1109/TCSII.2020.3039532](https://doi.org/10.1109/TCSII.2020.3039532) |
 | [GA+A\*](src/layout/algorithms/genetic.cpp) | TCAS-I 69(11), 4619–4631, 2022 | [10.1109/TCSI.2022.3197450](https://doi.org/10.1109/TCSI.2022.3197450) |
 | [iFCN](src/layout/algorithms/irregularLayout.cpp) | TCAS-I 73(2), 1196–1208, 2026（2025 年在线发表） | [10.1109/TCSI.2025.3599115](https://doi.org/10.1109/TCSI.2025.3599115) |
+| [元胞级映射](src/mapping/mapping.cpp) | International Journal of Electronics 113(8), 1492–1517, 2026 | [10.1080/00207217.2026.2630811](https://doi.org/10.1080/00207217.2026.2630811) |
 | [时序电路](src/layout/ifcn_paper_cyclic_pnr.cpp) | IJCTA, 2026 | [10.1002/cta.70724](https://doi.org/10.1002/cta.70724) |
 
 iFCN 原创源码采用 [MIT 许可证](LICENSE)，完整图形界面程序按 [GPL-3.0-or-later](src/packaging/GPL-3.0.txt) 分发。另见[第三方声明](NOTICE)。

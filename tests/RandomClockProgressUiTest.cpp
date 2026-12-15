@@ -103,7 +103,11 @@ int main(int argc, char **argv)
     host.resize(1280, 750);
     UiScale::setPercent(100);
     QApplication::processEvents();
-    assert(editor->verilogSourceDock->isVisible());
+    assert(editor->verilogSourceDock->isHidden());
+    assert(editor->circuitSchematicDock->isVisible() && editor->layoutInfoDock->isVisible());
+    assert(editor->view->width() > host.width() / 2);
+    editor->findChild<QAction *>("panel_source")->trigger();
+    assert(editor->verilogSourceDock->isVisible() && editor->verilogSourceContent() == code->toPlainText());
     // Closing a tab mid-search must stop its worker without applying a result.
     auto *other = host.openFileInNewTab(source.fileName());
     other->layoutHandler()->runLayout(source.fileName(), options);

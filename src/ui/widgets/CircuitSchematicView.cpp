@@ -802,7 +802,7 @@ CircuitSchematicView::CircuitSchematicView(QWidget *parent)
 void CircuitSchematicView::setCircuit(const QString &circuitName,
                                       const QVector<NodeRecord> &nodes,
                                       const QVector<EdgeRecord> &edges,
-                                      const QVector<ClockRecord> &clockGrid)
+                                      const QVector<ClockRecord> &clockGrid, bool logicOnly)
 {
     Q_UNUSED(circuitName);
     clearCircuit();
@@ -836,6 +836,7 @@ void CircuitSchematicView::setCircuit(const QString &circuitName,
         return (static_cast<quint64>(ux) << 32) | uy;
     };
     auto addClockCell = [&](const QPoint &gridPos, int phase) {
+        if (logicOnly) return;
         const quint64 key = packGridCoord(gridPos);
         if (drawnClockCells.contains(key)) {
             return;

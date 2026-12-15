@@ -62,6 +62,9 @@ void checkVersions()
     assert(parse(release("v0.11"), result, "0.10.0") == Status::Available);
     assert(result.version == "0.11.0");
     assert(parse(release("v0.11"), result, "0.11.0") == Status::Current);
+    assert(parse(release("v0.11.1"), result, "0.11.0") == Status::Available);
+    assert(result.version == "0.11.1");
+    assert(parse(release("v0.11.1"), result, "0.11.1") == Status::Current);
     assert(parse(stable, result, "0.9.9", {}) == Status::Unavailable);
     assert(parse(stable, result, "0.9.9", "iFCN-ubuntu-24.04-amd64.deb") == Status::Unavailable);
     auto empty = stable;

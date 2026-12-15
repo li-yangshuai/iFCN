@@ -4,16 +4,20 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QLabel>
 #include <QMenu>
+#include <QMenuBar>
+#include <QPushButton>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 #include <cassert>
 
 class LinkReceiver final : public QObject
@@ -69,7 +73,29 @@ void checkReferences(QDialog *dialog)
         if (label->text().contains("2DDWave-LGD Max") && label->text().contains("Input sync"))
             hasLgdGuide = true;
     assert(hasLgdGuide);
-    const QStringList dois = {"10.1109/TCSI.2022.3197450", "10.1109/TCSI.2025.3599115", "10.1002/cta.70724"};
+    const QStringList dois = {"10.1109/TCSI.2022.3197450", "10.1109/TCSI.2025.3599115", "10.1002/cta.70724",
+                              "10.1080/00207217.2026.2630811", "10.1049/el.2019.1861",
+                              "10.1109/TNANO.2003.820815", "10.1109/TCAD.2018.2789782", "10.1063/1.1421217",
+                              "10.1109/TCSII.2020.3039532"};
+    auto *jump = dialog->findChild<QComboBox *>("referenceNavigator");
+    const QStringList methods = {"Energy dissipation model", "QCA simulation", "Energy analysis",
+        "Simulation object model", "Simulation framework", "Spars", "Heuristic (GA+A*)", "iFCN",
+        "Cell-level mapping", "Sequential circuits", "2DDWave-LGD"};
+    assert(jump && jump->count() == methods.size());
+    const auto headings = dialog->findChildren<QLabel *>("method");
+    assert(headings.size() == methods.size());
+    for (int i = 0; i < methods.size(); ++i) {
+        assert(jump->itemText(i).endsWith(methods[i]));
+        assert(headings[i]->text() == jump->itemText(i));
+        assert(headings[i]->text().left(4).toInt() >= 2002);
+        if (i) assert(jump->itemText(i).left(4) >= jump->itemText(i-1).left(4));
+    }
+    assert(jump->itemText(5) == "2021 · Spars" && jump->itemText(7) == "2025 · iFCN");
+    assert(jump->itemText(10) == "2026 · 2DDWave-LGD");
+    assert(dialog->findChildren<QLabel *>("keywords").size() == methods.size());
+    assert(dialog->findChildren<QLabel *>("contribution").size() == methods.size());
+    for (const auto *label : dialog->findChildren<QLabel *>())
+        assert(!label->text().contains("TCAS-I") && !label->text().contains("IJCTA"));
     for (int i = 0; i < dois.size(); ++i) {
         assert(links.contains("https://doi.org/" + dois[i]));
         const auto citation = copyText(dialog, QString("copyCitation%1").arg(i));
@@ -83,18 +109,67 @@ void checkReferences(QDialog *dialog)
             assert(bib.contains("number = {2}") && bib.contains("pages = {1196--1208}"));
             assert(!bib.contains("early access", Qt::CaseInsensitive));
         }
+        if (i == 3) assert(citation.startsWith("Xiansheng Tong") && bib.contains("1492--1517"));
+        if (i == 4) assert(citation.startsWith("Fei Peng") && bib.contains("1286--1288"));
+        if (i == 6) assert(bib.contains("Sill Torres, Frank"));
+        if (i == 7) assert(citation.startsWith("John Timler and Craig S. Lent"));
+        if (i == 8) assert(citation.contains("Spars") && bib.contains("1233--1237"));
     }
+    const auto article = copyText(dialog, "copyBibTeX9");
+    assert(article.contains("url = {https://mc.spacejournal.cn/") && !article.contains("doi ="));
+    assert(copyText(dialog, "copyCitation9").startsWith("Zhen-jie Xiao"));
     for (const auto *label : dialog->findChildren<QLabel *>())
         assert(!label->text().contains("early access", Qt::CaseInsensitive));
     const QString repo = "https://github.com/li-yangshuai/iFCN";
     assert(links.contains(repo));
     for (const QString file : {"genetic.cpp", "astar.cpp", "irregularLayout.cpp", "GateLevelMapping.cpp",
-                               "ifcn_paper_cyclic_pnr.cpp", "globalPhaseSolver.cpp"}) {
+                               "ifcn_paper_cyclic_pnr.cpp", "globalPhaseSolver.cpp", "mapping.cpp",
+                               "Model.hpp", "Simulation.hpp", "AcceleratedBistable.hpp", "AcceleratedCoherence.hpp",
+                               "EnergyAnalysis.hpp"}) {
         bool found = false;
         for (const auto &url : links)
             if (url.startsWith(repo + "/blob/") && url.endsWith("/" + file)) found = true;
         assert(found);
     }
+}
+
+void checkContactUs(QAction *action)
+{
+    LinkReceiver receiver;
+    QDesktopServices::setUrlHandler("https", &receiver, "capture");
+    bool opened = false;
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        assert(dialog && dialog->objectName() == "contactUsDialog" && dialog->isVisible());
+        assert(receiver.opened.isEmpty());
+        const QString issues = "https://github.com/li-yangshuai/iFCN/issues";
+        const auto checkDraft = [&](const QString &name, const QString &prefix) {
+            auto *button = dialog->findChild<QPushButton *>(name);
+            assert(button && button->isVisible() && button->isEnabled());
+            receiver.opened.clear();
+            button->click();
+            assert(dialog->isVisible());
+            assert(receiver.opened.adjusted(QUrl::RemoveQuery) == QUrl(issues + "/new"));
+            const QUrlQuery query(receiver.opened);
+            assert(query.queryItemValue("title", QUrl::FullyDecoded).startsWith(prefix));
+            const auto body = query.queryItemValue("body", QUrl::FullyDecoded);
+            assert(body.contains("iFCN") && body.contains(QApplication::applicationVersion()));
+        };
+        checkDraft("reportBug", "[Bug]");
+        checkDraft("suggestFeature", "[Suggestion]");
+
+        auto *browse = dialog->findChild<QAbstractButton *>("browseIssues");
+        assert(browse && browse->isVisible() && browse->isEnabled());
+        browse->click();
+        assert(receiver.opened == QUrl(issues) && dialog->isVisible());
+        receiver.opened.clear();
+        assert(copyText(dialog, "copyIssuesLink") == issues && receiver.opened.isEmpty());
+        opened = true;
+        dialog->reject();
+    });
+    action->trigger();
+    QDesktopServices::unsetUrlHandler("https");
+    assert(opened);
 }
 }
 
@@ -106,6 +181,7 @@ int main(int argc, char **argv)
     qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
     QApplication app(argc, argv);
     app.setApplicationName("iFCN-references-test");
+    app.setApplicationVersion("9.8.7-test");
     TabbedMainWindow window;
     window.show();
     QApplication::processEvents();
@@ -113,6 +189,7 @@ int main(int argc, char **argv)
     auto *help = editor->findChild<QMenu *>("helpMenu");
     auto *action = editor->findChild<QAction *>("algorithmReferences");
     assert(help && help->title().remove('&') == "Help");
+    assert(window.menuBar()->actions().contains(help->menuAction()));
     assert(action && help->actions().contains(action) && action->isEnabled() && action->isVisible());
     bool opened = false;
     QTimer::singleShot(0, [&] {
@@ -124,6 +201,10 @@ int main(int argc, char **argv)
     });
     action->trigger();
     assert(opened);
+    auto *contact = editor->findChild<QAction *>("contactUs");
+    assert(contact && help->actions().contains(contact) && contact->text() == "Contact Us…");
+    assert(contact->isVisible() && contact->isEnabled());
+    checkContactUs(contact);
 }
 
 #include "AlgorithmReferencesUiUnitTest.moc"

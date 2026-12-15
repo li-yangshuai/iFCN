@@ -188,7 +188,10 @@ void showCenteredMessageBox(QWidget *parent,
     box.exec();
 }
 
-void resetMappedSceneLayers(MainWindow *mainWindow)
+void resetSceneLayers(MainWindow *mainWindow, const QStringList &layerNames = {
+                          QStringLiteral("Main Cell Layer"),
+                          QStringLiteral("second layer"),
+                          QStringLiteral("third layer")})
 {
     if (mainWindow == nullptr || mainWindow->scene == nullptr || mainWindow->layerComboBox == nullptr) {
         return;
@@ -214,11 +217,6 @@ void resetMappedSceneLayers(MainWindow *mainWindow)
         mainWindow->layerComboBox->RemoveItem(mainWindow->layerComboBox->GetNumRows() - 1);
     }
 
-    const QStringList layerNames = {
-        QStringLiteral("Main Cell Layer"),
-        QStringLiteral("second layer"),
-        QStringLiteral("third layer")
-    };
     for (const QString &layerName : layerNames) {
         mainWindow->layerComboBox->AddItem(layerName, true);
         mainWindow->layers.push_back(QVector<QGraphicsItem*>());
@@ -232,6 +230,37 @@ GateLevelMapping::GateLevelMapping(MainWindow *parent)
     : QObject(parent), mainWindow(parent)
 {
     // qDebug() << "[GateLevelMapping] initialized (Qt containers)";
+}
+
+void GateLevelMapping::resetForCellLayout(const QStringList &layerNames)
+{
+    clearMappingData();
+    resetSceneLayers(mainWindow, layerNames);
+}
+
+void GateLevelMapping::clearMappingData()
+{
+    circuitName.clear();
+    nodes.clear();
+    routes.clear();
+    routeIterationDistances.clear();
+    mappedRouteCells.clear();
+    coordPhaseMap.clear();
+    physicalPhaseMap.clear();
+    hasPhysicalPhaseMap = false;
+    exactPhysicalPhaseTrace = false;
+    metadata.clear();
+    primaryOutputs = {};
+    primaryOutputCellNames.clear();
+    currentMappingFilePath.clear();
+    emittedPhysicalSites.clear();
+    phaseCodecPhaseCount = 4;
+    phaseCodecBlockSize = 4;
+    phaseCodecDeclared = false;
+    packedPhasesSeen = false;
+    legacyEncodedPhaseMap = false;
+    mappingMode = MappingMode::Combinational;
+    mappingModeExplicit = false;
 }
 
 bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
@@ -254,25 +283,8 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
     }
 
     QTextStream in(&file);
-    nodes.clear();
-    routes.clear();
-    routeIterationDistances.clear();
-    mappedRouteCells.clear();
-    coordPhaseMap.clear();
-    physicalPhaseMap.clear();
-    hasPhysicalPhaseMap = false;
-    exactPhysicalPhaseTrace = false;
-    metadata.clear();
-    primaryOutputs = {};
-    primaryOutputCellNames.clear();
+    clearMappingData();
     currentMappingFilePath = filePath;
-    phaseCodecPhaseCount = 4;
-    phaseCodecBlockSize = 4;
-    phaseCodecDeclared = false;
-    packedPhasesSeen = false;
-    legacyEncodedPhaseMap = false;
-    mappingMode = MappingMode::Combinational;
-    mappingModeExplicit = false;
 
     bool nodeSection = false;
     bool pathSection = false;
@@ -811,7 +823,7 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
     const bool skipByCellCount = cellCount > 0 && exceedsInteractiveLimit(cellCount, cellLimit);
     const bool skipByArea = cellCount == 0 && layoutArea > 0 && exceedsInteractiveLimit(layoutArea, areaLimit);
     if (skipByCellCount || skipByArea) {
-        resetMappedSceneLayers(mainWindow);
+        resetSceneLayers(mainWindow);
         const QString reason = skipByCellCount
             ? QStringLiteral("cell count %1 exceeds interactive limit %2").arg(cellCount).arg(cellLimit)
             : QStringLiteral("layout area %1 exceeds interactive limit %2").arg(layoutArea).arg(areaLimit);
@@ -831,7 +843,7 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath,
         return true;
     }
 
-    resetMappedSceneLayers(mainWindow);
+    resetSceneLayers(mainWindow);
 
     bool batchStarted = false;
     try {

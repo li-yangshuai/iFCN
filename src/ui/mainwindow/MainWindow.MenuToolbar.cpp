@@ -1,5 +1,6 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/widgets/AlgorithmReferencesDialog.h"
+#include "ui/widgets/ContactUsDialog.h"
 #include "ui/widgets/UpdateDialog.h"
 #include "ui/widgets/LayoutDialog.h"
 #include <QMenuBar>
@@ -34,7 +35,7 @@ QToolButton *createWorkspaceToolButton(QWidget *parent,
 }
 } // namespace
 
-bool MainWindow::prepareSimulationInput()
+bool MainWindow::prepareSimulationInput(QAction *engine)
 {
     if (!currentSceneCellCount()) {
         onSimulationFailed(tr("Place QCA cells or map a layout before starting a simulation."));
@@ -51,6 +52,7 @@ bool MainWindow::prepareSimulationInput()
         return false;
     }
 
+    simulationEngine = engine;
     printToStatusBar(tr("Simulation input snapshot generated from the current canvas."));
     return true;
 }
@@ -135,6 +137,15 @@ void MainWindow::createActions()
             this, &MainWindow::onEnergyAnalysisFailed);
     connect(simulationManager, &SimulationManager::operationStarted,
             customStatusBar, &CustomStatusBar::startOperation);
+    connect(simulationManager, &SimulationManager::operationStarted, this,
+            [this](const QString &title) {
+                analysisForCurrentDesign = true;
+                analysisSnapshotStale = false;
+                analysisTitle = title;
+                setAnalysisBusy(true);
+            });
+    connect(simulationManager, &SimulationManager::operationFinished, this, [this] { setAnalysisBusy(false); });
+    connect(simulationManager, &SimulationManager::operationFailed, this, [this] { setAnalysisBusy(false); });
     connect(simulationManager, &SimulationManager::operationProgress,
             customStatusBar, &CustomStatusBar::updateOperation);
     connect(simulationManager, &SimulationManager::operationFinished,
@@ -154,7 +165,7 @@ void MainWindow::createActions()
     startBistableSimAction->setShortcut(tr("Ctrl+B"));
     startBistableSimAction->setStatusTip(tr("Start Bistable Simulation"));
     connect(startBistableSimAction, &QAction::triggered, this, [this]() {
-        if (prepareSimulationInput()) {
+        if (prepareSimulationInput(startBistableSimAction)) {
             simulationManager->slotBistableSim();
         }
     });
@@ -165,16 +176,16 @@ void MainWindow::createActions()
     startAcceleratedBistableSimAction->setStatusTip(
             tr("Start strict-equivalent accelerated Bistable simulation"));
     connect(startAcceleratedBistableSimAction, &QAction::triggered, this, [this]() {
-        if (prepareSimulationInput()) {
+        if (prepareSimulationInput(startAcceleratedBistableSimAction)) {
             simulationManager->slotAcceleratedBistableSim();
         }
     });
 
-    startCoherenceSimAction = new QAction(tr("&Start Coherence Simulation"), this);
+    startCoherenceSimAction = new QAction(tr("Start Co&herence Simulation"), this);
     startCoherenceSimAction->setShortcut(tr("Ctrl+Shift+C"));
     startCoherenceSimAction->setStatusTip(tr("Start Coherence Simulation"));
     connect(startCoherenceSimAction, &QAction::triggered, this, [this]() {
-        if (prepareSimulationInput()) {
+        if (prepareSimulationInput(startCoherenceSimAction)) {
             simulationManager->slotCoherenceSim();
         }
     });
@@ -185,33 +196,53 @@ void MainWindow::createActions()
     startAcceleratedCoherenceSimAction->setStatusTip(
             tr("Start strict-equivalent accelerated Coherence simulation"));
     connect(startAcceleratedCoherenceSimAction, &QAction::triggered, this, [this]() {
-        if (prepareSimulationInput()) {
+        if (prepareSimulationInput(startAcceleratedCoherenceSimAction)) {
             simulationManager->slotAcceleratedCoherenceSim();
         }
     });
 
-    starBistableSimWithSelectiveAction = new QAction(tr("&Start Bistable With Selective Simulation"));
+    starBistableSimWithSelectiveAction = new QAction(tr("Start &Bistable with Input Vectors"), this);
     starBistableSimWithSelectiveAction->setShortcut(tr("Ctrl+G"));
-    starBistableSimWithSelectiveAction->setStatusTip(tr("Start Bistable With Selective Simulation"));
+    starBistableSimWithSelectiveAction->setStatusTip(tr("Start Bistable with Input Vectors"));
     connect(starBistableSimWithSelectiveAction, &QAction::triggered, this, [this]() {
-        if (prepareSimulationInput()) {
+        if (prepareSimulationInput(starBistableSimWithSelectiveAction)) {
             simulationManager->slotBistableSimWithSelective();
         }
     });
 
-    startCoherenceSimWithSelectiveAction = new QAction(tr("&Start Coherence With Selective Simulation"));
+    startCoherenceSimWithSelectiveAction = new QAction(tr("Start Coherence with &Input Vectors"), this);
     startCoherenceSimWithSelectiveAction->setShortcut(tr("Ctrl+H"));
-    startCoherenceSimWithSelectiveAction->setStatusTip(tr("Start Coherence With Selective Simulation"));
+    startCoherenceSimWithSelectiveAction->setStatusTip(tr("Start Coherence with Input Vectors"));
     connect(startCoherenceSimWithSelectiveAction, &QAction::triggered, this, [this]() {
-        if (prepareSimulationInput()) {
+        if (prepareSimulationInput(startCoherenceSimWithSelectiveAction)) {
             simulationManager->slotCoherenceSimWithSelective();
         }
     });
 
-    energyAnalysisAction = new QAction(tr("&Energy Analysis"), this);
+    energyAnalysisAction = new QAction(tr("&Start Energy Analysis…"), this);
     energyAnalysisAction->setShortcut(tr("Ctrl+E"));
     energyAnalysisAction->setStatusTip(tr("Start Energy Analysis"));
     connect(energyAnalysisAction, &QAction::triggered, this, &MainWindow::slotEnergyAnalysis);
+
+    const auto analysisAction = [this](AnalysisHistory &history, const QString &caption,
+                                      const QString &menuTitle, const QString &name) {
+        auto *action = new QAction(caption, this);
+        action->setObjectName(name);
+        history.menu = new QMenu(menuTitle, this);
+        history.menu->setObjectName(name + "History");
+        history.runAgain = new QAction(tr("Run Again"), this);
+        connect(action, &QAction::triggered, this, [&history] {
+            if (!history.results.isEmpty()) history.menu->actions().first()->trigger();
+        });
+        connect(history.runAgain, &QAction::triggered, this, [&history] {
+            if (!history.results.isEmpty()) history.results.first().rerun->trigger();
+        });
+        return action;
+    };
+    showSimulationResultsAction = analysisAction(waveformHistory, tr("Simulation Waveform"),
+                                                 tr("Simulation History"), "showSimulationResults");
+    showEnergyResultsAction = analysisAction(energyHistory, tr("Energy Results"),
+                                             tr("Energy History"), "showEnergyResults");
 
     SimWithSelective = new QAction(tr("Edit Input &Vectors…"), this);
     SimWithSelective->setShortcut(tr("Ctrl+F"));
@@ -244,12 +275,13 @@ void MainWindow::createActions()
     /******** "clock comboBox" *********/
     clockComboBox = new QComboBox(this);
     clockComboBox->setObjectName("clockPhase");
+    clockComboBox->installEventFilter(this);
     clockComboBox->setToolTip(tr("Clock phase for placement and selected cells"));
     clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock0.png")), tr("Clock0"), 0);
     clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock1.png")), tr("Clock1"), 1);
     clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock2.png")), tr("Clock2"), 2);
     clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock3.png")), tr("Clock3"), 3);
-    clockComboBox->addItem(tr("No Phase (-1)"), -1);
+    clockComboBox->addItem(tr("Unassigned"), -1);
     connect(clockComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT( slotClockIndexChanged(int) ));
 
     //view mode
@@ -304,7 +336,7 @@ void MainWindow::createActions()
     const auto enableLayout = [this](bool enabled) {
         placeRouteButton->setEnabled(enabled);
         placeRouteMenu->menuAction()->setEnabled(enabled);
-        view->setStartPanelEnabled(enabled && currentMode == EditMode::Select);
+        refreshWorkspace();
     };
     connect(verilogHandler, &VerilogHandler::operationStarted, this, [enableLayout] { enableLayout(false); });
     connect(verilogHandler, &VerilogHandler::operationFinished, this, [this, enableLayout] {
@@ -365,32 +397,16 @@ void MainWindow::createMenus()
         toolsMenu->addMenu(placeRouteMenu);
         toolsMenu->addSeparator();
     }
-    toolsMenu->addAction(contractCellLevelIoAction);
+    toolsMenu->addAction(addLayerAction);
+    toolsMenu->addAction(deleteLayerAction);
     toolsMenu->addSeparator();
-    if (verilogSourceDock != nullptr ||
-        circuitSchematicDock != nullptr ||
-        phaseCodecDock != nullptr ||
-        layoutInfoDock != nullptr ||
-        structure3DDock != nullptr) {
-        if (verilogSourceDock != nullptr) {
-            toolsMenu->addAction(verilogSourceDock->toggleViewAction());
-        }
-        if (circuitSchematicDock != nullptr) {
-            toolsMenu->addAction(circuitSchematicDock->toggleViewAction());
-        }
-        if (phaseCodecDock != nullptr) {
-            toolsMenu->addAction(phaseCodecDock->toggleViewAction());
-        }
-        if (layoutInfoDock != nullptr) {
-            toolsMenu->addAction(layoutInfoDock->toggleViewAction());
-        }
-        if (structure3DDock != nullptr) {
-            toolsMenu->addAction(structure3DDock->toggleViewAction());
-        }
-    }
-
+    toolsMenu->addAction(contractCellLevelIoAction);
+    toolsMenu->addAction(tr("Encode clock regions"), this, &MainWindow::slotEncodeClockRegions);
+    toolsMenu->addAction(tr("Show layered 3D clock and cell structure"), this, &MainWindow::showStructure3DView);
+    toolsMenu->addSeparator();
     /******** "仿真"菜单 *********/
-    simulationMenu = menuBar()->addMenu(tr("&Simulation"));
+    auto *simulationMenu = menuBar()->addMenu(tr("&Simulation"));
+    simulationMenu->setObjectName("simulationMenu");
     simulationMenu->addAction(startBistableSimAction);
     simulationMenu->addAction(startAcceleratedBistableSimAction);
     simulationMenu->addAction(starBistableSimWithSelectiveAction);
@@ -399,17 +415,34 @@ void MainWindow::createMenus()
     simulationMenu->addAction(startAcceleratedCoherenceSimAction);
     simulationMenu->addAction(startCoherenceSimWithSelectiveAction);
     simulationMenu->addSeparator();
-    simulationMenu->addAction(energyAnalysisAction);
-
     simulationMenu->addAction(SimWithSelective);
+    simulationMenu->addSeparator();
+    simulationMenu->addAction(showSimulationResultsAction);
+    simulationMenu->addAction(waveformHistory.runAgain);
+    simulationMenu->addMenu(waveformHistory.menu);
     simulationMenu->addSeparator();
     auto *openWave = simulationMenu->addAction(tr("Open Waveform…"));
     openWave->setObjectName("openWaveform");
     connect(openWave, &QAction::triggered, this, [this] {
         const auto path = QFileDialog::getOpenFileName(this, tr("Open waveform"), {},
                                                        tr("Simulation results (*.rst)"));
-        if (!path.isEmpty()) onSimulationFinished(path);
+        if (!path.isEmpty()) WaveformWindow::openStandalone(path);
     });
+
+    auto *recentWaves = simulationMenu->addMenu(tr("Recent Waveforms"));
+    recentWaves->setObjectName("recentWaveforms");
+    connect(recentWaves, &QMenu::aboutToShow, recentWaves, [recentWaves] {
+        WaveformWindow::populateRecentFiles(recentWaves);
+    });
+
+    auto *energyMenu = menuBar()->addMenu(tr("E&nergy Analysis"));
+    energyMenu->setObjectName("energyMenu");
+    energyMenu->addAction(energyAnalysisAction);
+    energyMenu->addSeparator();
+    energyMenu->addAction(showEnergyResultsAction);
+    energyMenu->addAction(energyHistory.runAgain);
+    energyMenu->addMenu(energyHistory.menu);
+    updateAnalysisMenus();
 
     auto *help = menuBar()->addMenu(tr("&Help"));
     help->setObjectName("helpMenu");
@@ -426,35 +459,17 @@ void MainWindow::createMenus()
         AlgorithmReferencesDialog dialog(this);
         dialog.exec();
     });
+    auto *contact = help->addAction(tr("Contact Us…"));
+    contact->setObjectName("contactUs");
+    contact->setStatusTip(tr("Report a bug or suggest a feature on GitHub"));
+    connect(contact, &QAction::triggered, this, [this] {
+        ContactUsDialog dialog(this);
+        dialog.exec();
+    });
 }
 
 void MainWindow::createToolBars()
 {
-    /******** "文件"工具栏 *********/
-    fileTool = addToolBar(tr("File"));
-    fileTool->setObjectName(QStringLiteral("fileToolBar"));
-    fileTool->setFloatable(false);
-    fileTool->setMovable(false);
-    fileTool->setIconSize(QSize(20, 20));
-    fileTool->addAction(newAction);
-    fileTool->addAction(openAction);
-    fileTool->addAction(saveAction);
-    fileTool->addSeparator();
-
-    /******** "编辑"工具栏 *********/
-    editTool = addToolBar(tr("Edit"));
-    editTool->setObjectName(QStringLiteral("editToolBar"));
-    editTool->setFloatable(false);
-    editTool->setMovable(false);
-    editTool->setIconSize(QSize(20, 20));
-    editTool->addAction(copyAction);
-    editTool->addAction(cutAction);
-    editTool->addAction(pasteAction);
-    editTool->addAction(deleteAction);
-    editTool->addSeparator();
-    editTool->addAction(undoAction);
-    editTool->addAction(redoAction);
-
     auto *encodeButton = createWorkspaceToolButton(this,
                                                    tr("Encode"),
                                                    tr("Encode clock regions"));
@@ -478,20 +493,19 @@ void MainWindow::createToolBars()
                 setCellLevelIoContractionEnabled(checked);
             });
 
-    editTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    editTool->addWidget(createToolbarSpacer(editTool));
-    editTool->addWidget(ioContractionCheckBox);
-    editTool->addWidget(encodeButton);
-    editTool->addWidget(structureButton);
-
-    // Equal spacers center the workflow independently of the side panels.
-    addToolBarBreak(Qt::TopToolBarArea);
     workspaceTool = addToolBar(tr("Workspace"));
     workspaceTool->setObjectName(QStringLiteral("workspaceToolBar"));
     workspaceTool->setAllowedAreas(Qt::TopToolBarArea | Qt::BottomToolBarArea);
     workspaceTool->setFloatable(false);
     workspaceTool->setMovable(false);
     workspaceTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    workspaceTool->addAction(newAction);
+    workspaceTool->addAction(openAction);
+    workspaceTool->addAction(saveAction);
+    workspaceTool->addSeparator();
+    workspaceTool->addAction(undoAction);
+    workspaceTool->addAction(redoAction);
+
     workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
     workspaceTool->addWidget(selectModeButton);
     workspaceTool->addWidget(insertModeButton);
@@ -508,8 +522,7 @@ void MainWindow::createToolBars()
     workspaceTool->addWidget(placeRouteButton);
     workspaceTool->addWidget(createToolbarSpacer(workspaceTool));
 
-    layersTool = workspaceTool;
-    clockTool = workspaceTool;
-    viewTool = workspaceTool;
-    verilogTool = workspaceTool;
+    workspaceTool->addWidget(ioContractionCheckBox);
+    workspaceTool->addWidget(encodeButton);
+    workspaceTool->addWidget(structureButton);
 }

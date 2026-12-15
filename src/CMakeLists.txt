@@ -47,10 +47,12 @@ qt5_add_resources(RES_RCC "ui/resources/ui_images/images.qrc"
 add_library(ifcn_ui OBJECT
     ui/UiScale.cpp
     ui/mainwindow/MainWindow.Appearance.cpp
+    ui/mainwindow/MainWindow.Workspace.cpp
     ui/widgets/PreferencesDialog.cpp
     ui/widgets/VerilogSourceEditor.cpp
     ui/mainwindow/MainWindow.h
     ui/mainwindow/TabbedMainWindow.cpp
+    ui/mainwindow/WindowMenuBar.cpp
     ui/mainwindow/MainWindow.Core.cpp
     ui/mainwindow/MainWindow.MenuToolbar.cpp
     ui/mainwindow/MainWindow.Edit.cpp
@@ -61,7 +63,9 @@ add_library(ifcn_ui OBJECT
     ui/mainwindow/MainWindow.IoContraction.cpp
     ui/items/QCADCellItem.cpp
     ui/view/QCADView.cpp
+    ui/view/QCADView.Start.cpp
     ui/view/QCADScene.cpp
+    ui/view/QCADScene.ClockMenu.cpp
     ui/items/QCADClockScheme.cpp
     simulation/SimulationManager.cpp
     power/EnergyRun.cpp
@@ -73,6 +77,7 @@ add_library(ifcn_ui OBJECT
     mapping/MappingExecutor.cpp
     ui/widgets/LayerComboBox.cpp
     ui/widgets/CircuitSchematicView.cpp
+    ui/widgets/CircuitSchematicView.Source.cpp
     ui/widgets/LayeredStructure3DView.h
     ui/widgets/LayeredStructure3DView.cpp
     ui/widgets/CustomStatusBar.cpp
@@ -81,6 +86,7 @@ add_library(ifcn_ui OBJECT
     ui/widgets/waveformwindow.cpp
     ui/widgets/typewindow.cpp
     ui/widgets/AlgorithmReferencesDialog.cpp
+    ui/widgets/ContactUsDialog.cpp
     ui/widgets/UpdateDialog.cpp
     ui/widgets/LayoutDialog.cpp
     ui/widgets/EnergySettingsDialog.cpp

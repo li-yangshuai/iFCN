@@ -1,6 +1,7 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/widgets/LayoutDialog.h"
+#include "ui/UiScale.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -17,7 +18,10 @@
 #include <QMimeData>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSettings>
 #include <QRadioButton>
 #include <QSpinBox>
 #include <QTabBar>
@@ -53,6 +57,58 @@ void checkFamily(QWidget *parent, QTabBar *family, bool sequential)
     for (auto method : LayoutMethods::sequential) {
         auto *choice = methodButton(parent, method);
         assert(choice && choice->isVisible() == sequential);
+    }
+}
+
+void checkCompactDialog()
+{
+    UiScale::setAppearance("light", 150);
+    LayoutOptions options;
+    options.clockScheme = "2DDWave"; // Includes the extra LGD link in the GA controls.
+    const QString file = "long_verilog_source_file_name_with_a_visible_extension.sv";
+    LayoutDialog dialog(options, true, file);
+    dialog.show();
+    auto *scroll = dialog.findChild<QScrollArea *>();
+    auto *source = dialog.findChild<QComboBox *>("layoutSource");
+    auto *run = dialog.findChild<QPushButton *>("runLayout");
+    auto *family = dialog.findChild<QTabBar *>("circuitFamily");
+    auto *candidates = dialog.findChild<QLineEdit *>("iiCandidates");
+    assert(scroll && source && run && family && candidates);
+    const auto exposed = [](QWidget *control) {
+        return control && control->isVisible() && !control->visibleRegion().isEmpty();
+    };
+
+    // Repeatedly shrink and restore. Include the logical area left after
+    // window decorations on a 640 x 480 desktop.
+    for (const auto size : {QSize(800, 600), QSize(640, 480), QSize(612, 424), QSize(800, 600)}) {
+        dialog.resize(size);
+        QApplication::processEvents();
+        assert(dialog.size() == size && UiScale::percent() == 150);
+        assert(dialog.font().pointSizeF() == UiScale::uiFont(UiScale::workspacePercent(size)).pointSizeF());
+        for (auto method : LayoutMethods::all) {
+            const bool sequential = method == LayoutMethod::RegisterCut || method == LayoutMethod::CyclicFeedback;
+            family->setCurrentIndex(sequential ? 1 : 0);
+            auto *choice = methodButton(&dialog, method);
+            assert(choice);
+            choice->click();
+            QApplication::processEvents();
+            QApplication::processEvents();
+            assert(dialog.options().method == method);
+            assert(exposed(source) && source->currentText().endsWith(file));
+            assert(exposed(family) && exposed(choice) && exposed(run));
+            assert(!scroll->horizontalScrollBar()->isVisible() && !scroll->verticalScrollBar()->isVisible());
+            if (method == LayoutMethod::Heuristic)
+                assert(exposed(dialog.findChild<QSpinBox *>("gridBudgetSeconds")));
+            if (method == LayoutMethod::CyclicFeedback) {
+                assert(exposed(dialog.findChild<QCheckBox *>("alignStateOutputs")));
+                candidates->setText("3");
+                QApplication::processEvents();
+                assert(exposed(dialog.findChild<QLabel *>("layoutValidationError")));
+                assert(exposed(run) && !run->isEnabled());
+                candidates->setText("4,8,12,16");
+                assert(run->isEnabled());
+            }
+        }
     }
 }
 
@@ -355,10 +411,22 @@ int main(int argc, char **argv)
 {
     QTemporaryDir dir;
     assert(dir.isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
     qputenv("IFCN_NONINTERACTIVE", "1");
     qputenv("IFCN_LAYOUT_PYTHON", dir.filePath("missing-python").toUtf8());
     QApplication app(argc, argv);
     app.setApplicationName("iFCN-layout-dialog-test");
+    if (argc == 3 && QByteArray(argv[1]) == "--compact") {
+        app.setStyle("Fusion");
+        UiScale::setLanguage(QString::fromLocal8Bit(argv[2]));
+        UiScale::initialize();
+        checkCompactDialog();
+        return 0;
+    }
+    for (const auto &language : {"en", "zh_CN"}) {
+        const auto result = QProcess::execute(app.applicationFilePath(), {"--compact", language});
+        if (result != 0) qFatal("Layout dialog did not fit (%s)", language);
+    }
     checkOptions();
     checkSequentialOptions();
     checkSourceAndLauncher(dir.filePath("design.v"));

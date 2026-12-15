@@ -20,7 +20,7 @@ EnergySettingsDialog::EnergySettingsDialog(const QString &sourceFile, int cellCo
     using Mode = EnergySettings::Mode;
     const auto preferred = UiScale::windowSize(this, {556, 520});
     const bool compact = preferred.height() < UiScale::px(450) || preferred.width() < UiScale::px(556);
-    const int scale = UiScale::workspacePercent(parent ? parent->window()->width() : preferred.width());
+    const int scale = UiScale::workspacePercent(parent ? parent->window()->size() : preferred);
     const auto px = [scale](int value) { return UiScale::px(value, scale); };
     setWindowTitle(tr("Energy Analysis"));
     setObjectName("energySettingsDialog");

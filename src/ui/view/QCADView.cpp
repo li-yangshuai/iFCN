@@ -1,16 +1,13 @@
 #include "QCADView.h"
+#include "QCADScene.h"
 #include "ui/UiScale.h"
 #include "ui/items/QCADCellItem.h"
 
 #include "ui/mainwindow/MainWindow.h"
-#include "ui/widgets/LayoutDialog.h"
-#include <QGridLayout>
-#include <QTabBar>
-#include <QPushButton>
-#include <QLabel>
+#include <QCursor>
 #include <QResizeEvent>
-#include <QScrollArea>
-#include <QStyle>
+#include <QGraphicsSceneMouseEvent>
+#include <QCoreApplication>
 #include <QPainter>
 #include <QtMath>
 #include <algorithm>
@@ -22,6 +19,7 @@ QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
     // view brush bypasses QCADScene::drawBackground entirely.
     setBackgroundBrush(QBrush(Qt::white, Qt::NoBrush));
     setMouseTracking(true);
+    connect(this, &QCADView::canvasScaleChanged, this, &QCADView::updateClockHighlight);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -34,53 +32,7 @@ QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
     parentWindow = parent;
     setHighQualityMode(false);
 
-    startScroll = new QScrollArea(viewport());
-    startScroll->setFrameShape(QFrame::NoFrame);
-    startScroll->setAlignment(Qt::AlignCenter);
-    startPanel = new QWidget;
-    startPanel->setObjectName("startPanel");
-    auto *layout = new QVBoxLayout(startPanel);
-    layout->setContentsMargins(0, 0, 0, 0);
-    auto *title = new QLabel(tr("Place & route"), startPanel);
-    title->setObjectName("startTitle");
-    layout->addWidget(title, 0, Qt::AlignHCenter);
-    auto *family = new QTabBar(startPanel);
-    family->setObjectName("startCircuitFamily");
-    family->setDrawBase(false);
-    family->setExpanding(true);
-    family->setUsesScrollButtons(false);
-    family->addTab(tr("Combinational"));
-    family->addTab(tr("Sequential"));
-    layout->addWidget(family);
-    methodGrid = new QGridLayout;
-    methodGrid->setColumnStretch(0, 1);
-    layout->addLayout(methodGrid);
-    for (const auto method : LayoutMethods::all) {
-        auto *choice = LayoutMethods::button(method, startPanel);
-        const bool sequential = method == LayoutMethod::RegisterCut || method == LayoutMethod::CyclicFeedback;
-        choice->setVisible(!sequential);
-        connect(family, &QTabBar::currentChanged, choice, [choice, sequential](int index) {
-            choice->setVisible(sequential == (index == 1));
-        });
-        methodGrid->addWidget(choice);
-        connect(choice, &QPushButton::clicked, this, [this, method] { emit layoutRequested(method); });
-    }
-    connect(family, &QTabBar::currentChanged, this, &QCADView::updateStartPanel);
-    auto *open = new QPushButton(tr("Open design…"), startPanel);
-    open->setObjectName("openDesign");
-    open->setToolTip(tr("Open or drop a .v, .ifcn or .qca file"));
-    open->setCursor(Qt::PointingHandCursor);
-    connect(open, &QPushButton::clicked, this, &QCADView::openRequested);
-    layout->addWidget(open, 0, Qt::AlignHCenter);
-    startScroll->setWidget(startPanel);
-    UiScale::onChanged(this, [this] {
-        setStyleSheet(UiScale::style(
-            "QCADView { padding: 0; border: none; background: white; }"
-            "QScrollArea, QScrollArea QWidget#qt_scrollarea_viewport, QWidget#startPanel {"
-            " padding: 0; border: none; background: #ffffff; }"));
-        startScale = 0;
-        updateStartPanel();
-    });
+    createStartPanel();
 }
 
 void QCADView::setHighQualityMode(bool enabled)
@@ -109,9 +61,69 @@ void QCADView::setCellGridVisible(bool visible)
     viewport()->update();
 }
 
+void QCADView::setClockPainting(bool active)
+{
+    clockPainting = active;
+    clockPointer = active && viewport()->underMouse()
+        ? viewport()->mapFromGlobal(QCursor::pos()) : QPoint(-1, -1);
+    updateClockHighlight();
+}
+
+void QCADView::setClockMenuTarget(const QRectF &region)
+{
+    // A popup takes the mouse away from the viewport. Keep its target fixed
+    // while the pointer moves between the menu rows.
+    clockMenuTarget = region;
+    updateClockHighlight();
+}
+
+void QCADView::updateClockHighlight()
+{
+    QRectF next = clockMenuTarget;
+    if (next.isEmpty() && clockPainting && viewport()->rect().contains(clockPointer)) {
+        if (auto *canvas = qobject_cast<QCADScene *>(scene()))
+            next = canvas->clockZoneRectAt(mapToScene(clockPointer));
+    }
+    if (next == clockHighlight) return;
+    for (const auto &zone : {clockHighlight, next}) {
+        if (!zone.isEmpty())
+            viewport()->update(mapFromScene(zone).boundingRect().adjusted(-3, -3, 3, 3));
+    }
+    clockHighlight = next;
+}
+
+bool QCADView::viewportEvent(QEvent *event)
+{
+    if (clockPainting && (event->type() == QEvent::Leave || event->type() == QEvent::Enter)) {
+        clockPointer = event->type() == QEvent::Enter
+            ? viewport()->mapFromGlobal(QCursor::pos()) : QPoint(-1, -1);
+        updateClockHighlight();
+    }
+    return QGraphicsView::viewportEvent(event);
+}
+
+void QCADView::scrollContentsBy(int dx, int dy)
+{
+    QGraphicsView::scrollContentsBy(dx, dy);
+    if (clockPainting) updateClockHighlight();
+}
+
 void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
 {
     QGraphicsView::drawForeground(painter, rect);
+    if (!clockHighlight.isEmpty()) {
+        painter->save();
+        painter->setBrush(Qt::NoBrush);
+        QPen pen(Qt::white, 4);
+        pen.setCosmetic(true);
+        painter->setPen(pen);
+        painter->drawRect(clockHighlight);
+        pen.setColor(QColor("#007acc"));
+        pen.setWidth(2);
+        painter->setPen(pen);
+        painter->drawRect(clockHighlight);
+        painter->restore();
+    }
     if (!cellGridVisible || rect.isEmpty()) return;
 
     // Cell centers snap to multiples of GRID_SIZE. Outline their boundaries
@@ -152,6 +164,7 @@ void QCADView::setEmptyStateVisible(bool visible)
     }
     emptyStateVisible = visible;
     if (visible) fittedBounds = {};
+    emit canvasEmptyChanged();
     updateStartPanel();
 }
 
@@ -162,6 +175,7 @@ bool QCADView::isEmptyStateVisible() const
 
 void QCADView::setStartPanelEnabled(bool enabled)
 {
+    if (startPanelEnabled == enabled) return;
     startPanelEnabled = enabled;
     updateStartPanel();
 }
@@ -180,7 +194,7 @@ void QCADView::paintEvent(QPaintEvent *event)
     QGraphicsView::paintEvent(event);
     if (searchPreview.isNull() || !emptyStateVisible || startPanelEnabled) return;
     QPainter painter(viewport());
-    painter.setFont(UiScale::uiFont(UiScale::workspacePercent(window()->width())));
+    painter.setFont(UiScale::uiFont(UiScale::workspacePercent(window()->size())));
     const int line = painter.fontMetrics().height();
     const QRect area = viewport()->rect().adjusted(12, 12, -12, -line - 20);
     if (area.isEmpty()) return;
@@ -205,6 +219,7 @@ void QCADView::fitLayout(const QRectF &rect)
         centerOn(rect.center());
     }
     fittedViewport = viewportTransform();
+    emit canvasScaleChanged(transform().m11());
 }
 
 void QCADView::resizeEvent(QResizeEvent *event)
@@ -215,74 +230,8 @@ void QCADView::resizeEvent(QResizeEvent *event)
         fittedBounds = {};
     QGraphicsView::resizeEvent(event);
     if (fittedBounds.isValid()) fitLayout(fittedBounds);
+    if (clockPainting) updateClockHighlight();
     updateStartPanel();
-}
-
-void QCADView::updateStartPanel()
-{
-    if (!startPanel) return;
-    if (!emptyStateVisible || !startPanelEnabled || cellGridVisible) {
-        startScroll->hide();
-        return;
-    }
-    const int scale = UiScale::workspacePercent(window()->width());
-    const auto px = [scale](int value) { return UiScale::px(value, scale); };
-    if (scale != startScale) {
-        startScale = scale;
-        startPanel->setFont(UiScale::uiFont(scale));
-        startPanel->setStyleSheet(UiScale::style(
-            "QLabel#startTitle { background: transparent; font-size: 22px; font-weight: 600; color: #142b49; }"
-            "QTabBar { font-size: 13px; background: transparent; }"
-            "QTabBar::tab { min-width: 0; padding: 6px 5px; background: #f1f5f9; color: #52647a;"
-            " border: 1px solid #d4dfeb; }"
-            "QTabBar::tab:selected { background: @primary; border-color: @primary; color: white; }"
-            "QPushButton#openDesign { color: #1d4ed8; font-weight: 600; font-size: 15px;"
-            " padding: 3px 9px; min-height: 18px; }", scale));
-        startPanel->layout()->setSpacing(px(8));
-        methodGrid->setSpacing(px(8));
-        methodGrid->setContentsMargins(0, px(4), 0, px(4));
-        for (int i = 0; i < methodGrid->count(); ++i)
-            LayoutMethods::scaleCard(methodGrid->itemAt(i)->widget(), LayoutMethods::all.at(i), scale);
-    }
-    startScroll->setGeometry(viewport()->rect());
-    // Reserve room for a scrollbar so showing it cannot trigger another reflow.
-    const int available = viewport()->width() - px(12)
-                          - style()->pixelMetric(QStyle::PM_ScrollBarExtent);
-    const bool compact = available < px(248);
-    int cardWidth = px(248);
-    for (int i = 0; i < methodGrid->count(); ++i) {
-        auto *card = methodGrid->itemAt(i)->widget();
-        cardWidth = qMax(cardWidth, LayoutMethods::arrangeCard(card, compact));
-    }
-    const int count = available >= 2 * cardWidth + methodGrid->horizontalSpacing() ? 2 : 1;
-    if (columns != count) {
-        columns = count;
-        QList<QWidget *> buttons;
-        while (auto *item = methodGrid->takeAt(0)) {
-            buttons.append(item->widget());
-            delete item;
-        }
-        // Read left to right in publication order. Start each family on a
-        // fresh row and let its last button fill any unoccupied columns.
-        int index = 0, row = 0;
-        const auto addFamily = [&](int size) {
-            for (int i = 0; i < size; ++i) {
-                const int col = i % columns;
-                const int span = i + 1 == size ? columns - col : 1;
-                methodGrid->addWidget(buttons.at(index++), row + i / columns, col, 1, span);
-            }
-            row += (size + columns - 1) / columns;
-        };
-        addFamily(LayoutMethods::combinational.size());
-        addFamily(LayoutMethods::sequential.size());
-        methodGrid->setColumnStretch(1, columns == 2 ? 1 : 0);
-    }
-    methodGrid->invalidate();
-    startPanel->layout()->activate();
-    const int width = qMin(available, columns == 2 ? px(604) : px(312));
-    const auto minimum = startPanel->minimumSizeHint();
-    startPanel->resize(qMax(width, minimum.width()), minimum.height());
-    startScroll->show();
 }
 
 void QCADView::ensurePanTargetVisible(const QPointF &targetCenter)
@@ -312,43 +261,27 @@ void QCADView::mousePressEvent(QMouseEvent *event)
         return;
     }
 
-    // qDebug() << event->pos().x() << "====" << event->pos().y() << "\n";
-    // qDebug() << map
-    // // QStandardItem* item = static_cast<MainWindow *>(parentWindow)->layerComboBox->GetSelItem();  
-    // if (nullptr == item) 
-    //     return; 
-
-    // if(item->checkState() == Qt::Checked)
-    // {
-    //     int layerIdx = static_cast<MainWindow *>(parentWindow)->layerComboBox->currentIndex();
-    //     //qDebug() << tr("idx:") << idx;
-    //     int clockIdx = static_cast<MainWindow *>(parentWindow)->clockComboBox->currentIndex();
-
-    //     QPoint scenePoint = mapToScene(event->pos()).toPoint();
-    //     QCADCellItem *cellItem = new QCADCellItem(scenePoint.x(), scenePoint.y(), layerIdx, clockIdx);
-    //     cellItem->setPos(simon::x(*cellItem), simon::y(*cellItem));     //在scene层添加
-    //     cellItem->setZValue(layerIdx);     //由layerComboBox的索引号决定
-
-    //     //qDebug() << static_cast<MainWindow *>(parentWindow)->layers.size();
-    //     //qDebug() << static_cast<MainWindow *>(parentWindow)->gridGroup->childItems().size();
-    //     static_cast<MainWindow *>(parentWindow)->layers[layerIdx]->addToGroup(cellItem);
-    //     static_cast<MainWindow *>(parentWindow)->setDirty(true);
-    //     //qDebug() << cellItem << tr("zValue:") << cellItem->zValue();
-    //     //qDebug() << static_cast<MainWindow *>(parentWindow)->layers[0]->scene();
-    //     //qDebug() << scene();
-    //     //qDebug() << cellItem->zValue();
-    //     //qDebug() << parentWindow << static_cast<MainWindow *>(parentWindow)->layers[0]->childItems().size();
-
-    //     //scene()->addItem(cellItem);   //已经通过layers添加入scene了，不用再添加
-    //     //qDebug() << scene()->items().size();
-    // }
-
+    // Pan mode disables item interaction. Forward the zone menu gesture
+    // without enabling selection or starting a drag on a cell.
+    if (dragMode() == ScrollHandDrag && event->button() == Qt::RightButton && scene()) {
+        QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+        press.setButton(event->button());
+        press.setButtons(event->buttons());
+        press.setScenePos(mapToScene(event->pos()));
+        press.setScreenPos(event->globalPos());
+        QCoreApplication::sendEvent(scene(), &press);
+        event->accept();
+        return;
+    }
     QGraphicsView::mousePressEvent(event);
-    // event->accept();
 }
 
 void QCADView::mouseMoveEvent(QMouseEvent *event)
 {
+    if (clockPainting) {
+        clockPointer = event->pos();
+        updateClockHighlight();
+    }
     if (handPanning) {
         const QPoint delta = event->pos() - lastPanPoint;
         const QPoint viewportCenter = viewport()->rect().center();
@@ -387,16 +320,21 @@ void QCADView::wheelEvent(QWheelEvent *event)
     }
 
     constexpr qreal kZoomBase = 1.08;
-    constexpr qreal kMinScale = 0.05;
-    constexpr qreal kMaxScale = 48.0;
-
     const qreal currentScale = transform().m11();
     zoomSteps = std::clamp(zoomSteps, -3.0, 3.0);
     const qreal requestedScale = currentScale * std::pow(kZoomBase, zoomSteps);
-    const qreal clampedScale = std::clamp(requestedScale, kMinScale, kMaxScale);
+    setCanvasScale(requestedScale, event->pos());
+    event->accept();
+}
+
+void QCADView::setCanvasScale(qreal requestedScale, QPoint viewportPos)
+{
+    const qreal currentScale = transform().m11();
+    // Very large circuits can already be fitted below the normal wheel limit.
+    const qreal clampedScale = qBound(qMin(currentScale, qreal(0.05)), requestedScale, qreal(48.0));
 
     if (!qFuzzyCompare(currentScale, clampedScale)) {
-        const QPoint viewportPos = event->pos();
+        fittedBounds = {};
         const QPoint viewportCenter = viewport()->rect().center();
         const QPointF scenePosBefore = mapToScene(viewportPos);
         const QGraphicsView::ViewportAnchor oldAnchor = transformationAnchor();
@@ -411,9 +349,8 @@ void QCADView::wheelEvent(QWheelEvent *event)
         ensurePanTargetVisible(targetCenter);
         centerOn(targetCenter);
         setTransformationAnchor(oldAnchor);
+        emit canvasScaleChanged(transform().m11());
     }
-
-    event->accept();
 }
 
 

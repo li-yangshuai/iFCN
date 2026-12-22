@@ -4,12 +4,17 @@ runs:
   using: composite
   steps:
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      # Ubuntu 24.04 already supplies 3.12. setup-python changes LD_LIBRARY_PATH
+      # and would shadow the distro libpython when dpkg-shlibdeps scans iFCN_Lab.
+      if: runner.os != 'Linux'
       with:
         python-version: "3.12"
     - shell: bash
       run: |
         # Use native wheels on Windows, separate from the MSYS2 layout backend.
-        python -m venv build/router-venv
+        interpreter=python
+        if [[ "$RUNNER_OS" == Linux ]]; then interpreter=/usr/bin/python3; fi
+        "$interpreter" -m venv build/router-venv
         if [[ "$RUNNER_OS" == Windows ]]; then
           py=build/router-venv/Scripts/python.exe
         else

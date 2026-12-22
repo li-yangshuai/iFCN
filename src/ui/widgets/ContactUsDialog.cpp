@@ -29,26 +29,6 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
     setWindowTitle(tr("Contact Us"));
     setObjectName("contactUsDialog");
     auto *layout = new QVBoxLayout(this);
-    auto *header = new QHBoxLayout;
-    auto *logo = new QLabel(this);
-    header->addWidget(logo);
-    auto *title = new QLabel("iFCN " + QCoreApplication::applicationVersion() + "  ·  " + tr("Contact Us"), this);
-    title->setObjectName("contactTitle");
-    header->addWidget(title, 1);
-    layout->addLayout(header);
-    auto *author = new QLabel(tr("Email suggestions to Yangshuai Li"), this);
-    author->setWordWrap(true);
-    layout->addWidget(author);
-    auto *emailRow = new QHBoxLayout;
-    auto *writeEmail = new QPushButton(email, this);
-    writeEmail->setObjectName("emailFeedback");
-    writeEmail->setToolTip(tr("Open a draft in your email application."));
-    auto *copyEmail = new QPushButton(tr("Copy email"), this);
-    copyEmail->setObjectName("copyEmail");
-    emailRow->addWidget(writeEmail, 1);
-    emailRow->addWidget(copyEmail);
-    layout->addLayout(emailRow);
-
     auto *notice = new QLabel(tr("Review your draft on GitHub before submitting. Published issues are public. Leave out private designs and logs."), this);
     notice->setWordWrap(true);
     layout->addWidget(notice);
@@ -64,48 +44,65 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
     templates->addWidget(suggestion, 1);
     layout->addLayout(templates);
 
-    auto *status = new QLabel(this);
-    status->setWordWrap(true);
-    status->hide();
-    layout->addWidget(status);
-    auto *footer = new QHBoxLayout;
+    auto *links = new QHBoxLayout;
     auto *browse = new QPushButton(tr("Browse Issues"), this);
     browse->setObjectName("browseIssues");
     browse->setToolTip(tr("Check GitHub for existing bug reports and feature requests."));
     auto *copy = new QPushButton(tr("Copy Issues Link"), this);
     copy->setObjectName("copyIssuesLink");
     copy->setToolTip(issues);
+    links->addWidget(browse, 1);
+    links->addWidget(copy, 1);
+    layout->addLayout(links);
+
+    auto *status = new QLabel(this);
+    status->setWordWrap(true);
+    status->hide();
+    layout->addWidget(status);
+    auto *footer = new QHBoxLayout;
+    auto *writeEmail = new QPushButton(email, this);
+    writeEmail->setObjectName("emailFeedback");
+    writeEmail->setToolTip(tr("Open a draft in your email application."));
+    writeEmail->setAccessibleDescription(writeEmail->toolTip());
+    auto *copyEmail = new QPushButton(tr("Copy email"), this);
+    copyEmail->setObjectName("copyEmail");
+    copyEmail->setToolTip(email);
+    for (auto *link : {browse, copy, writeEmail, copyEmail}) {
+        link->setAutoDefault(false);
+        link->setFlat(true);
+        link->setCursor(Qt::PointingHandCursor);
+    }
     auto *close = new QPushButton(tr("Close"), this);
-    footer->addWidget(browse);
-    footer->addWidget(copy);
+    footer->addWidget(writeEmail);
+    footer->addWidget(copyEmail);
     footer->addStretch();
     footer->addWidget(close);
     layout->addLayout(footer);
 
-    connect(writeEmail, &QPushButton::clicked, this, [status] {
-        status->hide();
+    // Let the dialog grow for wrapped notices instead of clipping the first line.
+    const auto showStatus = [this, layout, status](const QString &message) {
+        status->setText(message);
+        status->setVisible(!message.isEmpty());
+        layout->activate();
+        resize(width(), layout->totalHeightForWidth(width()));
+    };
+    connect(writeEmail, &QPushButton::clicked, this, [showStatus] {
         QUrl mail;
         mail.setScheme("mailto");
         mail.setPath(email);
         QUrlQuery query;
         query.addQueryItem("subject", tr("iFCN feedback"));
         mail.setQuery(query);
-        if (!QDesktopServices::openUrl(mail)) {
-            status->setText(tr("Could not open your email application. Copy the address to contact the author."));
-            status->show();
-        }
+        showStatus(QDesktopServices::openUrl(mail) ? QString()
+                       : tr("Could not open your email application. Use Copy email instead."));
     });
-    connect(copyEmail, &QPushButton::clicked, this, [status] {
+    connect(copyEmail, &QPushButton::clicked, this, [showStatus] {
         QApplication::clipboard()->setText(email);
-        status->setText(tr("Email address copied."));
-        status->show();
+        showStatus(tr("Email address copied."));
     });
-    const auto open = [status](const QUrl &url) {
-        status->hide();
-        if (!QDesktopServices::openUrl(url)) {
-            status->setText(tr("Could not open a browser. Select Copy Issues Link and paste the address into your browser."));
-            status->show();
-        }
+    const auto open = [showStatus](const QUrl &url) {
+        showStatus(QDesktopServices::openUrl(url) ? QString()
+                       : tr("Could not open a browser. Select Copy Issues Link and paste the address into your browser."));
     };
     connect(bug, &QPushButton::clicked, this, [open] {
         open(draft("[Bug] ", tr("### Steps to reproduce\n1. \n\n### Expected behavior\n\n### Actual behavior\n\n### Operating system")));
@@ -114,29 +111,27 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
         open(draft("[Suggestion] ", tr("### What would you like to change?\n\n### How would this help?")));
     });
     connect(browse, &QPushButton::clicked, this, [open] { open(QUrl(issues)); });
-    connect(copy, &QPushButton::clicked, this, [status] {
+    connect(copy, &QPushButton::clicked, this, [showStatus] {
         QApplication::clipboard()->setText(issues);
-        status->setText(tr("GitHub Issues link copied."));
-        status->show();
+        showStatus(tr("GitHub Issues link copied."));
     });
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
 
     UiScale::installZoomShortcuts(this);
-    UiScale::onChanged(this, [this, layout, logo] {
+    UiScale::onChanged(this, [this, layout] {
         const int scale = parentWidget() ? UiScale::workspacePercent(parentWidget()->window()->size()) : UiScale::percent();
-        const int margin = UiScale::px(18, scale);
+        const int margin = UiScale::px(16, scale);
         layout->setContentsMargins(margin, margin, margin, margin);
-        layout->setSpacing(UiScale::px(14, scale));
-        const int edge = UiScale::px(24, scale);
-        logo->setPixmap(QIcon(":/icons/ifcn-small.png").pixmap(edge, edge));
+        layout->setSpacing(UiScale::px(8, scale));
         setFont(UiScale::uiFont(scale));
         setStyleSheet(UiScale::style(QStringLiteral(
             "QLabel, QPushButton { font-size: @uiFont; }"
-            "QLabel#contactTitle { font-size: 15px; font-weight: 500; }"
             "QPushButton { padding: 4px 10px; min-height: 20px; }"
             "QPushButton#reportBug, QPushButton#suggestFeature { min-height: 27px; font-weight: 500; }"
-            "QPushButton#browseIssues, QPushButton#copyIssuesLink { background: transparent; color: #165cb6; border: none; }"
-            "QPushButton#browseIssues:hover, QPushButton#copyIssuesLink:hover { background: #e2e7ed; }"), scale));
+            "QPushButton[flat=true] { background: transparent; color: #165cb6; border: 1px solid transparent; padding: 2px 4px; }"
+            "QPushButton#emailFeedback, QPushButton#copyEmail { font-size: 12px; color: #53667c; }"
+            "QPushButton[flat=true]:hover { background: #e2e7ed; }"
+            "QPushButton[flat=true]:focus { border-color: @accent; }"), scale));
         const int width = qMin(UiScale::px(432, scale), UiScale::windowSize(this, {432, 380}).width());
         resize(width, layout->totalHeightForWidth(width));
     });

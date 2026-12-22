@@ -478,17 +478,62 @@ Design assemble(const QVector<Placement> &tiles, const Design &previous)
     return design;
 }
 
+QVector<Site> portPair(Role role, QChar side, const QString &name)
+{
+    for (const auto &face : faces) {
+        if (face.side != side || !external(role))
+            continue;
+        const int angle = role == Role::Input ? (side == 'E' ? 180 : 0) : face.angle;
+        return {{{}, role, 0, name, angle}, {face.lane, role, 0, name, angle}};
+    }
+    return {};
+}
+
+namespace
+{
+// The tile recognizer matches active sites and constants. Match every terminal
+// as well so that a subsequent template move cannot silently replace hand wiring.
+Design identify(QVector<Site> sites, bool allowBareTemplate)
+{
+    Design result{std::move(sites), {}};
+    const auto tiles = recognize(result.sites);
+    if (tiles.isEmpty())
+        return result;
+    Sites pins;
+    int count = 0;
+    for (const auto &s : qAsConst(result.sites)) {
+        if (!external(s.role))
+            continue;
+        ++count;
+        pins.insert(key(s.pos), &s);
+    }
+    if (allowBareTemplate && tiles.size() == 1 && !count)
+        return assemble(tiles);
+    auto circuit = connectTiles(tiles);
+    if (count != 2 * circuit.ports.size() || pins.size() != count)
+        return result;
+    namePorts(circuit.ports, tiles, result);
+    for (const auto &port : qAsConst(circuit.ports))
+        for (auto pos : {port.pos, port.pos + port.lane}) {
+            const auto *s = pins.value(key(pos));
+            if (!s || s->role != port.role || s->angle != port.angle || s->name != port.name)
+                return result;
+        }
+    result.tiles = tiles;
+    return result;
+}
+
+constexpr auto noPads = "iFCN explicit geometry without terminals";
+} // namespace
+
+Design fromSites(QVector<Site> sites)
+{
+    return identify(std::move(sites), false);
+}
+
 Design readQll(const QByteArray &xml)
 {
-    Design d;
-    d.sites = readSites(xml);
-    d.tiles = recognize(d.sites);
-    // Bare library cells omit the external pads. Never silently rebuild a
-    // partially wired user circuit or discard unfamiliar raw geometry.
-    if (d.tiles.size() == 1 &&
-        std::none_of(d.sites.cbegin(), d.sites.cend(), [](const Site &s) { return external(s.role); }))
-        return assemble(d.tiles);
-    return d;
+    return identify(readSites(xml), !xml.contains(noPads));
 }
 
 static Check validate(const Design &d, Circuit &c)
@@ -651,6 +696,11 @@ QByteArray writeQll(const Design &design)
     xml.setAutoFormatting(true);
     xml.setAutoFormattingIndent(2);
     xml.writeStartDocument();
+    // A draft with all pads removed may look exactly like a bare library
+    // template. Preserve that choice in plain QLL as well as saved projects.
+    if (design.tiles.isEmpty() &&
+        std::none_of(design.sites.cbegin(), design.sites.cend(), [](const Site &s) { return external(s.role); }))
+        xml.writeComment(noPads);
     xml.writeStartElement("qcalayout");
     xml.writeStartElement("technologies");
     xml.writeStartElement("settings");

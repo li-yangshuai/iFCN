@@ -75,6 +75,27 @@ void checkGeometry(const Tile &tile)
                 const auto label = tile.name + " turn=" + std::to_string(turn)
                     + " mirror=" + std::to_string(mirror) + " pins=" + std::to_string(pins);
                 require(actual.size() == base.size(), label + " changed cell count");
+                const qca_tile::Declaration decl{tile.kind, turn, mirror, pins};
+                require(matches(decl, actual), label + " failed its own signature");
+                auto partial = actual;
+                partial.removeLast();
+                require(!matches(decl, partial), label + " accepted a partial shape");
+                const auto logic = describe(decl);
+                require(logic.fanIn == (terminal ? int(tile.kind == Kind::Output) : tile.inputs.size()) &&
+                        logic.fanOut == (terminal ? int(tile.kind == Kind::Input) : tile.outputs.size()),
+                        label + " wrong pin counts");
+                const auto detected = qca_tile::recognize(actual);
+                if (!pins && (tile.kind == Kind::Maj || tile.kind == Kind::Fan3))
+                    require(detected.label.isEmpty(), label + " ambiguous unmarked cross");
+                else
+                    require(detected.label == logic.label, label + " wrong recognition");
+                if (pins && !terminal) {
+                    for (const auto &pin : actual) {
+                        const int bit = qca_tile::side(pin.offset);
+                        if (pin.type == CellType::InputCell) require(logic.inputs & bit, label + " wrong input");
+                        if (pin.type == CellType::OutputCell) require(logic.outputs & bit, label + " wrong output");
+                    }
+                }
                 for (const auto &site : base) {
                     const QPoint point = axes[turn] * site.offset.x()
                         + axes[(turn + 1) % 4] * (mirror ? -site.offset.y() : site.offset.y());

@@ -4,9 +4,13 @@ Use **File → Open** to load a layout from [results](../results/). Try [XOR2](.
 
 The Start page lets you choose **FCN** or **MolFCN**. Each project opens in a separate tab. Use **File → Start Page** or **Ctrl+Alt+Home** to return. Under MolFCN, choose **New MolFCN Design** for the SIM(7) library or **2×2 Switch** for a populated circuit.
 
+Use **Edit → Preferences → Appearance → Tile library font size** to adjust the text inside the QCA and MolFCN **Tiles** panels. The default is 11 px at 100% window zoom. **Apply** saves the new size, and **Restore Defaults** resets it when applied.
+
 ## FCN
 
 Under FCN, start a manual layout with **QCA Canvas** or load source with **Import Verilog**. Select **Verilog Source** in the left sidebar to open the editor. Drag file tabs to reorder them, or press Ctrl+Tab to switch designs.
+
+In **Tiles**, try 80% zoom to read gate names and fan-in → fan-out counts. Blue arrows enter a tile, orange arrows leave. Switch to **Cells** or zoom in to inspect the physical cells.
 
 Use **Pan** to move the canvas and **Fit** to see the entire layout. **View → Reset Workspace Layout** restores the default panels.
 
@@ -39,6 +43,8 @@ In **Energy Analysis**, use **Bath energy** or **Residual** to change the per-cy
 ## MolFCN
 
 Use **File → Open** to load a [PULSE example](../results/PULSE/) or place a gate with **New MolFCN Design**. A QLL file stores geometry and clock phases. Save a `.molfcn` project to keep the input vectors and simulation settings as well. On the **2×2 Switch**, **Simulation → Digital Verification…** lets you try routing configurations without any molecular data.
+
+In **Cells**, edit individual DB17 sites, place constants and add paired terminals to a template or a blank canvas. Try the [two-lane wire](examples/manual-wire.molfcn) with a one-cycle output delay. For custom wiring, press F5 to set delays before simulation. PULSE supports left and right outputs. For top or bottom outputs, use the native DB17 solver.
 
 ### Set up the model
 
@@ -74,7 +80,7 @@ In **Help → Research Timeline…**, select a method to see the authors, contri
 
 By default, iFCN checks GitHub for stable releases at startup at most once in 24 hours. A newer release opens a notification and lets you decide when to download it. Disable this check in **Edit → Preferences… → Updates** or check on demand with **Help → Check for Updates…**.
 
-Open **Help → Contact Us…** to email Yangshuai Li (李杨帅) at [2023010123@mail.hfut.edu.cn](mailto:2023010123@mail.hfut.edu.cn), copy the address or draft a public issue on GitHub.
+Open **Help → Contact Us** to draft a GitHub issue. To send a private message, click the [email address](mailto:2023010123@mail.hfut.edu.cn) in the footer or select **Copy email**.
 
 ## Screenshots
 

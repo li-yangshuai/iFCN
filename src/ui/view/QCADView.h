@@ -2,6 +2,8 @@
 #define HFUT_GUI_QCADVIEW_H
 
 #include "layout/LayoutOptions.h"
+#include "ui/items/QCATile.h"
+#include <QHash>
 #include <QGraphicsView>
 #include <QImage>
 #include<QWidget>
@@ -10,6 +12,8 @@
 #include<QScrollBar>
 
 class QResizeEvent;
+class GateLevelMapping;
+class QCADScene;
 
 class QCADView : public QGraphicsView
 {
@@ -26,6 +30,9 @@ class QCADView : public QGraphicsView
         void setCellGridVisible(bool visible);
         bool isCellGridVisible() const { return cellGridVisible; }
         void setZonePreview(bool active);
+        void setTileDesignActive(bool active);
+        bool tileOverviewVisible() const;
+        void setTileMapping(const GateLevelMapping &mapping);
         void tilePlaced(const QPoint &center);
         void setClockMenuTarget(const QRectF &region);
         void setEmptyStateVisible(bool visible);
@@ -69,6 +76,14 @@ class QCADView : public QGraphicsView
         bool highQualityMode = false;
         bool cellGridVisible = false;
         bool zonePreview = false;
+        bool tileDesignActive = false;
+        struct MappedTile {
+            qca_tile::Logic logic;
+            QVector<int> footprint;
+        };
+        QHash<QPair<int,int>, MappedTile> mappedTiles;
+        void paintWithTiles(QPaintEvent *event, QCADScene *canvas);
+        void drawTileOverview(QPainter *painter, const QCADScene *canvas, const QRectF &rect) const;
         bool placedHere = false;
         QPoint clockPointer{-1, -1};
         QRectF clockMenuTarget;

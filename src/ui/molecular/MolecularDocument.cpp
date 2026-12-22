@@ -1,6 +1,8 @@
 #include "ui/mainwindow/DesignFile.h"
 #include "MolecularEditor.h"
 #include "MolecularCanvas.h"
+#include "ui/UiScale.h"
+#include <QAction>
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -12,10 +14,42 @@
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
+#include <QTabWidget>
+#include <algorithm>
 #include <stdexcept>
 
 namespace
 {
+// Assign one fresh name per pair, including when stamping an entire template
+// into a hand-drawn layout with existing custom signals.
+void nameNewPorts(QVector<mol::Site> &stamp, const mol::Check &rules)
+{
+    QSet<QString> used;
+    for (const auto &s : rules.inputs + rules.outputs)
+        used.insert(s);
+    QHash<QString, QString> names;
+    int in = 0, out = 0;
+    for (auto &s : stamp) {
+        if (s.role != mol::Role::Input && s.role != mol::Role::Output)
+            continue;
+        auto &name = names[s.name];
+        if (name.isEmpty()) {
+            do {
+                if (s.role == mol::Role::Input) {
+                    name = in < 24 ? QString(QChar('A' + in)) : "I" + QString::number(in + 1);
+                    ++in;
+                } else {
+                    ++out;
+                    name = out == 1 ? QString("Y") : "Y" + QString::number(out);
+                }
+            } while (used.contains(name));
+            used.insert(name);
+        }
+        s.name = name;
+    }
+}
+
 QString geometryMode(const mol::Design &design)
 {
     if (design.sites.isEmpty())
@@ -132,11 +166,29 @@ void MolecularEditor::editTiles(const QVector<mol::Placement> &tiles)
 
 void MolecularEditor::place(const QString &id, QPoint origin, int replace)
 {
-    if (progress || (!state.design.sites.isEmpty() && state.design.tiles.isEmpty()))
+    if (progress)
         return;
     auto cells = state.design.tiles;
     if (replace >= cells.size())
         return;
+    if (cells.isEmpty() && !state.design.sites.isEmpty()) {
+        // In free geometry, stamp a complete template and its external pads.
+        // Reassembling the document from templates would erase manual sites.
+        if (!mol::findTile(id))
+            return;
+        try {
+            auto stamp = mol::assemble({{origin, id}}).sites;
+            for (const auto &site : qAsConst(stamp))
+                if (canvas->siteAt(site.pos) >= 0)
+                    return showStatus(UiScale::bilingual("The template or its ports overlap existing cells.",
+                                                          "模板或端口与已有元胞重叠。"));
+            nameNewPorts(stamp, rules);
+            editSites(state.design.sites + stamp);
+        } catch (const std::exception &e) {
+            showStatus(QString::fromUtf8(e.what()));
+        }
+        return;
+    }
     for (int i = 0; i < cells.size(); ++i) {
         if (i != replace && QRect(cells[i].origin, QSize(10, 10)).intersects(QRect(origin, QSize(10, 10)))) {
             showStatus(tr("Cell occupied. Select a free tile or move the existing cell."));
@@ -153,8 +205,65 @@ void MolecularEditor::place(const QString &id, QPoint origin, int replace)
     editTiles(cells);
 }
 
+void MolecularEditor::editSites(QVector<mol::Site> sites)
+{
+    auto next = state;
+    next.design = mol::fromSites(std::move(sites));
+    // An inferred delay belongs only to the original set of templates.
+    if (!state.design.tiles.isEmpty())
+        next.sim.latency.clear();
+    sync(next, mol::check(next.design));
+    commit(next, tr("Edit cells"));
+}
+
+void MolecularEditor::placeCell(QPoint position, int move)
+{
+    if (progress || !canvas->cellMode() || move >= state.design.sites.size())
+        return;
+    auto stamp = move < 0 ? cellBrush() : canvas->cellStamp(move);
+    if (!canvas->canPlaceCells(position, stamp, move))
+        return showStatus(UiScale::bilingual("Cell occupied. Choose an empty site.", "此处已有元胞，请选择空位。"));
+    auto sites = state.design.sites;
+    if (move >= 0) {
+        if (sites.at(move).pos == position)
+            return;
+        const auto delta = position - sites.at(move).pos;
+        for (int i : canvas->cellGroup(move))
+            sites[i].pos += delta;
+    } else {
+        for (auto &s : stamp)
+            s.pos += position;
+        const int occupied = canvas->siteAt(position);
+        if (occupied >= 0) {
+            const auto &current = sites.at(occupied);
+            const auto &s = stamp.first();
+            if (current.phase == s.phase && current.angle == s.angle && current.name == s.name)
+                return;
+            sites[occupied] = s;
+        } else {
+            if (stamp.size() > 1)
+                nameNewPorts(stamp, rules);
+            sites += stamp;
+        }
+    }
+    editSites(std::move(sites));
+}
+
 void MolecularEditor::removeSelected()
 {
+    if (progress)
+        return;
+    if (canvas->cellMode()) {
+        auto group = canvas->cellGroup(canvas->selected());
+        if (group.isEmpty())
+            return;
+        auto sites = state.design.sites;
+        std::sort(group.begin(), group.end(), std::greater<int>());
+        for (int index : group)
+            sites.removeAt(index);
+        editSites(std::move(sites));
+        return;
+    }
     auto cells = state.design.tiles;
     if (canvas->selected() < 0 || canvas->selected() >= cells.size())
         return;
@@ -249,6 +358,10 @@ bool MolecularEditor::load(const QString &path)
         filePath = path;
         DesignFile::remember(path);
         apply(doc);
+        if (doc.design.tiles.isEmpty() && !doc.design.sites.isEmpty()) {
+            libraryTabs->setCurrentWidget(cellPage);
+            selectTool->trigger();
+        }
         canvas->fit();
         emit titleChanged();
         return true;

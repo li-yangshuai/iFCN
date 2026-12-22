@@ -1,0 +1,19 @@
+{
+    "customVectors": false,
+    "geometryMode": "raw",
+    "holdStep": 8,
+    "inputs": [
+        "A"
+    ],
+    "latency": {
+        "Y": 1
+    },
+    "load": 4,
+    "model": "DB17",
+    "qll": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<qcalayout>\n  <technologies>\n    <settings tech=\"MolFCN\">\n      <property name=\"Layoutwidth\" value=\"10\"/>\n      <property name=\"Layoutheight\" value=\"2\"/>\n      <property name=\"PhaseNumber\" value=\"4\"/>\n      <property name=\"Intermolecular Distance\" value=\"1000\"/>\n      <property name=\"layersEnabled\" value=\"false\"/>\n    </settings>\n  </technologies>\n  <components>\n    <item tech=\"MolFCN\" name=\"IdealMolecule\"/>\n  </components>\n  <layout>\n    <item comp=\"0\" id=\"1\" x=\"1\" y=\"0\" layer=\"0\">\n      <property name=\"phase\" value=\"0\"/>\n    </item>\n    <item comp=\"0\" id=\"2\" x=\"2\" y=\"0\" layer=\"0\">\n      <property name=\"phase\" value=\"0\"/>\n    </item>\n    <item comp=\"0\" id=\"3\" x=\"1\" y=\"1\" layer=\"0\">\n      <property name=\"phase\" value=\"0\"/>\n    </item>\n    <item comp=\"0\" id=\"4\" x=\"2\" y=\"1\" layer=\"0\">\n      <property name=\"phase\" value=\"0\"/>\n    </item>\n    <item comp=\"0\" id=\"5\" x=\"3\" y=\"0\" layer=\"0\">\n      <property name=\"phase\" value=\"1\"/>\n    </item>\n    <item comp=\"0\" id=\"6\" x=\"4\" y=\"0\" layer=\"0\">\n      <property name=\"phase\" value=\"1\"/>\n    </item>\n    <item comp=\"0\" id=\"7\" x=\"3\" y=\"1\" layer=\"0\">\n      <property name=\"phase\" value=\"1\"/>\n    </item>\n    <item comp=\"0\" id=\"8\" x=\"4\" y=\"1\" layer=\"0\">\n      <property name=\"phase\" value=\"1\"/>\n    </item>\n    <item comp=\"0\" id=\"9\" x=\"5\" y=\"0\" layer=\"0\">\n      <property name=\"phase\" value=\"2\"/>\n    </item>\n    <item comp=\"0\" id=\"10\" x=\"6\" y=\"0\" layer=\"0\">\n      <property name=\"phase\" value=\"2\"/>\n    </item>\n    <item comp=\"0\" id=\"11\" x=\"5\" y=\"1\" layer=\"0\">\n      <property name=\"phase\" value=\"2\"/>\n    </item>\n    <item comp=\"0\" id=\"12\" x=\"6\" y=\"1\" layer=\"0\">\n      <property name=\"phase\" value=\"2\"/>\n    </item>\n    <item comp=\"0\" id=\"13\" x=\"7\" y=\"0\" layer=\"0\">\n      <property name=\"phase\" value=\"3\"/>\n    </item>\n    <item comp=\"0\" id=\"14\" x=\"8\" y=\"0\" layer=\"0\">\n      <property name=\"phase\" value=\"3\"/>\n    </item>\n    <item comp=\"0\" id=\"15\" x=\"7\" y=\"1\" layer=\"0\">\n      <property name=\"phase\" value=\"3\"/>\n    </item>\n    <item comp=\"0\" id=\"16\" x=\"8\" y=\"1\" layer=\"0\">\n      <property name=\"phase\" value=\"3\"/>\n    </item>\n    <pin tech=\"MolFCN\" name=\"A\" direction=\"0\" id=\"17\" x=\"0\" y=\"0\" layer=\"0\"/>\n    <pin tech=\"MolFCN\" name=\"A\" direction=\"0\" id=\"18\" x=\"0\" y=\"1\" layer=\"0\"/>\n    <pin tech=\"MolFCN\" name=\"Y\" direction=\"1\" id=\"19\" x=\"9\" y=\"0\" layer=\"0\"/>\n    <pin tech=\"MolFCN\" name=\"Y\" direction=\"1\" id=\"20\" x=\"9\" y=\"1\" layer=\"0\"/>\n  </layout>\n</qcalayout>\n",
+    "vectors": [
+        "0",
+        "1"
+    ],
+    "version": 1
+}

@@ -44,6 +44,10 @@ struct Check {
 
 const QVector<Tile> &library();
 const Tile *findTile(const QString &id);
+// Group exact SIM(7) geometry only. Never add, move or delete a user site.
+Design fromSites(QVector<Site> sites);
+// Driver signs and output directions follow the same convention as the tile library.
+QVector<Site> portPair(Role role, QChar side, const QString &name);
 Design readQll(const QByteArray &xml); // throws std::runtime_error on malformed input
 QByteArray writeQll(const Design &design);
 Design assemble(const QVector<Placement> &tiles, const Design &previous = {}); // preserve matching port names

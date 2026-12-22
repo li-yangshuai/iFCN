@@ -230,6 +230,7 @@ void GateLevelMapping::resetForCellLayout(const QStringList &layerNames)
     GateLevelMapping empty;
     swapMappingData(empty);
     resetSceneLayers(mainWindow, layerNames);
+    mainWindow->view->setTileMapping(*this);
 }
 
 void GateLevelMapping::swapMappingData(GateLevelMapping &other)
@@ -257,6 +258,7 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath, bool s
     candidate.mainWindow = mainWindow;
     if (!candidate.loadCandidate(filePath, showDialogs)) return false;
     swapMappingData(candidate);
+    mainWindow->view->setTileMapping(*this);
     mainWindow->updateLayoutInfoFromMapping(*this);
     emit mappingLoaded();
     if (showDialogs) {

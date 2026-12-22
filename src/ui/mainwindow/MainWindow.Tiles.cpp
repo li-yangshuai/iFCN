@@ -130,7 +130,7 @@ void MainWindow::createTilePage()
     grid->addWidget(tileMirror, row, 1);
     grid->addWidget(tilePins, row + 1, 0, 1, 2);
     const int index = toolBox->addTab(page, tr("Tiles"));
-    toolBox->setTabToolTip(index, tr("Place gates and wires on the 5 × 5 clock grid"));
+    toolBox->setTabToolTip(index, tr("Place gates and wires on the 5 × 5 clock grid. Zoom out for gate names and fan-in → fan-out. Blue arrows enter, orange arrows leave."));
 
     const auto refresh = [this] {
         tileRotate->setText(QStringLiteral("%1°").arg(tileTurns * 90));
@@ -162,7 +162,12 @@ void MainWindow::createTilePage()
     }
     connect(clockComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, refresh);
     connect(toolBox, &QTabWidget::currentChanged, this, &MainWindow::updateTileTool);
+    // A change to one cell can reveal or hide an entire tile.
+    connect(scene, &QGraphicsScene::selectionChanged, this, [this] {
+        if (view->tileOverviewVisible()) view->viewport()->update();
+    });
     connect(this, &MainWindow::designEdited, this, [this] {
+        if (view->tileOverviewVisible()) view->viewport()->update();
         if (!scene->tileSites().isEmpty())
             view->setZonePreview(true);
     });
@@ -174,7 +179,11 @@ void MainWindow::createTilePage()
 
 void MainWindow::updateTileTool()
 {
-    const bool active = tilePage && toolBox->currentWidget() == tilePage && currentMode == EditMode::Insert;
+    const bool tileDesign = tilePage && toolBox->currentWidget() == tilePage;
+    const bool active = tileDesign && currentMode == EditMode::Insert;
+    view->setTileDesignActive(tileDesign);
+    if (active)
+        scene->previewTile = {Kind(tileGroup->checkedId()), tileTurns, tileMirror->isChecked(), tilePins->isChecked()};
     scene->setPlacementTile(active ? qca_tile::sites(Kind(tileGroup->checkedId()), tileTurns,
                                                      tileMirror->isChecked(), tilePins->isChecked())
                                    : QVector<qca_tile::Site>{});
@@ -231,6 +240,7 @@ void MainWindow::insertTile(QPoint center, int phase)
             }
         }
     }
+    scene->declaredTiles.insert({layer, center.x(), center.y()}, scene->previewTile);
     if (withPorts)
         refreshInputNames();
     setDirty(true);

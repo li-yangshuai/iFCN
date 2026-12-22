@@ -12,6 +12,7 @@ class QLabel;
 class QListWidget;
 class QComboBox;
 class QTableWidget;
+class QTabWidget;
 class QSplitter;
 class QProgressDialog;
 class QProcess;
@@ -31,6 +32,7 @@ public:
     const mol::Simulation &settings() const { return state.sim; }
     QString lastResult() const { return resultPath; }
     void place(const QString &id, QPoint origin, int replace = -1);
+    void placeCell(QPoint position, int move = -1);
     enum class ModelUse { Preferences, ChargeTables, LiveScerpa };
     static bool configureModels(QWidget *parent, ModelUse use);
     void runSimulation();
@@ -51,6 +53,11 @@ private:
     friend class DocumentEdit;
     void buildActions();
     void buildPanels();
+    void updateWorkspaceFont();
+    void buildCellPage();
+    void chooseCell(int index);
+    QVector<mol::Site> cellBrush() const;
+    void editSites(QVector<mol::Site> sites);
     void chooseFamily(int index);
     void showRules();
     void verifyLogic();
@@ -74,6 +81,11 @@ private:
     TabbedMainWindow *host;
     MolecularCanvas *canvas = nullptr;
     QSplitter *splitter = nullptr;
+    QTabWidget *libraryTabs = nullptr;
+    QWidget *cellPage = nullptr;
+    QListWidget *cellTypes = nullptr;
+    QLabel *sideTitle = nullptr;
+    QComboBox *cellSide = nullptr;
     QListWidget *families = nullptr;
     QComboBox *orientations = nullptr;
     QTableWidget *pins = nullptr;
@@ -88,4 +100,6 @@ private:
     std::shared_ptr<std::atomic_bool> cancelled;
     QProcess *router = nullptr;
     std::unique_ptr<QTemporaryDir> routingDir;
+    int preferredLibraryWidth = 0;
+    int preferredInspectorWidth = 0;
 };

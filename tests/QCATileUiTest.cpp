@@ -110,6 +110,18 @@ void checkCanvas()
     assert(cells(*editor).size() == 9);
 }
 
+void saveAs(MainWindow &editor, const QString &path)
+{
+    QTimer::singleShot(0, [path] {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        assert(dialog);
+        dialog->selectFile(path);
+        QMetaObject::invokeMethod(dialog, "accept");
+    });
+    QMetaObject::invokeMethod(&editor, "slotSaveAs");
+    assert(editor.currentFilePath() == path && !editor.isWindowModified());
+}
+
 void checkTiles(bool fast, const QString &path)
 {
     MainWindow editor;
@@ -130,7 +142,7 @@ void checkTiles(bool fast, const QString &path)
 
     auto *tabs = editor.toolBox;
     auto *tiles = tabs->findChild<QWidget *>("qcaTiles");
-    assert(tiles && tabs->indexOf(tiles) >= 0);
+    assert(tiles && tabs->indexOf(tiles) == 1);
     auto use = [&](const char *name) {
         tabs->setCurrentWidget(tiles);
         auto *button = tiles->findChild<QToolButton *>(name);
@@ -167,6 +179,8 @@ void checkTiles(bool fast, const QString &path)
     editor.scene->setClockGridVisible(false);
     place(editor, 12, 72); // Off center, inside the zone centered at (40, 40).
     const auto gate = cells(editor);
+    const auto declared = editor.scene->declaredTiles;
+    assert(declared.size() == 1 && declared.first().kind == qca_tile::Kind::And);
     assert(gate.size() == 9 && editor.isWindowModified());
     for (int i = 0; i <= 80; i += 20) {
         expect(i, 40, Type::NormalCell);
@@ -177,9 +191,9 @@ void checkTiles(bool fast, const QString &path)
     place(editor, 40, 40);
     assert(cells(editor) == gate);
     history("editUndo");
-    assert(cells(editor).isEmpty());
+    assert(cells(editor).isEmpty() && editor.scene->declaredTiles.isEmpty());
     history("editRedo");
-    assert(cells(editor) == gate);
+    assert(cells(editor) == gate && editor.scene->declaredTiles == declared);
 
     // An occupied endpoint must reject the whole tile, including its free center.
     normal(180, 40);
@@ -200,18 +214,12 @@ void checkTiles(bool fast, const QString &path)
     expect(140, 0, Type::FixedCell_0);
     const auto beforeSave = cells(editor);
     assert(beforeSave.size() == 18);
-    QTimer::singleShot(0, [path] {
-        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-        assert(dialog);
-        dialog->selectFile(path);
-        QMetaObject::invokeMethod(dialog, "accept");
-    });
-    QMetaObject::invokeMethod(&editor, "slotSaveAs");
-    assert(editor.currentFilePath() == path && !editor.isWindowModified());
+    saveAs(editor, path);
     MainWindow reopened;
     reopened.disableStartupRestore();
     reopened.loadFile(path, false);
     assert(cells(reopened) == beforeSave);
+    assert(reopened.scene->declaredTiles == editor.scene->declaredTiles);
 
     use("tileRotate");
     place(editor, 240, 40);
@@ -255,6 +263,157 @@ void checkTiles(bool fast, const QString &path)
         expect(x, 140, Type::NormalCell);
     expect(340, 140, Type::OutputCell);
 }
+
+// Exercise the same edits both on plain cells and on the proxies of an
+// imported layout. The four-way splitter needs its declaration to distinguish
+// it from a majority gate after moving, copying or reopening the document.
+void checkTileEdits(const QString &mapping, const QString &path)
+{
+    MainWindow editor;
+    editor.disableStartupRestore();
+    editor.resize(1200, 760);
+    editor.show();
+    editor.enterManualDesign();
+    if (!mapping.isEmpty()) editor.loadFile(mapping, false);
+    QApplication::processEvents();
+    auto *scene = editor.scene;
+    assert(scene->usesFastCells() == !mapping.isEmpty());
+    const auto command = [&](const char *name) {
+        auto *action = editor.findChild<QAction *>(name);
+        assert(action && action->isEnabled());
+        action->trigger();
+        QApplication::processEvents();
+    };
+    const auto drag = [&](int dx, int dy) {
+        assert(scene->selectedItems().size() == 9);
+        for (auto *item : scene->selectedItems()) item->moveBy(dx, dy);
+        QGraphicsSceneMouseEvent release(QEvent::GraphicsSceneMouseRelease);
+        release.setButton(Qt::LeftButton);
+        QApplication::sendEvent(scene, &release);
+        QApplication::processEvents();
+    };
+    const auto selectGate = [&](int x, int y) {
+        scene->clearSelection();
+        for (auto *item : scene->items(QRectF(x - 42, y - 42, 84, 84)))
+            if (item->type() == QCADCellItem::Type) item->setSelected(true);
+    };
+    const auto before = cells(editor);
+    editor.view->setCanvasScale(.82, editor.view->viewport()->rect().center());
+    editor.view->centerOn(5040, 4040);
+    editor.toolBox->setCurrentIndex(1);
+    editor.findChild<QToolButton *>("tileFan3")->click();
+    place(editor, 5040, 4040);
+    assert(scene->declaredTiles.contains({0, 5040, 4040}));
+    editor.selectModeButton->click();
+    selectGate(5040, 4040);
+    drag(100, 0);
+    assert(scene->declaredTiles.size() == 1 && scene->declaredTiles.contains({0, 5140, 4040}));
+    command("editUndo");
+    assert(scene->declaredTiles.contains({0, 5040, 4040}));
+    command("editRedo");
+    selectGate(5140, 4040);
+    command("editCopy");
+    const int next = editor.layers.size();
+    command("addCellLayer");
+    command("editPaste");
+    assert(scene->declaredTiles.contains({next, 5240, 4140}));
+    command("deleteCellLayer");
+    assert(scene->declaredTiles.size() == 1);
+    command("editUndo");
+    assert(scene->declaredTiles.contains({next, 5240, 4140}));
+    command("editRedo");
+    editor.layerComboBox->setCurrentIndex(0);
+
+    // The corner of the next zone is occupied. Dragging must roll back,
+    // and Paste must skip this zone without moving the unrelated cell.
+    editor.toolBox->setCurrentIndex(0);
+    editor.buttonGroup->button(int(Type::NormalCell))->click();
+    place(editor, 5200, 4100);
+    editor.selectModeButton->click();
+    selectGate(5140, 4040);
+    drag(100, 100);
+    assert(scene->declaredTiles.contains({0, 5140, 4040}));
+    command("editPaste");
+    assert(scene->declaredTiles.size() == 2 && scene->declaredTiles.contains({0, 5340, 4240}));
+    assert(cells(editor).contains({5200, 4100}));
+    saveAs(editor, path);
+    MainWindow reopened;
+    reopened.disableStartupRestore();
+    reopened.loadFile(path, false);
+    assert(cells(reopened) == cells(editor));
+    assert(reopened.scene->declaredTiles == scene->declaredTiles);
+    command("editUndo");
+    command("editUndo");
+    selectGate(5140, 4040);
+    command("editDelete");
+    assert(cells(editor) == before && scene->declaredTiles.isEmpty());
+}
+
+void checkOverview(const QString &file)
+{
+    TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
+    auto *editor = host.findChild<MainWindow *>();
+    editor->disableStartupRestore();
+    host.resize(1792, 820);
+    host.show();
+    editor->enterManualDesign();
+    auto *view = editor->view;
+    auto *tabs = editor->toolBox;
+    auto *tiles = tabs->findChild<QWidget *>("qcaTiles");
+    tabs->setCurrentWidget(tiles);
+    auto zoom = [&](qreal scale) {
+        view->setCanvasScale(scale, view->viewport()->rect().center());
+        QApplication::processEvents();
+    };
+    zoom(.82);
+    view->centerOn(5040, 4040);
+    editor->findChild<QToolButton *>("tileMaj")->click();
+    place(*editor, 4940, 4040);
+    editor->findChild<QToolButton *>("tileFan3")->click();
+    place(*editor, 5140, 4040);
+    editor->selectModeButton->click();
+    assert(view->tileOverviewVisible());
+    const auto grab = [&](QPoint center) {
+        QApplication::processEvents();
+        const QPoint pos = view->mapFromScene(center);
+        return view->viewport()->grab(QRect(pos - QPoint(33,33), QSize(66,66))).toImage();
+    };
+    const QPoint maj(4940,4040), fork(5140,4040);
+    const auto first = grab(maj);
+    assert(first != grab(fork)); // Identical pinless geometry, distinct declared logic.
+    const auto before = cells(*editor);
+    tabs->setCurrentIndex(0);
+    assert(!view->tileOverviewVisible());
+    assert(grab(maj) != first && grab(maj) == grab(fork));
+    tabs->setCurrentWidget(tiles);
+    zoom(1.65);
+    assert(!view->tileOverviewVisible());
+    zoom(.28);
+    assert(!view->tileOverviewVisible());
+    assert(before == cells(*editor));
+    if (!file.isEmpty()) {
+        editor->loadFile(file, false);
+        assert(editor->scene->usesFastCells());
+        tabs->setCurrentWidget(tiles);
+        QApplication::processEvents();
+        zoom(.75);
+        view->centerOn(editor->scene->fastRenderBounds().center());
+        QApplication::processEvents();
+        assert(view->tileOverviewVisible());
+        const auto out = qEnvironmentVariable("IFCN_QCA_OVERVIEW");
+        const auto schematic = view->viewport()->grab();
+        if (!out.isEmpty()) {
+            assert(host.grab().save(out + "/qca-tiles.png"));
+            assert(schematic.save(out + "/qca-canvas.png"));
+        }
+        tabs->setCurrentIndex(0);
+        QApplication::processEvents();
+        const auto physical = view->viewport()->grab();
+        assert(!view->tileOverviewVisible() && physical.toImage() != schematic.toImage());
+        if (!out.isEmpty())
+            assert(physical.save(out + "/qca-cells.png"));
+    }
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -271,10 +430,15 @@ int main(int argc, char **argv)
     if (qEnvironmentVariableIsSet("IFCN_TILE_ZH")) {
         UiScale::settings().setValue("appearance/language", "zh_CN");
         UiScale::settings().setValue("appearance/theme", "light");
-        UiScale::settings().setValue("appearance/zoom", 140);
+        UiScale::settings().setValue("appearance/zoom", 115);
     }
     UiScale::initialize();
     checkCanvas();
+    const auto sample = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().absoluteFilePath(
+        "../results/Combinational/03-GA-2DDWave/TOY/FA/GA-2DDWave__TOY__FA.ifcn");
+    checkOverview(qEnvironmentVariable("IFCN_QCA_SAMPLE", sample));
+    checkTileEdits({}, work.filePath("manual-edit.qca"));
+    checkTileEdits(sample, work.filePath("mapped-edit.qca"));
     checkTiles(false, work.filePath("manual.qca"));
     checkTiles(true, work.filePath("fast.qca"));
 }

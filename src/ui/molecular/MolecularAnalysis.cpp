@@ -311,7 +311,7 @@ void MolecularEditor::simulationSetup()
     QTableWidget *delays = nullptr;
     if (rules.latency.isEmpty()) {
         layout->addWidget(
-            hint(tr("The imported geometry has no inferred timing. Set each output latency in cycles.")));
+            hint(tr("Set the delay of each output in cycles for this custom layout.")));
         delays = new QTableWidget(rules.outputs.size(), 2);
         delays->setHorizontalHeaderLabels({tr("Output"), tr("Latency")});
         delays->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);

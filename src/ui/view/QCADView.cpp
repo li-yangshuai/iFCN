@@ -153,6 +153,8 @@ void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
 {
     QGraphicsView::drawForeground(painter, rect);
     auto *canvas = qobject_cast<QCADScene *>(scene());
+    if (canvas && canvas->tileOverlay)
+        drawTileOverview(painter, canvas, rect);
     if (canvas && !canvas->tileSites().isEmpty() && clockMenuTarget.isEmpty() && !clockHighlight.isEmpty()) {
         if (!placedHere) canvas->drawTilePreview(painter, clockHighlight);
     } else if (!clockHighlight.isEmpty()) {
@@ -177,7 +179,7 @@ void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
     if (scale <= 0) return;
     constexpr qreal origin = -GRID_SIZE / 2.0;
     constexpr int cellsPerZone = CLOCK_SCHEME_SIZE_5 / GRID_SIZE;
-    qreal step = GRID_SIZE;
+    qreal step = tileOverviewVisible() ? CLOCK_SCHEME_SIZE_5 : GRID_SIZE;
     while (step * scale < 9) step *= cellsPerZone;
     QVector<QLineF> minor, major;
     const auto lines = [&](qreal from, qreal to, bool vertical) {
@@ -235,7 +237,11 @@ void QCADView::setSearchPreview(const QImage &image, const QString &caption)
 // the undo stack, a simulation snapshot or a layout export.
 void QCADView::paintEvent(QPaintEvent *event)
 {
-    QGraphicsView::paintEvent(event);
+    auto *canvas = qobject_cast<QCADScene *>(scene());
+    if (canvas && tileOverviewVisible())
+        paintWithTiles(event, canvas);
+    else
+        QGraphicsView::paintEvent(event);
     if (searchPreview.isNull() || !emptyStateVisible || startPanelEnabled) return;
     QPainter painter(viewport());
     painter.setFont(UiScale::uiFont(UiScale::workspacePercent(window()->size())));

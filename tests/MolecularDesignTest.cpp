@@ -109,6 +109,36 @@ void editTest()
     require(valid(balanced).latency.value("Y") == 2, "Incorrect balanced gate timing");
 }
 
+void siteTest()
+{
+    // Active sites alone match the raw SIM(7) resource, yet deleting the
+    // terminals in a user draft must not cause them to come back on import.
+    for (const auto &tile : library()) {
+        const auto draft = fromSites(tile.sites);
+        const auto xml = writeQll(draft);
+        const auto copy = readQll(xml);
+        require(draft.tiles.isEmpty() && copy.tiles.isEmpty() && copy.sites.size() == tile.sites.size() &&
+                    writeQll(copy) == xml, "Lost a terminal-free draft: " + tile.id);
+        const auto complete = assemble({{{0, 0}, tile.id}});
+        // Recreate every two-lane pin with the manual tool. Its direction,
+        // names and locations must agree with automatic assembly on all faces.
+        auto sites = tile.sites;
+        for (int i = sites.size(); i < complete.sites.size(); i += 2) {
+            const auto &pin = complete.sites.at(i);
+            const auto side = pin.pos.x() < 0 ? 'W' : pin.pos.x() >= 10 ? 'E' : pin.pos.y() < 0 ? 'N' : 'S';
+            for (auto site : portPair(pin.role, side, pin.name)) {
+                site.pos += pin.pos;
+                sites.append(site);
+            }
+        }
+        const auto recovered = fromSites(sites);
+        require(recovered.tiles.size() == 1 && recovered.tiles.first().id == tile.id &&
+                    writeQll(recovered) == writeQll(complete), "Could not recover tile: " + tile.id);
+        sites.removeLast();
+        require(fromSites(sites).tiles.isEmpty(), "Partial pin pair recognized: " + tile.id);
+    }
+}
+
 void drcTest()
 {
     const Placement gate{{0, 0}, "0_AND_dw"};
@@ -216,6 +246,7 @@ int main(int argc, char **argv)
     try {
         libraryTest();
         editTest();
+        siteTest();
         drcTest();
         digitalTest();
         importTest();

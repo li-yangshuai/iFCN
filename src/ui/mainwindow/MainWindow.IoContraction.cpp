@@ -170,6 +170,7 @@ bool MainWindow::contractCurrentCellLevelIo()
     if (fastLayout) {
         ioContractionOriginalFastCells = scene->fastCellsByLayer();
         ioContractionOriginalSnapshot = DesignSnapshot();
+        ioContractionOriginalSnapshot.declaredTiles = scene->declaredTiles;
     } else {
         ioContractionOriginalFastCells.clear();
         ioContractionOriginalSnapshot = regularSnapshot;
@@ -177,6 +178,9 @@ bool MainWindow::contractCurrentCellLevelIo()
     ioContractionPreviewActive = true;
 
     scene->clearSelection();
+    // Compaction moves rows and columns independently of the original tiles.
+    scene->declaredTiles.clear();
+    regularSnapshot.declaredTiles.clear();
     if (fastLayout) {
         QVector<QVector<QCADScene::FastCellRecord>> fastCells(cellsByLayer.size());
         for (int layer = 0; layer < cellsByLayer.size(); ++layer) {
@@ -270,6 +274,7 @@ void MainWindow::restoreOriginalLayoutBeforeIoContraction()
     if (originalWasFast) {
         scene->replaceFastCells(originalFastCells);
         scene->replaceFastClockRegions(originalClockRegions);
+        scene->declaredTiles = originalSnapshot.declaredTiles;
     } else {
         restoreDesignSnapshot(originalSnapshot, false);
     }

@@ -54,7 +54,7 @@ if(IFCN_BUILD_LAYOUT_BINDINGS)
 endif()
 
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/doc/"
-    DESTINATION doc FILES_MATCHING PATTERN "*.png" PATTERN "*.md")
+    DESTINATION doc FILES_MATCHING PATTERN "*.png" PATTERN "*.md" PATTERN "*.molfcn")
 # The desktop package only needs the editable layouts from the results archive.
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/results/"
     DESTINATION results FILES_MATCHING PATTERN "*.ifcn")

@@ -141,12 +141,14 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile, ZIP_DEFLATED
           files = sorted(Path('results').rglob('*.ifcn'))
+          molecular = sorted(Path('doc/examples').glob('*.molfcn'))
           installed = Path(environ['RUNNER_TEMP']) / 'installed'
           assert files and files == sorted(p.relative_to(installed) for p in (installed / 'results').rglob('*.ifcn'))
+          assert Path('doc/examples/manual-wire.molfcn') in molecular
           with ZipFile('dist/iFCN-examples.zip', 'w', ZIP_DEFLATED) as archive:
               archive.write("doc/README.md")
               archive.write("NOTICE")
-              for path in sorted(Path('results/PULSE').rglob('*')):
+              for path in molecular + sorted(Path('results/PULSE').rglob('*')):
                   if path.is_file():
                       assert (installed / path).read_bytes() == path.read_bytes()
                       archive.write(path)

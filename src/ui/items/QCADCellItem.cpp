@@ -41,6 +41,7 @@ public:
     void draw(QPainter *painter) override
     {
         const auto *scene = qobject_cast<QCADScene *>(label->scene());
+        if (scene && label->parentItem() && scene->coveredByTile(label->parentItem()->scenePos())) return;
         const qreal lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
         qreal scale = scene ? scene->cellLabelScale(lod) : 1.0;
         if (scale <= 1.0) {

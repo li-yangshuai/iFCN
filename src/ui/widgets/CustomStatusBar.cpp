@@ -256,7 +256,7 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     detailsButton->setAutoRaise(true);
 
     auto *summaryLayout = new QHBoxLayout(summaryWidget);
-    summaryLayout->setContentsMargins(5, 2, 5, 2);
+    summaryLayout->setContentsMargins(5, 1, 5, 1);
     summaryLayout->setSpacing(8);
     summaryLayout->addWidget(summaryBadgeLabel);
     summaryLayout->addWidget(messageArea, 1);
@@ -490,7 +490,7 @@ void CustomStatusBar::ensureOperationWidget()
     operationProgressBar->setMinimumWidth(120);
     const int scale = UiScale::workspacePercent(window()->size());
     for (auto *label : {operationTitleLabel, operationCountLabel, operationDetailLabel})
-        label->setFont(UiScale::uiFont(scale));
+        label->setFont(UiScale::workspaceFont(scale));
     operationProgressBar->setFixedHeight(UiScale::px(10, scale));
 
     auto *operationLayout = new QHBoxLayout(operationWidget);

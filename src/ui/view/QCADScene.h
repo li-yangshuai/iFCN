@@ -62,9 +62,37 @@ public:
     void addItem(QCADClockScheme *clock);
     bool placeClockScheme(const int phases[4][4]);
     QRectF clockZoneRectAt(const QPointF &pos) const;
+    qca_tile::Declarations declaredTiles;
+    qca_tile::Declaration previewTile;
+    auto tileKey(int layer, const QPointF &pos) const
+    {
+        const auto center = clockCenterForPosition(pos).toPoint();
+        return std::make_tuple(layer, center.x(), center.y());
+    }
+    void forgetTileAt(int layer, const QPointF &pos)
+    {
+        if (declaredTiles.isEmpty()) return;
+        const auto key = tileKey(layer, pos);
+        // Leave the map shared with the undo stack when the edit is elsewhere.
+        if (declaredTiles.contains(key)) declaredTiles.remove(key);
+    }
+    qca_tile::Declarations matchingTiles(const QList<QGraphicsItem *> &cells,
+                                         qca_tile::Declarations candidates) const;
+    void transferTiles(const qca_tile::Declarations &tiles, QPoint offset, int layerShift = 0);
     void setPlacementTile(const QVector<qca_tile::Site> &sites) { placementTile = sites; }
     const QVector<qca_tile::Site> &tileSites() const { return placementTile; }
     void drawTilePreview(QPainter *painter, const QRectF &zone);
+    // Scoped to a single viewport paint. Only suppress a cell label when
+    // that particular tile will be rendered by the view.
+    struct TileGlyph {
+        qca_tile::Logic logic;
+        int phase = -1;
+        QString name;
+    };
+    using TileOverlay = QHash<QPair<int, int>, TileGlyph>;
+    const TileOverlay *tileOverlay = nullptr;
+    bool coveredByTile(const QPointF &position) const;
+    void visitTileCells(const QRectF &rect, const std::function<void(const FastCellRecord &)> &visit) const;
     int syncCellPhasesToZones();
     // int caculateCellatCsPhase(QPointF _cellPos);
 

@@ -257,8 +257,8 @@ private:
         void mouseReleaseEvent(QMouseEvent *event) override;
         QList<QAction *> panelActions;
         int selectedClockPhase() const;
-        void loadClockRegionsFromFile(const QString &fileName);
-        void writeClockRegions(QTextStream &out) const;
+        void loadLayoutAnnotations(const QString &fileName);
+        void writeLayoutAnnotations(QTextStream &out) const;
 
         /********各项菜单栏********/
         QMenu *fileMenu;
@@ -379,6 +379,7 @@ private:
         };
 
         struct DesignSnapshot {
+            qca_tile::Declarations declaredTiles;
             QVector<QString> layerNames;
             QVector<bool> layerVisible;
             int activeLayer = 0;

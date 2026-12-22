@@ -98,7 +98,12 @@ QString Job::python()
     const auto overridePath = qEnvironmentVariable("IFCN_MOLECULAR_PYTHON");
     if (!overridePath.isEmpty()) return overridePath;
     const auto configured = UiScale::settings().value("molecular/python").toString().trimmed();
-    if (!configured.isEmpty()) return configured;
+    // Older releases persisted interpreter paths. Ignore a removed virtual
+    // environment so it cannot hide the installed runtime after an upgrade.
+    if (!configured.isEmpty()) {
+        const auto executable = QStandardPaths::findExecutable(configured);
+        if (!executable.isEmpty()) return executable;
+    }
 #ifdef Q_OS_WIN
     const auto bundled = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../runtime/python/bin/python.exe");
     if (QFileInfo(bundled).isFile()) return bundled;
@@ -122,7 +127,9 @@ Job::Job(QObject *parent) : QObject(parent)
     connect(&process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, &Job::complete);
     connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart)
-            failed(process.errorString());
+            failed(UiScale::bilingual("Cannot start PULSE with %1. Check IFCN_MOLECULAR_PYTHON.",
+                                      "无法使用 %1 启动 PULSE，请检查 IFCN_MOLECULAR_PYTHON。")
+                       .arg(process.program()) + "\n" + process.errorString());
     });
 }
 

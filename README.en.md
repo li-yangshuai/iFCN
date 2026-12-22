@@ -20,11 +20,15 @@ On macOS, the Python backend for 2DDWave-LGD and LGD Max is separate. Apple has 
 
 Save your work before clicking **Download and Install**. The installed app downloads the package, verifies its SHA-256 checksum and installs it. Ubuntu requires system authorization. On macOS, you need write access to the installation folder. Portable builds require manual installation.
 
-**Feedback**  Use **Help → Contact Us…** to email Yangshuai Li (李杨帅) at [2023010123@mail.hfut.edu.cn](mailto:2023010123@mail.hfut.edu.cn) or copy the address. You can also report a bug or suggest a feature publicly on [GitHub Issues](https://github.com/li-yangshuai/iFCN/issues).
+**Tile library font size**  In **Edit → Preferences → Appearance**, choose 11 px (default) to 16 px. Select **Apply** or **OK** to save. This changes only the text inside the **Tiles** sidebar in QCA and MolFCN.
+
+**Feedback**  Open **Help → Contact Us** to file a [GitHub issue](https://github.com/li-yangshuai/iFCN/issues). Click the [email address](mailto:2023010123@mail.hfut.edu.cn) in the footer to start a draft, or select **Copy email**.
 
 ## Build a QCA circuit by hand
 
 Open **FCN → QCA Canvas** from the start page. Choose a gate or wire in **Tiles** and click a 5×5 clock zone. Press `R` to rotate, `F` to mirror or `Esc` to finish. Enable **I/O pins** to simulate a single gate. For a larger circuit, leave it off and place **Input** and **Output** tiles at the terminals. Switch to **Cells** to edit individual cells and save as `.qca`.
+
+In **Tiles**, set the canvas zoom to about 80% to see gate names. Blue arrows point into a tile and orange arrows point out. A label such as `3 → 1` means three inputs and one output. Zoom in or switch to **Cells** to inspect the individual sites. Older layouts without gate declarations keep the cell view wherever several gates share a shape.
 
 ## Try XOR2
 
@@ -46,6 +50,14 @@ Open **FCN → QCA Canvas** from the start page. Choose a gate or wire in **Tile
    To start offline, extract [SCERPA 4](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip) in advance. Select its root, `Database` or `17.ideal_zwitterionic` folder under **File → Molecular Models…** or set the default path with `IFCN_SCERPA_ROOT`. If the download or verification fails, iFCN prompts you to select a local folder.
 
 3. Open **Simulation → Molecular Simulation…** (`F5`) to edit vectors, output load and sampling step. All inputs update together once per cycle. For `00`, `01`, `10`, `11`, expect `0 0 0 1` after a one-cycle delay. DB17 uses 28 quasi-static steps per cycle. Steps do not measure physical time. Disagreement between the two probe lanes yields `X`.
+
+### Place molecular cells
+
+In **MolFCN → Cells**, choose phase 0–3 or a C0/C1 constant. Click an empty site to place a cell or click an active cell to change its phase. Press `Esc` to select and drag, or `Delete` to remove a selection. Input and output pins occupy pairs of neighboring sites and move together. You can also place a SIM(7) template in **Tiles** and refine it in **Cells**.
+
+Open the [hand-drawn two-lane wire](doc/examples/manual-wire.molfcn). Each lane has eight active cells, two per phase. Input A faces phase 0 and output Y faces phase 3. Press `F5` and check that Y has a one-cycle delay. With inputs `0`, `1`, Y should read `0`, `1` one cycle later.
+
+Set output delays for custom layouts in `F5`. PULSE supports outputs on the left and right edges. Use the native DB17 solver (`F5`) for top or bottom outputs.
 
 ### Run PULSE
 

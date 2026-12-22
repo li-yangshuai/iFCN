@@ -23,6 +23,13 @@ int px(int value, int scale = percent());
 QFont font(int pointSize, int scale = percent());
 // Workbench text uses logical pixels. The same size is available as @uiFont in style().
 QFont uiFont(int scale = percent());
+// Menus, toolbars and side panels in the main window.
+QFont workspaceFont(int scale);
+// Base size of text inside the Tiles page at 100% window zoom.
+constexpr int defaultLibraryFontSize = 11;
+constexpr int maxLibraryFontSize = 16;
+int libraryFontSize();
+QFont libraryFont(int scale);
 QFont codeFont(int pointSize, int scale = percent());
 QSize windowSize(QWidget *widget, QSize base);
 QString style(const QString &css, int scale = percent());
@@ -30,7 +37,7 @@ void onChanged(QObject *context, std::function<void()> apply);
 QString theme();
 bool isDark();
 QColor color(QColor original);
-void setAppearance(const QString &theme, int percent);
+void setAppearance(const QString &theme, int percent, int libraryPixels = libraryFontSize());
 QString language();
 void setLanguage(const QString &language);
 // Formatted text and custom views need to regenerate their content on a switch.

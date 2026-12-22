@@ -84,6 +84,7 @@ add_library(ifcn_ui OBJECT
     ui/items/QCADCellItem.cpp
     ui/items/QCATile.cpp
     ui/view/QCADView.cpp
+    ui/view/QCADTileOverview.cpp
     ui/view/QCADView.Start.cpp
     ui/view/QCADScene.cpp
     ui/view/QCADScene.ClockMenu.cpp

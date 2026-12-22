@@ -23,6 +23,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSlider>
+#include <QSpinBox>
 #include <QSplitter>
 #include <QTabBar>
 #include <QTableWidget>
@@ -127,6 +128,7 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
 {
     const bool chinese = expected == "zh_CN";
     assert(UiScale::language() == expected);
+    assert(UiScale::libraryFontSize() == (chinese ? 15 : 11));
     checkMenuAccess(host, editor);
     host.resize(1280, 730);
     QApplication::processEvents();
@@ -230,6 +232,7 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
         language->setCurrentIndex(language->findData(next));
         theme->setCurrentIndex(theme->findData(firstRun ? "light" : "dark"));
         zoom->setValue(firstRun ? 12 : 10);
+        dialog->findChild<QSpinBox *>("libraryFontSize")->setValue(firstRun ? 15 : 11);
         library->setChecked(!firstRun);
         source->setChecked(firstRun);
         status->setChecked(!firstRun);
@@ -340,7 +343,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
         }
     };
     resize(1280, 750);
-    checkFonts(100, 13);
+    checkFonts(100, 12);
     auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
     auto *activity = editor->findChild<QToolBar *>("activityBar");
     assert(workspace && workspace->iconSize().width() == 20);
@@ -403,10 +406,10 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(editor->toolBox->isHidden() && editor->verilogSourceDock->isVisible());
     assert(editor->view->width() > host.width() / 3);
     resize(1024, 600);
-    checkFonts(150, 16);
+    checkFonts(150, 15);
     assert(workspace->iconSize().width() <= 21 && activity->iconSize().width() <= 20);
     resize(800, 600);
-    checkFonts(150, 14);
+    checkFonts(150, 13);
     resize(640, 480);
     checkFonts(150, 12);
     assert(editor->layerComboBox->lineEdit()->text() == "Main");
@@ -428,7 +431,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
         assert(UiScale::percent() == 150);
     }
     resize(2548, 1495);
-    checkFonts(150, 20, 20);
+    checkFonts(150, 19, 19);
     assert(workspace && workspace->iconSize().width() >= 38);
     assert(activity->iconSize().width() == UiScale::px(24, 150));
     assert(activity->iconSize().width() < workspace->iconSize().width());
@@ -444,7 +447,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
 
     UiScale::setPercent(100);
     resize(1280, 750);
-    checkFonts(100, 13);
+    checkFonts(100, 12);
     assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
     assert(editor->view->width() > editor->verilogSourceDock->width());
     assert(editor->layoutInfoDock->isVisible() && editor->circuitSchematicDock->isHidden());
@@ -782,6 +785,7 @@ void editPreferences(MainWindow *editor)
         auto *theme = dialog->findChild<QComboBox *>("colorTheme");
         auto *language = dialog->findChild<QComboBox *>("interfaceLanguage");
         auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
+        auto *fontSize = dialog->findChild<QSpinBox *>("libraryFontSize");
         auto *source = dialog->findChild<QCheckBox *>("show_source");
         auto *library = dialog->findChild<QCheckBox *>("show_library");
         auto *tray = dialog->findChild<QCheckBox *>("closeToTray");
@@ -795,6 +799,22 @@ void editPreferences(MainWindow *editor)
         assert(theme->currentData() == "dark" && language->currentData() == "en");
         assert(zoom->minimum() == 7 && zoom->maximum() == 15);
         assert(source->isChecked() && library->isChecked());
+
+        // A font-only Apply must update the open Tiles palette without scaling the rest of the editor.
+        auto *fan = editor->findChild<QAbstractButton *>("tileFan3");
+        const auto cellSize = editor->buttonGroup->buttons().first()->font().pixelSize();
+        const auto canvasSize = editor->view->font().pixelSize();
+        assert(fontSize && fontSize->minimum() == 11 && fontSize->maximum() == 16 && fontSize->value() == 11);
+        assert(UiScale::percent() == 100 && fan && fan->font().pixelSize() == 11);
+        editor->toolBox->setCurrentIndex(1);
+        fontSize->setValue(16);
+        buttons->button(QDialogButtonBox::Apply)->click();
+        QApplication::processEvents();
+        assert(fan->isVisible() && fan->font().pixelSize() == 16);
+        assert(fan->width() >= fan->fontMetrics().horizontalAdvance(fan->text()));
+        assert(editor->buttonGroup->buttons().first()->font().pixelSize() == cellSize);
+        assert(editor->view->font().pixelSize() == canvasSize && UiScale::percent() == 100);
+        editor->toolBox->setCurrentIndex(0);
 
         theme->setCurrentIndex(theme->findData("light"));
         language->setCurrentIndex(language->findData("zh_CN"));
@@ -822,6 +842,7 @@ void editPreferences(MainWindow *editor)
         theme->setCurrentIndex(theme->findData("dark"));
         language->setCurrentIndex(language->findData("en"));
         zoom->setValue(15);
+        fontSize->setValue(12);
         source->setChecked(true);
         library->setChecked(true);
         tray->setChecked(true);
@@ -831,6 +852,7 @@ void editPreferences(MainWindow *editor)
     action->trigger();
     QApplication::processEvents();
     assert(UiScale::theme() == "light" && UiScale::percent() == 70 && UiScale::language() == "zh_CN");
+    assert(UiScale::libraryFontSize() == 16 && UiScale::settings().value("appearance/libraryFontSize").toInt() == 16);
     assert(action->text() == QStringLiteral("偏好设置…"));
     assert(editor->verilogSourceDock->isHidden() && editor->toolBox->isHidden());
 }
@@ -952,11 +974,14 @@ int main(int argc, char **argv)
         auto *buttons = dialog->findChild<QDialogButtonBox *>();
         auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
         assert(buttons && zoom && zoom->value() == 7);
+        auto *fontSize = dialog->findChild<QSpinBox *>("libraryFontSize");
+        assert(fontSize && fontSize->value() == 16);
         auto *updates = dialog->findChild<QCheckBox *>("automaticUpdates");
         assert(updates && !updates->isChecked());
         auto *tray = dialog->findChild<QCheckBox *>("closeToTray");
         assert(tray && !tray->isChecked());
         buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+        assert(fontSize->value() == 11 && UiScale::libraryFontSize() == 16);
         assert(tray->isChecked() && !UiScale::settings().value("general/closeToTray", true).toBool());
         assert(updates->isChecked());
         buttons->button(QDialogButtonBox::Ok)->click();
@@ -968,6 +993,7 @@ int main(int argc, char **argv)
     QApplication::sendEvent(second->view, &open);
     QApplication::processEvents();
     assert(UiScale::isDark() && UiScale::language() == "en" && UiScale::percent() == 100);
+    assert(UiScale::libraryFontSize() == 11 && second->tileGroup->buttons().first()->font().pixelSize() == 11);
     assert(preferences->text() == QStringLiteral("Preferences…"));
     assert(first->findChild<QAction *>("preferences")->text() == preferences->text());
     assert(second->view->backgroundBrush().color() == Qt::white);

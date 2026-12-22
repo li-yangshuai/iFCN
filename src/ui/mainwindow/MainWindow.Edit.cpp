@@ -16,6 +16,7 @@ using Cell = QCADScene::FastCellRecord;
 // Layout tabs share a cell clipboard. Copying a circuit must not replace the
 // system text clipboard used by the source editor.
 QVector<Cell> cellClipboard;
+qca_tile::Declarations tileClipboard;
 
 bool canPasteCells(LayerComboBox *layers)
 {
@@ -153,7 +154,8 @@ void MainWindow::refreshInputNames()
 bool MainWindow::copySelectedCells()
 {
     QVector<Cell> cells;
-    for (auto *item : scene->selectedItems()) {
+    const auto selection = scene->selectedItems();
+    for (auto *item : selection) {
         if (const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item))
             cells.append(cellRecord(*cell));
     }
@@ -162,6 +164,7 @@ bool MainWindow::copySelectedCells()
         return std::tie(a.layer, a.y, a.x) < std::tie(b.layer, b.y, b.x);
     });
     cellClipboard = std::move(cells);
+    tileClipboard = scene->matchingTiles(selection, scene->declaredTiles);
     for (auto *widget : QApplication::allWidgets())
         if (auto *editor = qobject_cast<MainWindow *>(widget)) editor->updateEditActions();
     return true;
@@ -193,6 +196,7 @@ void MainWindow::slotDeleteItem()
     QSet<QGraphicsItem *> regular;
     for (auto *item : scene->selectedItems()) {
         if (item->type() != QCADCellItem::Type) continue;
+        scene->forgetTileAt(qRound(item->zValue()), item->pos());
         const auto layer = item->data(QCADScene::FastLayerRole);
         const auto index = item->data(QCADScene::FastIndexRole);
         if (layer.isValid() && index.isValid()) indices[layer.toInt()].insert(index.toInt());
@@ -242,7 +246,10 @@ void MainWindow::slotPasteItems()
         for (int i = 0; i < layers.size(); ++i)
             for (auto *item : layers[i]) occupied[i].insert(packSceneCoord(qRound(item->x()), qRound(item->y())));
     }
-    int offset = GRID_SIZE;
+    // Keep complete tiles aligned. A selection of individual cells still
+    // pastes at the nearest free cell pitch.
+    const int step = tileClipboard.isEmpty() ? GRID_SIZE : CLOCK_SCHEME_SIZE_5;
+    int offset = step;
     for (;;) {
         bool collision = false;
         for (const auto &cell : cellClipboard) {
@@ -255,12 +262,24 @@ void MainWindow::slotPasteItems()
                 break;
             }
         }
+        // Empty sites inside a complete tile are part of its geometry. An
+        // unrelated cell in a corner or inverter gap would break the gate,
+        // even when none of the pasted cells overlaps it directly.
+        for (auto it = tileClipboard.cbegin(); !collision && it != tileClipboard.cend(); ++it) {
+            const auto &[layer, x, y] = it.key();
+            const QPoint center(x + offset, y + offset);
+            scene->visitTileCells(QRectF(center, QSizeF(1, 1)), [&](const Cell &cell) {
+                if (cell.layer == layer + shift) collision = true;
+            });
+        }
         if (!collision) break;
-        if (offset > std::numeric_limits<int>::max() - GRID_SIZE) return;
-        offset += GRID_SIZE;
+        if (offset > std::numeric_limits<int>::max() - step) return;
+        offset += step;
     }
     scene->clearSelection();
     ensureLayerExists(cellClipboard.last().layer + shift);
+    for (const auto &cell : cellClipboard)
+        scene->forgetTileAt(cell.layer + shift, QPoint(cell.x + offset, cell.y + offset));
     if (scene->usesFastCells()) {
         const auto &cells = scene->fastCellsByLayer();
         const int first = active < cells.size() ? cells.at(active).size() : 0;
@@ -278,6 +297,7 @@ void MainWindow::slotPasteItems()
             item->setSelected(true);
         }
     }
+    scene->transferTiles(tileClipboard, QPoint(offset, offset), shift);
     refreshInputNames();
     setDirty(true);
     pushUndoSnapshot();

@@ -559,7 +559,7 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         for (auto *action : workspaceTool->actions())
             if (action->isSeparator()) action->setVisible(!dense);
         // The read-only field should still fit the translated main layer name.
-        const QFontMetrics metrics(UiScale::uiFont(toolbarScale));
+        const QFontMetrics metrics(UiScale::workspaceFont(toolbarScale));
         layerComboBox->setProperty("shortLayer", shortLayer);
         if (layerComboBox->GetSelItemText() == "Main Cell Layer")
             layerComboBox->lineEdit()->setText(shortLayer ? tr("Main") : tr("Main Cell Layer"));
@@ -574,7 +574,7 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         clockComboBox->setMinimumWidth(clockWidth);
         clockComboBox->setMaximumWidth(qMax(clockWidth, px(dense ? 100 : compact ? 114 : 136)));
         auto sheet = compact ? UiScale::style(
-            "QToolBar { spacing: 1px; padding: 2px; }"
+            "QToolBar { spacing: 1px; padding: 1px; }"
             "QToolBar QToolButton { padding: 0; }"
             "QToolBar QCheckBox#workspaceIoContractCheckBox { padding: 0 2px; }"
             "QToolBar QToolButton#clockZoneButton { padding: 0 15px 0 2px; }"
@@ -597,9 +597,11 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
     // Set fonts after stylesheets, since polishing a new tab can restore
     // the application's full-size font on tool buttons and combo boxes.
     if (rescaled || toolbarChanged) {
-        const auto text = UiScale::uiFont(scale);
-        const auto toolText = UiScale::uiFont(toolbarScale);
+        const auto text = UiScale::workspaceFont(scale);
+        const auto toolText = UiScale::workspaceFont(toolbarScale);
+        const auto tileText = UiScale::libraryFont(scale);
         setFont(text);
+        view->setFont(UiScale::uiFont(scale));
         toolBox->setFont(toolText);
         workspaceTool->setFont(toolText);
         customStatusBar->setFont(text);
@@ -618,12 +620,26 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
                 continue;
             }
             if (control->window() != window()) continue;
+            if (tilePage && tilePage->isAncestorOf(control)) {
+                control->setFont(tileText);
+                continue;
+            }
             if (qobject_cast<QAbstractButton *>(control) || qobject_cast<QLabel *>(control)
                 || qobject_cast<QComboBox *>(control) || qobject_cast<QLineEdit *>(control)
                 || qobject_cast<QTabBar *>(control) || qobject_cast<QAbstractItemView *>(control))
                 control->setFont(workspaceTool->isAncestorOf(control) || toolBox->isAncestorOf(control)
                                      ? toolText : text);
         }
+        // LibraryTile includes 3 px above and below the icon and label.
+        // At high zoom the application stylesheet increases that padding.
+        const int extraPadding = 2 * qMax(0, UiScale::px(3) - 3);
+        for (auto *button : tileGroup->buttons())
+            button->setMinimumHeight(button->sizeHint().height() + extraPadding);
+        // A rotation should never widen the palette after the first click.
+        const auto angle = tileRotate->fontMetrics();
+        tileRotate->setMinimumWidth(tileRotate->sizeHint().width()
+                                    + angle.horizontalAdvance(QStringLiteral("270°"))
+                                    - angle.horizontalAdvance(tileRotate->text()));
         resizePhaseTable();
         if (auto *code = qobject_cast<VerilogSourceEditor *>(verilogSourceEditor))
             code->setWorkspaceScale(scale);

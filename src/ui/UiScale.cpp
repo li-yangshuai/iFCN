@@ -26,6 +26,7 @@ class Appearance : public QObject {
     Q_OBJECT
 public:
     int zoom = 100;
+    int libraryPixels = defaultLibraryFontSize;
     QString scheme = "light";
     bool systemDark = false;
     QString sheet;
@@ -149,6 +150,9 @@ void initialize()
     initializeLanguage();
     const auto available = qApp->primaryScreen()->availableGeometry().size();
     s.zoom = qBound(70, settings().value("appearance/zoom", defaultPercent(available)).toInt(), 150);
+    s.libraryPixels = qBound(defaultLibraryFontSize,
+                             settings().value("appearance/libraryFontSize", defaultLibraryFontSize).toInt(),
+                             maxLibraryFontSize);
     s.scheme = settings().value("appearance/theme", "dark").toString();
     apply();
 }
@@ -202,6 +206,24 @@ QFont uiFont(int scale)
     static const auto base = interfaceFont();
     QFont result = base;
     result.setPixelSize(uiFontPixels(scale));
+    return result;
+}
+
+QFont workspaceFont(int scale)
+{
+    auto result = uiFont(scale);
+    // Trim a single logical pixel without changing zoom or control dimensions.
+    result.setPixelSize(qMax(12, result.pixelSize() - 1));
+    return result;
+}
+
+int libraryFontSize() { return state().libraryPixels; }
+
+QFont libraryFont(int scale)
+{
+    auto result = uiFont(scale);
+    // Keep the chosen size readable when a small window caps the UI zoom.
+    result.setPixelSize(px(libraryFontSize(), qMax(scale, 100)));
     return result;
 }
 
@@ -288,15 +310,22 @@ QString style(const QString &css, int scale)
     return result;
 }
 
-void setAppearance(const QString &themeName, int zoom)
+void setAppearance(const QString &themeName, int zoom, int libraryPixels)
 {
     auto &s = state();
     zoom = qBound(70, zoom, 150);
+    libraryPixels = qBound(defaultLibraryFontSize, libraryPixels, maxLibraryFontSize);
     // Applying the suggested zoom is still an explicit choice. Save it even
     // if this screen's first-run default happens to be the same value.
     settings().setValue("appearance/zoom", zoom);
     settings().setValue("appearance/theme", themeName);
-    if (s.zoom == zoom && s.scheme == themeName) return;
+    settings().setValue("appearance/libraryFontSize", libraryPixels);
+    const bool libraryChanged = s.libraryPixels != libraryPixels;
+    s.libraryPixels = libraryPixels;
+    if (s.zoom == zoom && s.scheme == themeName) {
+        if (libraryChanged) emit s.changed();
+        return;
+    }
     s.zoom = zoom;
     s.scheme = themeName;
     apply();

@@ -15,6 +15,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QSlider>
+#include <QSpinBox>
 #include <QVBoxLayout>
 
 QAction *PreferencesDialog::addToEditMenu(QWidget *editor, QMenu *edit, const QList<QAction *> &panels)
@@ -117,6 +118,13 @@ PreferencesDialog::PreferencesDialog(QWidget *editor, const QList<QAction *> &pa
     row->addWidget(reset);
     form->addRow(tr("Window zoom"), row);
     form->addRow(tr("Font"), new QLabel(QFontInfo(UiScale::uiFont()).family()));
+    auto *librarySize = new QSpinBox;
+    librarySize->setObjectName("libraryFontSize");
+    librarySize->setRange(UiScale::defaultLibraryFontSize, UiScale::maxLibraryFontSize);
+    librarySize->setSuffix(QStringLiteral(" px"));
+    librarySize->setValue(UiScale::libraryFontSize());
+    librarySize->setToolTip(tr("Text in the QCA and MolFCN Tiles panels at 100% window zoom."));
+    form->addRow(tr("Tile library font size"), librarySize);
     auto *language = new QComboBox;
     language->setObjectName("interfaceLanguage");
     language->addItem("English", "en");
@@ -178,7 +186,7 @@ PreferencesDialog::PreferencesDialog(QWidget *editor, const QList<QAction *> &pa
         UiScale::settings().setValue("general/closeToTray", closeToTray->isChecked());
         UiScale::settings().setValue("updates/automatic", automatic->isChecked());
         UiScale::setLanguage(language->currentData().toString());
-        UiScale::setAppearance(theme->currentData().toString(), slider->value() * 10);
+        UiScale::setAppearance(theme->currentData().toString(), slider->value() * 10, librarySize->value());
         if (buttons->property("restoreWorkspace").toBool()) {
             if (auto *reset = editor->findChild<QAction *>("resetWorkspace")) reset->trigger();
             buttons->setProperty("restoreWorkspace", false);
@@ -205,6 +213,7 @@ PreferencesDialog::PreferencesDialog(QWidget *editor, const QList<QAction *> &pa
     connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [=] {
         buttons->setProperty("restoreWorkspace", true);
         slider->setValue(10);
+        librarySize->setValue(UiScale::defaultLibraryFontSize);
         theme->setCurrentIndex(0);
         language->setCurrentIndex(0);
         closeToTray->setChecked(true);

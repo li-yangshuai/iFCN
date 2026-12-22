@@ -283,6 +283,9 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
     }
     const bool libraryChanged = display(toolBox, showLibrary, room >= (design ? 590 : 800), leftFits);
     const bool sourceChanged = display(verilogSourceDock, showSource, source || room >= 590, leftFits);
+    // Recompute the splitter minimum before sizing the inspector. Otherwise
+    // a folded palette can still push the right dock outside a narrow window.
+    if (libraryChanged || sourceChanged) splitter->refresh();
     if (auto *active = visibleInspectorTab()) lastInspectorTab = active;
     display(circuitSchematicDock, showCircuit, inspectorRoom);
     const bool phaseChanged = display(phaseCodecDock, showInfo, inspectorRoom);
@@ -303,7 +306,8 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
             break;
         }
     }
-    if (rescaled || panelsNeedLayout || libraryChanged || sourceChanged) {
+    const bool layoutPanels = rescaled || panelsNeedLayout || libraryChanged || sourceChanged;
+    if (layoutPanels || !toolBox->isHidden()) {
         const int tileScale = qMin(110, scale);
         // Size all pages together so switching between palettes
         // never resizes the canvas. Each column fits its own longest label.
@@ -311,6 +315,8 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
         for (int i = 0; i < toolBox->count(); ++i) {
             auto *page = qobject_cast<QScrollArea *>(toolBox->widget(i));
             const auto grid = page->widget()->layout()->sizeHint();
+            // Scroll the entire tile page before squeezing the rotation row.
+            if (page == tilePage && layoutPanels) page->widget()->setMinimumHeight(grid.height());
             const bool scrolls = grid.height() + toolBox->tabBar()->sizeHint().height() > splitter->height();
             twoColumns = qMax(twoColumns, grid.width() + (scrolls ? page->verticalScrollBar()->sizeHint().width() : 0));
         }
@@ -318,6 +324,8 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
         const int tabs = metrics.horizontalAdvance(tr("Cells")) + metrics.horizontalAdvance(tr("Tiles"))
                          + metrics.horizontalAdvance(tr("Clocks")) + 30;
         twoColumns = qMax(twoColumns, tabs);
+        // A height-only resize can add or remove a vertical scrollbar.
+        if (!layoutPanels && twoColumns == toolBox->minimumWidth()) return;
         toolBox->setMinimumWidth(twoColumns);
         const int target = libraryWidth ? UiScale::px(libraryWidth, tileScale) : twoColumns;
         const int library = qMin(target, qRound(width() * 0.28));

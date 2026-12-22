@@ -20,11 +20,15 @@ macOS 版未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python 后端。应用未�
 
 升级前请保存电路。点击 **Download and Install** 后，安装版会下载更新、校验 SHA-256 并安装。Ubuntu 需要系统授权，macOS 需要安装目录的写入权限。便携版需手动安装。
 
-**反馈建议**　通过 **Help → Contact Us…** 可直接给李杨帅（Yangshuai Li）[发送邮件](mailto:2023010123@mail.hfut.edu.cn)或复制邮箱 `2023010123@mail.hfut.edu.cn`。也可在 [GitHub Issues](https://github.com/li-yangshuai/iFCN/issues) 公开提交问题或建议。
+**模块栏字号**　在 **编辑 → 偏好设置 → 外观** 中可将 QCA 和 MolFCN 的模块栏字号从默认的 11 px 调大到 16 px。点击“应用”或“确定”即可保存。此选项只影响左侧“模块”页内的文字。
+
+**反馈建议**　在 **帮助 → 联系我们** 中可提交 [GitHub Issue](https://github.com/li-yangshuai/iFCN/issues)，也可点击底部的[邮箱地址](mailto:2023010123@mail.hfut.edu.cn)写邮件，或选择“复制邮箱”。
 
 ## 手工搭建 QCA 电路
 
 从首页进入 **FCN → QCA Canvas**，在左侧 **Tiles** 选择逻辑门或导线，单击放入 5×5 时钟区。用 `R` 旋转、`F` 镜像、`Esc` 结束放置。勾选 **I/O pins** 可直接仿真单个门，拼接多个模块时关闭它，另用 **Input** 和 **Output** 指定电路端口。切回 **Cells** 可微调元胞，保存为 `.qca`。
+
+在 **模块** 页把画布缩放到 80% 左右，就能看到门名和连线方向。蓝色箭头表示输入，橙色箭头表示输出。门名下的 `3 → 1` 表示三路输入、一路输出。放大画布或切回 **元胞** 页即可检查单个元胞。旧版图若缺少门类型声明且形状有歧义，会保留元胞图。
 
 ## 试跑 XOR2
 
@@ -46,6 +50,14 @@ macOS 版未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python 后端。应用未�
    首次仿真需离线运行时，请提前解压 [SCERPA 4](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip)，在 **File → Molecular Models…** 中选择根目录、`Database` 或 `17.ideal_zwitterionic`，或用 `IFCN_SCERPA_ROOT` 设置默认路径。自动下载或校验失败时，也可在弹出的对话框中选择本地目录。
 
 3. 打开 **Simulation → Molecular Simulation…**（`F5`），编辑向量、输出负载和采样步。所有输入每周期同步更新一次。按顺序输入 `00`、`01`、`10`、`11`，单个 AND 门延迟一拍，预期读数为 `0 0 0 1`。DB17 采用准静态模型，每周期 28 步，步数不代表物理时间。两路探针判值不一致时显示 `X`。
+
+### 逐格设计分子电路
+
+从 **MolFCN → 元胞** 选择相位 0–3 或常量 C0、C1。单击空位放置，单击已有的有源元胞可改相位。按 `Esc` 后可拖动元胞，按 `Delete` 删除。输入、输出端口各占两个相邻位置，移动和删除时成对操作。也可以先从 **模块** 放置 SIM(7) 模板，再切换到 **元胞** 细调。
+
+打开[手绘双排导线](doc/examples/manual-wire.molfcn)即可试跑。每排有 8 个有源元胞，每两个相邻元胞共用一个相位。输入 A 接相位 0，输出 Y 接相位 3。按 `F5`，确认 Y 延迟为 1 个周期。输入依次为 `0`、`1` 时，Y 应在一拍后依次读出 `0`、`1`。
+
+自定义几何需要在 `F5` 中设置各输出延迟。PULSE 支持左、右侧输出。上、下侧输出可用 `F5` 运行原生 DB17 仿真。
 
 ### 运行 PULSE
 

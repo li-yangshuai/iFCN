@@ -225,7 +225,9 @@ void checkContactUs(QAction *action)
         const QString email = "2023010123@mail.hfut.edu.cn";
         assert(copyText(dialog, "copyEmail") == email && receiver.opened.isEmpty());
         auto *writeEmail = dialog->findChild<QPushButton *>("emailFeedback");
-        assert(writeEmail && writeEmail->isVisible());
+        assert(writeEmail && writeEmail->isVisible() && writeEmail->isFlat());
+        assert(writeEmail->text() == email && !writeEmail->font().bold());
+        assert(writeEmail->font().pixelSize() <= dialog->font().pixelSize());
         writeEmail->click();
         assert(receiver.opened.scheme() == "mailto" && receiver.opened.path() == email);
         assert(!QUrlQuery(receiver.opened).hasQueryItem("body"));

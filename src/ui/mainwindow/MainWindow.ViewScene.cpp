@@ -2354,6 +2354,7 @@ void MainWindow::slotCellItemInserted(QCADCellItem *cellItem){
     } else {
         addCellToScene(cellItem, idx);
     }
+    scene->forgetTileAt(idx, pos);
     // Show the committed cell on mouse-down, before the history and dock
     // updates. Qt still handles any displaced labels in its normal paint pass.
     if (type == CellType::NormalCell && view->isVisible()) {
@@ -2369,6 +2370,7 @@ void MainWindow::slotCellItemInserted(QCADCellItem *cellItem){
 
 void MainWindow::slotCellItemInserted(QCADCellItem* cellItem, int layerIndex){
     addCellToScene(cellItem, layerIndex);
+    if (cellItem) scene->forgetTileAt(layerIndex, cellItem->pos());
     setDirty(true); //这行代码很重要，否则操作的界面无法保存
     if (!isBatchUpdating) {
         pushUndoSnapshot();
@@ -2419,6 +2421,7 @@ bool MainWindow::snapshotsEqual(const DesignSnapshot &lhs, const DesignSnapshot 
 {
     // Active layer and visibility are view state, not edits.
     if (lhs.layerNames != rhs.layerNames ||
+        lhs.declaredTiles != rhs.declaredTiles ||
         lhs.fastRender != rhs.fastRender ||
         lhs.fastCellsByLayer.size() != rhs.fastCellsByLayer.size() ||
         lhs.cellsByLayer.size() != rhs.cellsByLayer.size() ||
@@ -2471,6 +2474,7 @@ MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot(int insertedLayer) 
         // QVector shares unchanged mapped layers. Interactive proxies cover
         // only the visible, active layer and cannot represent a whole design.
         snapshot.fastCellsByLayer = scene->fastCellsByLayer();
+        snapshot.declaredTiles = scene->declaredTiles;
         snapshot.fastRender = scene->usesFastCells();
     }
 
@@ -2583,6 +2587,7 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
             scene->setFastLayerVisible(layer, visible[layer]);
         scene->restoreClockRegions(snapshot.clockRegions);
     }
+    scene->declaredTiles = snapshot.declaredTiles;
     // Restore the preset without clicking its tool, which would regenerate the
     // entire grid. Keep an active custom placement tool available for editing.
     if (currentMode != EditMode::ClockScheme && clockSchemeGroup->checkedId() != snapshot.clockButtonId) {
@@ -2708,6 +2713,7 @@ void MainWindow::stepHistory(int direction)
     const int earlier = qMin(next, undoSnapshotIndex);
     undoSnapshotIndex = next;
     if (restoreCellInsertion(undoSnapshots.at(earlier), undoSnapshots.at(earlier + 1), direction < 0)) {
+        scene->declaredTiles = undoSnapshots.at(next).declaredTiles;
         markDesignModified();
         if (!refreshCellCount()) refreshLayoutInfoPanel();
         view->setEmptyStateVisible(!currentCanvasHasItemsOrData());

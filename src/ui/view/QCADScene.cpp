@@ -669,6 +669,7 @@ void QCADScene::finalizeFastRenderBuild()
 
 void QCADScene::clearFastRender()
 {
+    declaredTiles.clear();
     clearFastClockOverlay();
     clearInteractiveFastLayer();
     fastRenderEnabled = false;
@@ -1207,30 +1208,42 @@ void QCADScene::placeTileAt(const QPointF &pos)
     emit tileRequested(zone.center().toPoint(), phaseAtPosition(zone.center(), currentClockIndex));
 }
 
-// Only called by QCADView. Nothing in the preview enters scene.items(), the
-// persistent design, simulation input or exported artwork.
-void QCADScene::drawTilePreview(QPainter *painter, const QRectF &zone)
+bool QCADScene::coveredByTile(const QPointF &position) const
 {
-    const bool blocked = !tileConflict(zone).isEmpty();
-    const QColor color(blocked ? "#cf3030" : "#007acc");
-    painter->save();
-    painter->setBrush(QColor(color.red(), color.green(), color.blue(), blocked ? 25 : 14));
-    QPen outline(color, 2, blocked ? Qt::DashLine : Qt::SolidLine);
-    outline.setCosmetic(true);
-    painter->setPen(outline);
-    painter->drawRect(zone);
-    if (!blocked) {
-        const auto center = zone.center().toPoint();
-        const int phase = phaseAtPosition(center, currentClockIndex);
-        const auto lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
-        painter->setOpacity(0.72);
-        painter->setPen(QPen(Qt::black, 1));
-        for (const auto &site : placementTile) {
-            const auto pos = center + site.offset * GRID_SIZE;
-            drawFastCell(painter, {pos.x(), pos.y(), currentLayerIndex, phase, site.type, {}}, lod);
+    if (!tileOverlay || exportRenderMode) return false;
+    const auto center = clockCenterForPosition(position).toPoint();
+    const auto i = tileOverlay->constFind({center.x(), center.y()});
+    return i != tileOverlay->cend() && !i->logic.label.isEmpty();
+}
+
+// Read only the visible buckets, including the interactive layer exactly once.
+// Expand the dirty area to whole 5 x 5 tiles for partial viewport repaints.
+void QCADScene::visitTileCells(const QRectF &rect, const std::function<void(const FastCellRecord &)> &visit) const
+{
+    const QPointF half(kClockHalfSize, kClockHalfSize);
+    const QRectF area(clockCenterForPosition(rect.topLeft()) - half, clockCenterForPosition(rect.bottomRight()) + half);
+    if (!fastRenderEnabled) {
+        for (auto *item : items(area, Qt::IntersectsItemBoundingRect)) {
+            auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
+            if (!cell || !area.contains(cell->pos())) continue;
+            visit({qRound(cell->pos().x()), qRound(cell->pos().y()), int(simon::layer_index(*cell)), int(simon::timezone(*cell)),
+                   cell->getCellType(), cell->IOName});
         }
+        return;
     }
-    painter->restore();
+    for (int layer = 0; layer < fastCellsPerLayer.size(); ++layer) {
+        if (!isFastLayerVisible(layer)) continue;
+        const auto &bins = fastCellTilesPerLayer.at(layer);
+        for (int x = fastTileIndex(area.left()); x <= fastTileIndex(area.right()); ++x)
+            for (int y = fastTileIndex(area.top()); y <= fastTileIndex(area.bottom()); ++y) {
+                const auto bin = bins.constFind(packTileKey(x, y));
+                if (bin == bins.cend()) continue;
+                for (int index : bin.value()) {
+                    const auto &cell = fastCellsPerLayer.at(layer).at(index);
+                    if (area.contains(cell.x, cell.y)) visit(cell);
+                }
+            }
+    }
 }
 
 void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
@@ -1310,6 +1323,52 @@ void QCADScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event){
     QGraphicsScene::mouseMoveEvent(event);
 }
 
+qca_tile::Declarations QCADScene::matchingTiles(const QList<QGraphicsItem *> &cells,
+                                                qca_tile::Declarations candidates) const
+{
+    if (candidates.isEmpty()) return {};
+    QMap<qca_tile::Declarations::key_type, QVector<qca_tile::Site>> shapes;
+    for (auto *item : cells) {
+        const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
+        if (!cell) continue;
+        // A drag has already moved the graphics items. Use model coordinates.
+        const QPointF pos(simon::x(*cell), simon::y(*cell));
+        const auto key = tileKey(qRound(cell->zValue()), pos);
+        if (!candidates.contains(key)) continue;
+        const auto delta = pos - QPointF(std::get<1>(key), std::get<2>(key));
+        const QPoint offset = (delta / GRID_SIZE).toPoint();
+        if (delta != QPointF(offset * GRID_SIZE)) {
+            candidates.remove(key);
+            continue;
+        }
+        shapes[key].append({offset, cell->getCellType()});
+    }
+    qca_tile::Declarations result;
+    for (auto it = shapes.cbegin(); it != shapes.cend(); ++it) {
+        const auto tile = candidates.constFind(it.key());
+        if (tile != candidates.cend() && qca_tile::matches(*tile, it.value()))
+            result.insert(it.key(), *tile);
+    }
+    return result;
+}
+
+void QCADScene::transferTiles(const qca_tile::Declarations &tiles, QPoint offset, int layerShift)
+{
+    // A free set of destination sites may still share its zone with unrelated cells.
+    for (auto it = tiles.cbegin(); it != tiles.cend(); ++it) {
+        const auto &[layer, x, y] = it.key();
+        const int targetLayer = layer + layerShift;
+        const QPoint center = QPoint(x, y) + offset;
+        QVector<qca_tile::Site> sites;
+        visitTileCells(QRectF(center, QSizeF(1, 1)), [&](const FastCellRecord &cell) {
+            if (cell.layer == targetLayer)
+                sites.append({(QPoint(cell.x, cell.y) - center) / GRID_SIZE, cell.type});
+        });
+        if (qca_tile::matches(it.value(), sites))
+            declaredTiles.insert({targetLayer, center.x(), center.y()}, it.value());
+    }
+}
+
 void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 {
     if (currentMode != EditMode::Select || event->button() != Qt::LeftButton) {
@@ -1343,7 +1402,7 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 
     // Validate the entire group before changing any records. A destination
     // vacated by another member of this drag is available.
-    const bool conflict = std::any_of(moves.cbegin(), moves.cend(), [&](const Move &move) {
+    bool conflict = std::any_of(moves.cbegin(), moves.cend(), [&](const Move &move) {
         for (auto *other : items(move.target)) {
             if (other->type() == QCADCellItem::Type && other->zValue() == move.cell->zValue()
                 && !dragged.contains(other)) return true;
@@ -1351,6 +1410,29 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
         return false;
     });
 
+    qca_tile::Declarations movedTiles;
+    QPoint shift;
+    if (!conflict && !moves.isEmpty() && !declaredTiles.isEmpty()) {
+        shift = (moves.first().target - moves.first().origin).toPoint();
+        if (!(shift.x() % CLOCK_SCHEME_SIZE_5) && !(shift.y() % CLOCK_SCHEME_SIZE_5) &&
+            std::all_of(moves.cbegin(), moves.cend(), [&](const Move &move) {
+                return move.target - move.origin == QPointF(shift);
+            }))
+            movedTiles = matchingTiles(dragged.values(), declaredTiles);
+        // A whole tile reserves its empty sites as well. Ignore other
+        // members of this drag, including cells vacating a destination.
+        for (auto it = movedTiles.cbegin(); !conflict && it != movedTiles.cend(); ++it) {
+            const auto &[layer, x, y] = it.key();
+            const auto zone = clockRectForPosition(x + shift.x(), y + shift.y());
+            for (auto *other : items(zone, Qt::IntersectsItemBoundingRect)) {
+                if (other->type() == QCADCellItem::Type && other->zValue() == layer &&
+                    zone.contains(other->pos()) && !dragged.contains(other)) {
+                    conflict = true;
+                    break;
+                }
+            }
+        }
+    }
     bool fastMoved = false;
     for (const Move &move : std::as_const(moves)) {
         auto *cell = move.cell;
@@ -1358,6 +1440,8 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
             cell->setPos(move.origin);
             continue;
         }
+        forgetTileAt(qRound(cell->zValue()), move.origin);
+        forgetTileAt(qRound(cell->zValue()), move.target);
         cell->setPos(move.target);
         simon::x(*cell) = move.target.x();
         simon::y(*cell) = move.target.y();
@@ -1378,6 +1462,7 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
                               fastCellOccupancyPerLayer[layer]);
         updateFastBounds();
     }
+    if (!conflict) transferTiles(movedTiles, shift);
     QGraphicsScene::mouseReleaseEvent(event);
     if (!moves.isEmpty() && !conflict) commitEdit();
 }
@@ -1588,7 +1673,7 @@ void QCADScene::drawFastCell(QPainter *painter, const FastCellRecord &cell, qrea
         painter->drawEllipse(QPointF(cell.x - 4.5, cell.y - 4.5), 2.5, 2.5);
     }
 
-    if (!cell.name.isEmpty() && detailLod >= kCellLabelMinLod) {
+    if (!cell.name.isEmpty() && detailLod >= kCellLabelMinLod && !coveredByTile({qreal(cell.x), qreal(cell.y)})) {
         painter->save();
         QFont font = painter->font();
         font.setPointSize(kCellLabelPointSize);

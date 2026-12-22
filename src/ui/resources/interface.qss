@@ -18,7 +18,7 @@ QTabBar::tab:selected { color: #192635; background: @tabActive; border-top: 2px 
 MainWindow > QTabBar::tab { padding: 4px 5px; }
 QTabBar::close-button { image: url(:/close-tab.svg); width: 14px; height: 14px; border-radius: 2px; }
 QTabBar::close-button:hover { background: #d2dbe5; }
-QToolBar { border: 0; border-bottom: 1px solid #d9dfe6; background: #ffffff; spacing: 3px; padding: 3px 6px; }
+QToolBar { border: 0; border-bottom: 1px solid #d9dfe6; background: #ffffff; spacing: 3px; padding: 2px 4px; }
 QToolBar::separator { width: 1px; margin: 5px 4px; background: #b9c3cf; }
 QToolBar QToolButton, QToolBar QComboBox { min-height: 24px; }
 QLabel, QCheckBox, QRadioButton, QToolBar > QWidget { background: transparent; }

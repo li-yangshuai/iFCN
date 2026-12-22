@@ -231,12 +231,12 @@ void TabbedMainWindow::alignDocumentTabs()
 void TabbedMainWindow::updateWindowFont()
 {
     const int scale = UiScale::workspacePercent(size());
-    const auto text = UiScale::uiFont(scale);
+    const auto text = UiScale::workspaceFont(scale);
     const bool compact = scale != UiScale::percent() || width() < 900 || height() < 550;
     auto *logo = qobject_cast<QLabel *>(menuBar()->cornerWidget(Qt::TopLeftCorner));
     const int side = UiScale::px(compact ? 18 : 22, scale);
     const int textHeight = QFontMetrics(text).height();
-    const int height = qMax(textHeight + 4, UiScale::px(compact ? 23 : 32, scale));
+    const int height = qMax(textHeight + 4, UiScale::px(compact ? 22 : 28, scale));
     const QSize logoSlot(UiScale::px(compact ? 22 : 28, scale), height);
     if (logo && logo->size() != logoSlot) {
         logo->setFixedSize(logoSlot);
@@ -250,9 +250,9 @@ void TabbedMainWindow::updateWindowFont()
     auto menuStyle = QStringLiteral("QMenuBar::item { padding: %1px %2px; }")
                          .arg(vertical).arg(horizontal);
     if (width() < 540) menuStyle += QStringLiteral("QMenuBar { spacing: 1px; padding: 0 2px; }");
-    const auto tabStyle = compact ? UiScale::style(
-        "QTabBar::tab { padding: 5px 12px; }"
-        "QTabBar::close-button { width: 14px; height: 14px; }", scale) : QString();
+    const auto tabStyle = UiScale::style(
+        "QTabBar::tab { padding: 4px 12px; }"
+        "QTabBar::close-button { width: 14px; height: 14px; }", scale);
     if (menuBar()->styleSheet() != menuStyle) menuBar()->setStyleSheet(menuStyle);
     if (documentTabs->styleSheet() != tabStyle) documentTabs->setStyleSheet(tabStyle);
     if (font() != text) setFont(text);
@@ -320,7 +320,11 @@ bool TabbedMainWindow::eventFilter(QObject *watched, QEvent *event)
         auto *home = qobject_cast<DesignHome *>(editors->currentWidget());
         if (home && (watched == home->tabSlot() || watched == home || watched == editors))
             alignDocumentTabs();
-        if (mol && (watched == mol->tabSlot() || watched == mol || watched == editors))
+        // Changes to the toolbar height or side panel widths can move the
+        // entire canvas without moving the tab slot inside its own parent.
+        if (mol && (watched == mol->tabSlot() || watched == mol || watched == editors ||
+                    watched == mol->centralWidget() ||
+                    (mol->tabSlot() && watched == mol->tabSlot()->parentWidget())))
             alignDocumentTabs();
         if (editor && (watched == editor->view || watched == editor->splitter ||
                        watched == editor->centralWidget || watched == editors || watched == editor))

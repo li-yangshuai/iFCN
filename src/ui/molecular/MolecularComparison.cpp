@@ -20,6 +20,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -368,6 +369,8 @@ public:
         samples = table({t("Frame", "帧"),t("Step", "步号"),t("Expected", "期望值"),
                          methodName("adaptive"),t("Row 1 (V)", "第 1 排 (V)"),t("Row 2 (V)", "第 2 排 (V)")});
         samples->setObjectName("comparisonHolds");
+        samples->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        connect(samples->horizontalScrollBar(), &QScrollBar::rangeChanged, this, [this]{ sizeSampleTable(); });
         samples->setMinimumHeight(96);
         layout->addWidget(samples);
         auto *right = new QWidget;
@@ -533,7 +536,8 @@ public:
         job->failed = [this](const QString &why) {
             busy(false);
             if (data.isEmpty()) summary->setText(why.section('\n', 0, 0));
-            state->setText(why);
+            state->setText(data.isEmpty() ? why : why + t("  ·  The previous result is still displayed.",
+                                                          "  ·  当前仍显示上一次的结果。"));
             setProperty("jobState", "failed");
             DesktopTray::endTask(this, false);
         };
@@ -672,7 +676,9 @@ private:
     {
         if (data.isEmpty()) return;
         const int rows = qMin(8,samples->rowCount());
+        auto *scroll = samples->horizontalScrollBar();
         const int needed = samples->horizontalHeader()->sizeHint().height() +
+                           (scroll->maximum() > 0 ? scroll->sizeHint().height() : 0) +
                            samples->verticalHeader()->defaultSectionSize()*rows + 6;
         samples->setFixedHeight(qMax(96, qMin(height()/3,needed)));
     }
@@ -729,7 +735,7 @@ private:
         const bool current = name() == "current";
         archived->setChecked(hasCache() && largePreset() && name()!="fa");
         archived->setVisible(canUseCache());
-        circuit->setText(t("SIM(7) layout", "SIM(7) 版图"));
+        circuit->setText(t("DB17 layout", "DB17 版图"));
         canvas->setDesign({});
         if (runtimeMode()) {
             summary->setText(t("Large-circuit runtimes","大电路耗时对比"));
@@ -761,9 +767,32 @@ private:
     }
     void start()
     {
-        if (name() == "current" && editor->layoutData().sites.isEmpty())
-            return job->failed(t("Choose a circuit preset or open a SIM(7) design.",
-                                 "请选择一个预设电路，或打开 SIM(7) 版图。"));
+        if (name() == "current") {
+            // A replay may be from another document. Show the active layout
+            // before validation, even when it cannot start a solve.
+            if (!data.isEmpty() && replay) reset(false);
+            const auto &design = editor->layoutData();
+            if (design.sites.isEmpty())
+                return job->failed(t("Choose a circuit preset or open a DB17 design.",
+                                     "请选择一个预设电路，或打开 DB17 版图。"));
+            for (const auto &site : design.sites) {
+                if (site.role == mol::Role::Output && site.angle != 0 && site.angle != 180)
+                    return job->failed(t("PULSE needs left or right outputs. Use F5 for top or bottom output %1.",
+                                         "PULSE 仅支持左右输出。端口 %1 位于上方或下方，请用 F5 运行 DB17 仿真。")
+                                           .arg(site.name));
+            }
+            const auto &sim = editor->settings();
+            if (sim.load != 4)
+                return job->failed(t("Set the output load to 4 sites per row in F5 before running PULSE.",
+                                     "请按 F5 将输出负载设为每排 4 个位点，然后再运行 PULSE。"));
+            if (sim.latency.isEmpty())
+                return job->failed(t("Connect the output pins and set their delays in F5 before running PULSE.",
+                                     "请连接输出端口并按 F5 设置输出延迟，然后再运行 PULSE。"));
+            for (int delay : sim.latency)
+                if (delay != sim.latency.first())
+                    return job->failed(t("PULSE requires equal output delays. Use F5 for different delays.",
+                                         "PULSE 要求各输出延迟相同。延迟不同的电路请用 F5 运行 DB17 仿真。"));
+        }
         using ModelUse = MolecularEditor::ModelUse;
         const auto use = runtimeMode() || (direct() && rerun->isChecked()) ? ModelUse::LiveScerpa : ModelUse::ChargeTables;
         if (!MolecularEditor::configureModels(this, use))
@@ -846,7 +875,7 @@ private:
         const bool pair = direct(), runtime = runtimeMode();
         const auto methods = d["methods"].toArray(), holds = d["holds"].toArray();
         const auto truth = d["truth_source"].toString("logic");
-        circuit->setText(t("SIM(7) layout", "SIM(7) 版图"));
+        circuit->setText(t("DB17 layout", "DB17 版图"));
         summary->setText(t("%1 molecules    ·    %2 steps    ·    %3 output frames",
                            "%1 个分子    ·    %2 步    ·    %3 个有效输出帧")
                          .arg(d["molecules"].toInt()).arg(d["steps"].toInt()).arg(holds.size()));
@@ -856,6 +885,9 @@ private:
         samples->horizontalHeaderItem(2)->setText(truth=="full" ? t("Full FFT", "全场 FFT") :
                                                    t("Expected", "期望值"));
         samples->setRowCount(holds.size());
+        // Narrow splitters should scroll instead of hiding the sign or
+        // significant digits of the two probe voltages.
+        samples->horizontalHeader()->setMinimumSectionSize(samples->fontMetrics().horizontalAdvance("-0.12345") + 16);
         sizeSampleTable();
         samples->horizontalHeaderItem(3)->setText(pair ? "SCERPA 4" : methodName("adaptive"));
         samples->horizontalHeaderItem(4)->setText(pair ? methodName("adaptive") : t("Row 1 (V)","第 1 排 (V)"));

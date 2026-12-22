@@ -100,7 +100,7 @@ void MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
         }
     }
 
-    loadClockRegionsFromFile(fileName);
+    loadLayoutAnnotations(fileName);
     refreshInputNames();
     setCurrentFile(fileName);
     QCADView::rememberDesign(fileName);
@@ -167,7 +167,17 @@ bool MainWindow::exportCellLevelLayout(const QString &outputPath)
     return saveCellLevelLayoutGraphic(outputPath);
 }
 
-void MainWindow::loadClockRegionsFromFile(const QString &fileName)
+namespace {
+// Store stable identifiers in optional comments after the QCADesigner document.
+// A bare nine-cell cross cannot distinguish a majority gate from a fanout.
+using qca_tile::Kind;
+const QMap<QString, Kind> tileKinds{
+    {"WIRE", Kind::Wire}, {"TURN", Kind::Bend}, {"FAN2", Kind::Fork}, {"INV", Kind::Not},
+    {"AND", Kind::And}, {"OR", Kind::Or}, {"MAJ", Kind::Maj}, {"IN", Kind::Input},
+    {"OUT", Kind::Output}, {"FAN3", Kind::Fan3}};
+}
+
+void MainWindow::loadLayoutAnnotations(const QString &fileName)
 {
     QFile file(fileName);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -178,9 +188,25 @@ void MainWindow::loadClockRegionsFromFile(const QString &fileName)
     QTextStream in(&file);
     const QRegularExpression regionPattern(
         QStringLiteral("^#IFCN_CLOCK_REGION\\s+x=(-?\\d+)\\s+y=(-?\\d+)\\s+phase=(-?\\d+)\\s*$"));
+    const QRegularExpression tilePattern(QStringLiteral(
+        R"(^#IFCN_TILE layer=(\d+) x=(-?\d+) y=(-?\d+) kind=([A-Z0-9]+) turns=([0-3]) mirror=([01]) pins=([01])$)"));
+    qca_tile::Declarations declarations;
 
     while (!in.atEnd()) {
         const QString line = in.readLine().trimmed();
+        if (!line.startsWith(QStringLiteral("#IFCN_"))) continue;
+        if (line.startsWith(QStringLiteral("#IFCN_TILE "))) {
+            const auto m = tilePattern.match(line);
+            if (!m.hasMatch()) continue;
+            bool layerOk, xOk, yOk;
+            const int layer = m.captured(1).toInt(&layerOk);
+            const int x = m.captured(2).toInt(&xOk), y = m.captured(3).toInt(&yOk);
+            const auto kind = tileKinds.constFind(m.captured(4));
+            if (layerOk && xOk && yOk && layer < layers.size() && kind != tileKinds.cend())
+                declarations.insert({layer, x, y}, {*kind, m.captured(5).toInt(),
+                                                     m.captured(6) == "1", m.captured(7) == "1"});
+            continue;
+        }
         const QRegularExpressionMatch match = regionPattern.match(line);
         if (!match.hasMatch()) {
             continue;
@@ -197,12 +223,25 @@ void MainWindow::loadClockRegionsFromFile(const QString &fileName)
     if (!regions.isEmpty()) {
         scene->restoreClockRegions(regions);
     }
+
+    // Third-party editors can retain comments after changing the actual cells.
+    // Reject stale declarations before they can enter the document's history.
+    if (!declarations.isEmpty())
+        scene->declaredTiles = scene->matchingTiles(scene->items(), declarations);
 }
 
-void MainWindow::writeClockRegions(QTextStream &out) const
+void MainWindow::writeLayoutAnnotations(QTextStream &out) const
 {
     if (scene == nullptr) {
         return;
+    }
+    const auto &declarations = scene->declaredTiles;
+    for (auto it = declarations.cbegin(); it != declarations.cend(); ++it) {
+        const auto &[layer, x, y] = it.key();
+        const auto &tile = it.value();
+        out << "#IFCN_TILE layer=" << layer << " x=" << x << " y=" << y
+            << " kind=" << tileKinds.key(tile.kind) << " turns=" << tile.turns
+            << " mirror=" << int(tile.mirror) << " pins=" << int(tile.pins) << "\n";
     }
     const QVector<QCADScene::ClockRegionRecord> regions = scene->clockRegions();
     if (regions.isEmpty()) {
@@ -481,7 +520,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
     //添加 bus layout
 
     out << "[#TYPE:DESIGN]\n";
-    writeClockRegions(out);
+    writeLayoutAnnotations(out);
 }
 
 bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool showStatus)
@@ -792,6 +831,12 @@ void MainWindow::slotDeleteLayer()
         layers.size() <= 1 || index < 0 || index >= layers.size()) return;
 
     qDeleteAll(layers.takeAt(index));
+    qca_tile::Declarations remaining;
+    for (auto it = scene->declaredTiles.cbegin(); it != scene->declaredTiles.cend(); ++it) {
+        const auto &[layer, x, y] = it.key();
+        if (layer != index) remaining.insert({layer > index ? layer - 1 : layer, x, y}, it.value());
+    }
+    scene->declaredTiles.swap(remaining);
     layerComboBox->RemoveItem(index);
     updateLayerAndCellZValue();
     if (scene->usesFastCells()) {

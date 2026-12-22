@@ -67,7 +67,7 @@ double niceTick(double desired)
 
 ComparisonPlot::ComparisonPlot(QWidget *parent) : QWidget(parent)
 {
-    setMinimumSize(300, 224);
+    setMinimumSize(300, 196);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setAttribute(Qt::WA_OpaquePaintEvent);
 }
@@ -211,7 +211,9 @@ void ComparisonPlot::paintEvent(QPaintEvent *)
 
     // Axes store one-based quasi-static steps. Never shift the waveforms to
     // align polarities. Coincident traces are distinguished by sparse glyphs.
-    const int left = line + fm.horizontalAdvance("-0.00") + 13;
+    // The difference axis can use scientific notation. Leave room for
+    // the sign even on the negative tick of a large microvolt value.
+    const int left = line + fm.horizontalAdvance("-2.5e+04") + 13;
     const int right = width() - qMax(22, fm.horizontalAdvance(QString::number(steps)) / 2 + 6);
     const bool bits = valid && traces.size()==1 && !holds.isEmpty() && holds.size()==holdBits.size()
                       && (right-left) / holds.size() >= fm.horizontalAdvance("0") + 7;

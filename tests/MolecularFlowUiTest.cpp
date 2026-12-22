@@ -2,6 +2,7 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/molecular/MolecularCanvas.h"
+#include "ui/molecular/ComparisonJob.h"
 #include "ui/molecular/MolecularComparison.h"
 #include "ui/molecular/MolecularEditor.h"
 #include "ui/widgets/WaveformData.h"
@@ -16,6 +17,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QInputDialog>
 #include <QLabel>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -37,6 +39,7 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QTabBar>
+#include <QTabWidget>
 #include <QSpinBox>
 
 namespace
@@ -112,16 +115,30 @@ void checkModelPrompt(QDialog *dialog, QPushButton *run, const QTemporaryDir &wo
         // Verify submission without requiring a Python installation or performing a live solve.
         const auto python = qgetenv("IFCN_MOLECULAR_PYTHON");
         const auto results = qgetenv("IFCN_FFT_RESULTS");
-        qunsetenv("IFCN_MOLECULAR_PYTHON"); // Use the deliberately missing interpreter in test settings.
+        qputenv("IFCN_MOLECULAR_PYTHON", work.filePath("missing-python").toUtf8());
         qputenv("IFCN_FFT_RESULTS", work.path().toUtf8());
         choose(true);
         if (!python.isNull()) qputenv("IFCN_MOLECULAR_PYTHON", python);
+        else qunsetenv("IFCN_MOLECULAR_PYTHON");
         if (results.isNull()) qunsetenv("IFCN_FFT_RESULTS");
         else qputenv("IFCN_FFT_RESULTS", results);
         check(QDir(prefs.value(key).toString()) == root, "Database folder was not normalized to the SCERPA root.");
         const auto jobs = QDir(work.filePath("scerpa")).entryList({"and2_*"}, QDir::Dirs);
         check(jobs.size() == 1 && QFileInfo::exists(work.filePath("scerpa/" + jobs.first() + "/layout.qll")),
               "Saving DB17 must submit the selected comparison once without another click.");
+        // FailedToStart is asynchronous. Closing a running dialog sends it to the tray.
+        QEventLoop wait;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &wait, [&] {
+            if (dialog->property("jobState") != "running") wait.quit();
+        });
+        QTimer::singleShot(5000, &wait, &QEventLoop::quit);
+        poll.start(10);
+        if (dialog->property("jobState") == "running") wait.exec();
+        auto *status = dialog->findChild<QLabel *>("comparisonStatus");
+        check(dialog->property("jobState") == "failed" && run->isEnabled() && status &&
+                  status->text().contains("IFCN_MOLECULAR_PYTHON"),
+              "Failed PULSE startup must explain the interpreter override and allow retry.");
     }
     if (original.isValid()) prefs.setValue(key, original);
     else prefs.remove(key);
@@ -404,6 +421,290 @@ void click(QWidget *widget, QPoint pos)
         qApp->sendEvent(widget, &mouse);
     }
 }
+
+void trigger(MolecularEditor *doc, QKeySequence key)
+{
+    for (auto *a : doc->findChildren<QAction *>())
+        if (a->shortcuts().contains(key) && a->isEnabled()) {
+            a->trigger();
+            return;
+        }
+    qFatal("Missing document shortcut.");
+}
+
+void applySettings(QDialog *dialog)
+{
+    auto *buttons = dialog->findChild<QDialogButtonBox *>();
+    for (auto *button : buttons->buttons())
+        if (buttons->buttonRole(button) == QDialogButtonBox::ActionRole) {
+            button->click();
+            return;
+        }
+    qFatal("No Apply Only action.");
+}
+
+void checkCellEditing(const QTemporaryDir &work)
+{
+    TabbedMainWindow host;
+    host.resize(1366, 768);
+    host.show();
+    auto *doc = host.openMolecularTab();
+    auto *canvas = doc->findChild<MolecularCanvas *>();
+    auto *tabs = doc->findChild<QTabWidget *>("molecularLibraryTabs");
+    auto *tools = doc->findChild<QListWidget *>("molecularCells");
+    auto *side = doc->findChild<QComboBox *>("molecularCellSide");
+    check(canvas && tabs && tabs->count() == 2 && tools && tools->count() == 8 && side,
+          "Missing cell tools or SIM(7) library.");
+    auto *cellsPage = tabs->widget(0), *tilesPage = tabs->widget(1);
+    auto *modules = tilesPage->findChild<QListWidget *>("molecularLibrary");
+    auto *direction = tilesPage->findChild<QComboBox *>("molecularOrientation");
+    check(cellsPage->isAncestorOf(tools) && modules && direction &&
+              tabs->currentWidget() == tilesPage && !canvas->cellMode(),
+          "Cells must be on the left and Tiles on the right, with SIM(7) selected by default.");
+    qApp->processEvents();
+    const int scale = UiScale::workspacePercent(doc->size());
+    const int original = modules->font().pixelSize();
+    const int cellSize = tools->font().pixelSize();
+    const int canvasSize = canvas->font().pixelSize();
+    check(UiScale::libraryFontSize() == 11 && original == UiScale::libraryFont(scale).pixelSize(),
+          "Unexpected default MolFCN module font.");
+    UiScale::setAppearance(UiScale::theme(), UiScale::percent(), 16);
+    qApp->processEvents();
+    const int larger = UiScale::libraryFont(scale).pixelSize();
+    check(larger > original && modules->font().pixelSize() == larger && direction->font().pixelSize() == larger &&
+              direction->view()->font().pixelSize() == larger && tools->font().pixelSize() == cellSize &&
+              canvas->font().pixelSize() == canvasSize, "MolFCN font change must affect only the Tiles palette.");
+    UiScale::setAppearance(UiScale::theme(), UiScale::percent(), 11);
+    tabs->setCurrentWidget(cellsPage);
+    qApp->processEvents();
+    const int pixels = UiScale::uiFont(UiScale::workspacePercent(doc->size())).pixelSize();
+    check(canvas->font().pixelSize() == pixels && tools->font().pixelSize() == qMax(12, pixels - 1) &&
+              tabs->tabBar()->font().pixelSize() == tools->font().pixelSize(),
+          "The sidebar should use the smaller workspace font without shrinking the canvas.");
+    auto choose = [&](int row) {
+        auto *item = tools->item(row);
+        tools->scrollToItem(item);
+        click(tools->viewport(), tools->visualItemRect(item).center());
+        check(tools->currentRow() == row, "Cell tool selection failed.");
+    };
+    auto selectMode = [&] {
+        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        qApp->sendEvent(canvas, &esc);
+    };
+    const auto &d = doc->layoutData();
+    const auto start = canvas->rect().center() + QPoint(7, 7);
+    auto cancelBrush = [&](QWidget *focus) {
+        focus->setFocus();
+        qApp->processEvents();
+        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        qApp->sendEvent(focus, &esc);
+        click(canvas, start);
+        check(d.sites.isEmpty(), "Escape in the sidebar left a placement tool active.");
+    };
+    choose(1);
+    cancelBrush(tools);
+    choose(6);
+    cancelBrush(side);
+    tabs->setCurrentWidget(tilesPage);
+    qApp->processEvents();
+    cancelBrush(modules);
+    tabs->setCurrentWidget(cellsPage);
+    qApp->processEvents();
+    // An empty design can be panned before placing its first site.
+    const auto offset = start + QPoint(84, 0);
+    QMouseEvent panPress(QEvent::MouseButtonPress, start, Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QMouseEvent panMove(QEvent::MouseMove, offset, Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+    QMouseEvent panRelease(QEvent::MouseButtonRelease, offset, Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    for (auto *event : {&panPress, &panMove, &panRelease})
+        qApp->sendEvent(canvas, event);
+    choose(0);
+    click(canvas, start);
+    check(d.tiles.isEmpty() && d.sites.size() == 1 && d.sites.first().role == mol::Role::Active &&
+              d.sites.first().phase == 0, "A click must place one active site.");
+    const auto pos = d.sites.first().pos;
+    trigger(doc, QKeySequence::Undo);
+    trigger(doc, QKeySequence::Redo);
+    selectMode();
+    click(canvas, start);
+    check(canvas->selected() == 0 && d.sites.first().pos == pos,
+          "Undoing the first site changed the viewport or redid it at another position.");
+    choose(2);
+    click(canvas, start);
+    check(d.sites.size() == 1 && d.sites.first().phase == 2, "Rephasing duplicated a site.");
+    selectMode();
+    const auto end = start + QPoint(28, 14);
+    QMouseEvent press(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent drag(QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    for (auto *event : {&press, &drag, &release})
+        qApp->sendEvent(canvas, event);
+    check(d.sites.size() == 1 && d.sites.first().pos == pos + QPoint(2, 1), "Drag snapped to tile pitch.");
+    click(canvas, end);
+    trigger(doc, QKeySequence::Delete);
+    check(d.sites.isEmpty(), "Selected site was not deleted.");
+    trigger(doc, QKeySequence::Undo);
+    check(d.sites.size() == 1 && d.sites.first().phase == 2 && d.sites.first().pos == pos + QPoint(2, 1),
+          "Undo lost the position or phase.");
+    trigger(doc, QKeySequence::Redo);
+    check(d.sites.isEmpty(), "Redo did not delete the site.");
+    choose(4);
+    doc->placeCell({1, 1});
+    choose(5);
+    doc->placeCell({1, 1});
+    check(d.sites.size() == 1 && d.sites.first().role == mol::Role::Constant &&
+              d.sites.first().name == "C1", "Changing C0 to C1 duplicated the driver.");
+    selectMode();
+    canvas->select(0);
+    trigger(doc, QKeySequence::Delete);
+
+    // Build a two-lane wire shorter than a SIM(7) template. Its latency must be explicit.
+    for (int phase = 0; phase < 4; ++phase) {
+        choose(phase);
+        for (int row : {4, 5})
+            for (int x : {1, 2})
+                doc->placeCell({phase * 2 + x, row});
+    }
+    choose(6);
+    side->setCurrentIndex(side->findData("W"));
+    doc->placeCell({1, 3}); // Its second lane would overwrite a wire site.
+    check(d.sites.size() == 16 && doc->settings().inputs.isEmpty(), "Partially overlapping pad accepted.");
+    doc->placeCell({0, 4});
+    choose(7);
+    side->setCurrentIndex(side->findData("E"));
+    doc->placeCell({9, 4});
+    const auto report = mol::check(d);
+    check(d.tiles.isEmpty() && d.sites.size() == 20 && report.errors.isEmpty() &&
+              report.inputs.size() == 1 && report.outputs.size() == 1 && doc->settings().latency.isEmpty() &&
+              doc->settings().words == QStringList({"0", "1"}), "Invalid hand-drawn wire or paired pins.");
+    const auto xml = mol::writeQll(d);
+    selectMode();
+    doc->placeCell({10, 6}, canvas->siteAt({9, 5}));
+    check(canvas->siteAt({10, 5}) >= 0 && canvas->siteAt({10, 6}) >= 0 &&
+              canvas->siteAt({9, 4}) < 0 && canvas->siteAt({9, 5}) < 0,
+          "Moving the second pin did not move its partner.");
+    trigger(doc, QKeySequence::Undo);
+    canvas->select(canvas->siteAt({9, 5}));
+    trigger(doc, QKeySequence::Delete);
+    check(d.sites.size() == 18 && mol::check(d).outputs.isEmpty(), "Deleting a pin left a single lane.");
+    trigger(doc, QKeySequence::Undo);
+    check(mol::writeQll(d) == xml, "Undo did not restore the pin pair.");
+    // A missing delay is fixable in the editor, even when DB17 is not configured.
+    showMolecularComparison(doc);
+    auto *pulse = doc->findChild<QDialog *>("db17Comparison");
+    auto *run = pulse ? pulse->findChild<QPushButton *>("runComparison") : nullptr;
+    auto *status = pulse ? pulse->findChild<QLabel *>("comparisonStatus") : nullptr;
+    check(run && status, "Missing PULSE controls for a hand-drawn wire.");
+    run->click();
+    check(pulse->property("jobState") == "failed" && status->text().contains("F5") && run->isEnabled(),
+          "A missing wire delay must explain how to set it before requesting DB17.");
+    pulse->close();
+    qApp->sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QTimer::singleShot(0, doc, [&] {
+        auto *dialog = qobject_cast<QDialog *>(qApp->activeModalWidget());
+        check(dialog && dialog->objectName() == "molecularSetup", "Missing raw simulation settings.");
+        auto *table = dialog->findChild<QTableWidget *>();
+        auto *delay = table ? qobject_cast<QSpinBox *>(table->cellWidget(0, 1)) : nullptr;
+        check(delay && delay->value() < 0, "Missing manual output delay.");
+        delay->setValue(1);
+        applySettings(dialog);
+    });
+    doc->findChild<QAction *>("molecularSimulation")->trigger();
+    const auto file = work.filePath("manual-wire.molfcn");
+    check(doc->settings().latency.value(report.outputs.first()) == 1 && doc->saveAs(file) && doc->load(file) &&
+              d.tiles.isEmpty() && mol::writeQll(d) == xml &&
+              doc->settings().latency.value(report.outputs.first()) == 1,
+          "The custom wire changed on save or lost its manual output delay.");
+    auto *ports = doc->findChild<QTableWidget *>("molecularPorts");
+    check(ports && ports->rowCount() == 2, "Custom wire port table missing.");
+    QTimer::singleShot(0, doc, [] {
+        auto *dialog = qobject_cast<QInputDialog *>(qApp->activeModalWidget());
+        check(dialog, "Missing port rename dialog.");
+        dialog->setTextValue("result");
+        dialog->accept();
+    });
+    emit ports->cellDoubleClicked(1, 0);
+    check(mol::check(d).outputs == QStringList{"result"} && doc->settings().latency.size() == 1 &&
+              doc->settings().latency.value("result") == 1,
+          "Renaming a paired output lost its manual delay.");
+    trigger(doc, QKeySequence::Undo);
+    check(mol::writeQll(d) == xml && doc->settings().latency.value(report.outputs.first()) == 1,
+          "Undo did not restore both output lanes and their manual delay.");
+    canvas->fit();
+    canvas->zoom(1.6);
+    qApp->processEvents();
+    capture(&host, "mol-custom-wire");
+    if (const auto out = qEnvironmentVariable("IFCN_MOLECULAR_SCREENSHOTS"); !out.isEmpty())
+        check(doc->saveAs(out + "/manual-wire.molfcn"), "Failed to export the hand-drawn example.");
+    if (!qEnvironmentVariableIsEmpty("IFCN_SCERPA_ROOT")) {
+        waitForRun(doc, [&] { doc->runSimulation(); });
+        WaveformData data;
+        check(data.load(doc->lastResult()) && data.molecular && data.samples == 84 && data.traces.size() == 4 &&
+                  data.traces[1].values.at(35) == -1 && data.traces[1].values.at(63) == 1,
+              "The custom DB17 wire did not transmit both bits.");
+        for (auto *w : qApp->topLevelWidgets())
+            if (qobject_cast<WaveformWindow *>(w))
+                w->close();
+    }
+
+    // Alter an internal site of a tile without changing its neighbors or cloning the template.
+    tabs->setCurrentWidget(tilesPage);
+    check(doc->load(":/molecular/sim7/AND/0_AND_dw.qll"), "Missing AND fixture.");
+    doc->place("inv_horizontal_dx", {10, 0});
+    doc->place("0_T_dxdw", {20, 0});
+    const auto before = mol::writeQll(d);
+    const auto count = d.sites.size();
+    check(d.tiles.size() == 3 && doc->settings().latency.size() == 2, "Bad tile chain.");
+    tabs->setCurrentWidget(cellsPage);
+    qApp->processEvents();
+    choose(2);
+    doc->placeCell({3, 3});
+    check(d.tiles.isEmpty() && d.sites.size() == count && doc->settings().latency.isEmpty() &&
+              mol::writeQll(d) != before, "Modified template retained its automatic timing.");
+    const auto changed = mol::writeQll(d);
+    tabs->setCurrentWidget(tilesPage);
+    doc->place("bus_horizontal_dx", {40, 0});
+    check(d.sites.size() > count, "Cannot append a tile to custom geometry.");
+    trigger(doc, QKeySequence::Undo);
+    check(mol::writeQll(d) == changed, "Tile insertion or undo lost the manual site edit.");
+    tabs->setCurrentWidget(cellsPage);
+    choose(1);
+    doc->placeCell({3, 3});
+    check(d.tiles.size() == 3 && mol::writeQll(d) == before && doc->settings().latency.size() == 2,
+          "Restoring the original site did not restore template recognition.");
+    selectMode();
+    canvas->select(canvas->siteAt({3, 3}));
+    canvas->fit();
+    qApp->processEvents();
+    capture(&host, "mol-single-cells");
+
+    // Incomplete user geometry must survive both file formats. Only bare
+    // library resources may acquire automatic terminals when opened.
+    check(doc->load(":/molecular/sim7/AND/0_AND_dw.qll"), "Missing AND fixture.");
+    tabs->setCurrentWidget(cellsPage);
+    const auto assembled = d.sites;
+    for (const auto &site : assembled) {
+        if (site.role != mol::Role::Input && site.role != mol::Role::Output)
+            continue;
+        const auto index = canvas->siteAt(site.pos);
+        if (index >= 0) {
+            canvas->select(index);
+            trigger(doc, QKeySequence::Delete);
+        }
+    }
+    check(d.tiles.isEmpty() && d.sites.size() == assembled.size() - 6 && doc->settings().words.isEmpty(),
+          "Removing all pads should leave only the bare AND geometry.");
+    const auto draft = mol::writeQll(d);
+    const auto project = work.filePath("unwired.molfcn");
+    QFile qll(work.filePath("unwired.qll"));
+    check(doc->saveAs(project) && qll.open(QIODevice::WriteOnly) && qll.write(draft) == draft.size(),
+          "Cannot save an unwired draft.");
+    qll.close();
+    for (const auto &path : {project, qll.fileName()}) {
+        tabs->setCurrentWidget(tilesPage);
+        check(doc->load(path) && tabs->currentWidget() == cellsPage && d.tiles.isEmpty() && mol::writeQll(d) == draft,
+              "Reload of a draft regenerated deleted terminals or left the editor in tile mode.");
+    }
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -414,7 +715,9 @@ int main(int argc, char **argv)
     QTemporaryDir work;
     check(work.isValid(), "No scratch directory.");
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, work.path());
+    const auto defaultPython = db17::Job::python();
     UiScale::settings().setValue("molecular/python", work.filePath("obsolete-python"));
+    check(db17::Job::python() == defaultPython, "A removed virtual environment blocked PULSE startup.");
     if (qEnvironmentVariableIsSet("IFCN_MOLECULAR_ZH")) {
         UiScale::settings().setValue("appearance/language", "zh_CN");
         UiScale::settings().setValue("appearance/theme", "light");
@@ -443,17 +746,9 @@ int main(int argc, char **argv)
           "Missing default binary combinations.");
     auto *orient = doc->findChild<QComboBox *>("molecularOrientation");
     check(orient && orient->count() == 12, "AND orientations missing.");
-    auto trigger = [&](QKeySequence key) {
-        for (auto *a : doc->findChildren<QAction *>())
-            if (a->shortcut() == key && a->isEnabled()) {
-                a->trigger();
-                return;
-            }
-        qFatal("Missing document shortcut.");
-    };
-    trigger(QKeySequence::Undo);
+    trigger(doc, QKeySequence::Undo);
     check(doc->layoutData().tiles.isEmpty() && !doc->isWindowModified(), "Undo failed.");
-    trigger(QKeySequence::Redo);
+    trigger(doc, QKeySequence::Redo);
     check(doc->layoutData().tiles.size() == 1, "Redo failed.");
     checkAdaptiveOptions(doc, work);
     checkAdaptiveReplay(doc, work);
@@ -472,6 +767,14 @@ int main(int argc, char **argv)
         auto *button = bar && pulse ? bar->widgetForAction(pulse) : nullptr;
         check(button && !button->visibleRegion().isEmpty(), "PULSE is hidden in toolbar overflow.");
         capture(&host, "mol-" + QString::number(size.width()));
+    }
+    const int savedZoom = UiScale::percent();
+    for (int zoom : {100, 150, savedZoom}) {
+        UiScale::setPercent(zoom);
+        app.processEvents();
+        auto *slot = doc->tabSlot();
+        check(tabs->geometry() == QRect(slot->mapTo(&host, QPoint()), slot->size()),
+              "The document tabs must follow the molecular canvas when the toolbar resizes.");
     }
     auto db = qEnvironmentVariable("IFCN_SCERPA_ROOT");
     if (!db.isEmpty()) {
@@ -499,13 +802,7 @@ int main(int argc, char **argv)
         click(table->viewport(), table->visualRect(first).center());
         load->setValue(3);
         capture(dlg, "mol-setup");
-        auto *buttons = dlg->findChild<QDialogButtonBox *>();
-        for (auto *button : buttons->buttons())
-            if (buttons->buttonRole(button) == QDialogButtonBox::ActionRole) {
-                button->click();
-                return;
-            }
-        qFatal("No Apply Only action.");
+        applySettings(dlg);
     });
     auto *sim = doc->findChild<QAction *>("molecularSimulation");
     check(sim, "No simulation action.");
@@ -612,5 +909,6 @@ int main(int argc, char **argv)
     host.resize(1120, 720);
     app.processEvents();
     capture(&host, "mol-light");
+    checkCellEditing(work);
     qInfo() << "Molecular UI flow passed";
 }

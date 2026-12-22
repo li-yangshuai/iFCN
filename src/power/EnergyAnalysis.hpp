@@ -463,6 +463,8 @@ namespace simon
                     target.function = source.function;
                     target.name = source.name;
                     target.polarization = source.polarization;
+                    if (source.function == FCNCellFunction::FIXED)
+                        target.dots = source.dots;
                     target.timezone = source.timezone;
                 } else if (target.name.empty() && !source.name.empty()) {
                     target.name = source.name;

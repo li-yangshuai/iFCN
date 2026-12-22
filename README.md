@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md) · [发行说明与源码](https://github.com/li-yangshuai/iFCN/releases/latest) · [界面指南](doc/README.md)
 
-iFCN 是一款基于 Qt 的场耦合纳米电路设计工具。你可以从 Verilog 网表自动布局布线，也可以手工编辑 QCA 元胞版图，再运行物理仿真、查看波形和估算功耗。
+iFCN 是基于 Qt 的场耦合纳米电路设计工具。在首页选择 **FCN**，可搭建 QCA 元胞电路、对 Verilog 网表进行布局布线、仿真与功耗分析。选择 **MolFCN**，可设计 SIM(7) 分子电路，并用原生 DB17 求解器或 PULSE 仿真。通过 **File → Start Page** 返回首页，或在 **Edit → Preferences…**（`Ctrl+,`）设置主题、语言和界面缩放。
 
 ## 下载与安装
 
@@ -12,11 +12,17 @@ iFCN 是一款基于 Qt 的场耦合纳米电路设计工具。你可以从 Veri
 | Ubuntu 24.04 · amd64 | [下载 DEB](https://github.com/li-yangshuai/iFCN/releases/latest/download/iFCN-ubuntu-24.04-amd64.deb) | 在下载目录运行 `sudo apt install ./iFCN-ubuntu-24.04-amd64.deb` |
 | macOS 15 及以上 · Apple Silicon | [下载 DMG](https://github.com/li-yangshuai/iFCN/releases/latest/download/iFCN-macos-arm64.dmg) | 打开磁盘映像，将 `iFCN.app` 拖入 Applications |
 
-macOS 版仅含原生算法，未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python 后端。应用未经 Apple 公证，首次打开时系统可能要求确认。
+macOS 版未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python 后端。应用未经 Apple 公证，首次打开时系统可能要求确认。
 
-从 **v0.10** 起，选择 **Help → Check for Updates…** 可检查 GitHub 上的新稳定版。若有适合本机的更新，先保存电路，再点击 **Download and Install**。安装版会自动下载、校验 SHA-256 并安装。Ubuntu 需要系统授权，macOS 需要安装目录的写入权限。便携版需手动完成安装。
+**版本提醒**　iFCN 默认在启动后通过 GitHub 后台检查稳定版，每 24 小时最多自动检查一次。发现新版本时弹出提醒，检查失败时保持静默。在 **Edit → Preferences… → Updates** 中可关闭自动检查，或随时从 **Help → Check for Updates…** 手动检查。
 
-通过 **Help → Contact Us…** 可在 [GitHub Issues](https://github.com/li-yangshuai/iFCN/issues) 上反馈问题或提出建议。内容提交后会公开。
+升级前请保存电路。点击 **Download and Install** 后，安装版会下载更新、校验 SHA-256 并安装。Ubuntu 需要系统授权，macOS 需要安装目录的写入权限。便携版需手动安装。
+
+**反馈建议**　通过 **Help → Contact Us…** 可直接给李杨帅（Yangshuai Li）[发送邮件](mailto:2023010123@mail.hfut.edu.cn)或复制邮箱 `2023010123@mail.hfut.edu.cn`。也可在 [GitHub Issues](https://github.com/li-yangshuai/iFCN/issues) 公开提交问题或建议。
+
+## 手工搭建 QCA 电路
+
+从首页进入 **FCN → QCA Canvas**，在左侧 **Tiles** 选择逻辑门或导线，单击放入 5×5 时钟区。用 `R` 旋转、`F` 镜像、`Esc` 结束放置。勾选 **I/O pins** 可直接仿真单个门，拼接多个模块时关闭它，另用 **Input** 和 **Output** 指定电路端口。切回 **Cells** 可微调元胞，保存为 `.qca`。
 
 ## 试跑 XOR2
 
@@ -30,10 +36,47 @@ macOS 版仅含原生算法，未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python
 
 ![iFCN 布局布线界面和组合电路算法](doc/images/layout-start.png)
 
+## 分子电路设计与 PULSE 仿真
+
+1. 用 **New MolFCN Design** 新建版图，选择 **AND**，在画布上放置一个门。保存为 `.molfcn` 可保留版图、输入向量和仿真设置。用 **File → Open** 导入 `.qll`，用 **File → Export QLL Geometry…** 导出版图。
+2. 两种求解器都需要单独配置 DB17 电荷数据。请下载并解压都灵理工大学团队开发的独立仿真平台 [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip)。在 **File → Molecular Models…** 中选择包含 `Database/17.ideal_zwitterionic` 的根目录，或用 `IFCN_SCERPA_ROOT` 设置默认路径。
+3. 打开 **Simulation → Molecular Simulation…**（`F5`），编辑向量、输出负载和采样步。所有输入每周期同步更新一次。按顺序输入 `00`、`01`、`10`、`11`，单个 AND 门延迟一拍，预期读数为 `0 0 0 1`。DB17 采用准静态模型，每周期 28 步，步数不代表物理时间。两路探针判值不一致时显示 `X`。
+
+### 运行 PULSE
+
+[PULSE](src/molecular/pulse/) 是 iFCN 的分子电路求解器。发行包内置 CPU 动态库 `ifcn_pulse`，使用双精度 [FFTW 3](https://www.fftw.org/download.html)（[GPL-2.0-or-later](https://www.fftw.org/doc/License-and-Copyright.html)）。按上面的步骤配置 SCERPA 数据后，确认 Python 环境可用。
+
+| 平台 | PULSE 运行环境 |
+| --- | --- |
+| Windows | 安装包自带 Python 和 NumPy。 |
+| Ubuntu 24.04 | 使用上面的 `apt install` 命令安装 DEB，系统会一并安装 Python、NumPy 和 FFTW 运行库。 |
+| macOS | 自行安装 Python 3.10 或更高版本及 NumPy。启动程序前将 `IFCN_MOLECULAR_PYTHON` 设为该解释器的绝对路径。 |
+
+在 MolFCN 编辑器中选择 **仿真 → PULSE 仿真（CPU/GPU）…**，可仿真当前设计或预设电路。当前设计需为平面版图，输入向量为二进制，各输出延迟相同，每条输出通道设置 4 个负载位点。设备默认自动选择。Linux 可选 CUDA 加速，需要兼容的 NVIDIA 驱动、`nvcc`、cuFFT 和主机 C++ 编译器。GPU 不可用时会切换至 CPU 并提示。`F5` 仍运行原生 DB17 求解器。
+
+若有效输出仅占部分周期，单独运行 PULSE 后会优先显示 **有效输出**。在表格中选择一个采样点，可在下图查看附近三个周期的波形。点击 **完整波形** 可查看流水线填充过程。两种视图均保留原始步号，导出 CSV 时包含完整波形。
+
+### 对照 SCERPA 与内部诊断
+
+在 **仿真 → PULSE 与 SCERPA 4 对比…** 中选择 Wire、INV、AND2 或 NAND2。默认现场计算 PULSE，并与随包保存的 SCERPA 4 参考电压对照。可导出两排探针的电压、逐步差值和截图。勾选 **现场重算 SCERPA 4** 仅适用于 Linux，需要上述完整 SCERPA 版本和 GNU Octave 8.4.0。将 `octave-cli` 加入 `PATH`，或用 `IFCN_OCTAVE` 指定其路径。
+
+对于 8 位加法器等大电路，选择 **FFT 内部算法诊断** 可将 PULSE 与全场 FFT 对照。在 **大电路耗时对比** 中可查看 C17 和各加法器的[预存报告](src/molecular/pulse/runs/large/)。超时或超出内存上限时，报告记录的是停止时间。
+
+使用相关方法和数据时，请引用 Ardesi 等关于 [SCERPA 算法](https://doi.org/10.1109/TCAD.2019.2960360)、[时钟仿真](https://doi.org/10.1109/TVLSI.2020.3045198)和 [DB17 电荷模型](https://doi.org/10.3390/electronics11020276)的论文。
+
+### 交换块与布局布线
+
+**可编程交换块**　通过 **MolFCN → 2×2 Switch** 打开示例。在 **Simulation → Digital Verification…** 选择直通、交换或广播，用 **Use These Vectors** 将配置送入分子仿真。两个输出均延迟 8 个周期。数字验证无需外部模型数据。
+
+**自动布局布线**　用 **Tools → Place & Route…** 选择内置电路或[小型单模块标量组合网表](benchmarks/TOY/xor2_demo.v)。通过端口、周期对齐和真值表检查后，版图才会更新。可通过撤销恢复原设计。分子波形需另行仿真。
+
+发行包内置 SIM(7) 布局布线工具。直接从源码运行时，可在 Python 3.10 及以上环境中执行 `python -m pip install "ortools>=9.12,<10"`，从该环境启动 iFCN。也可用 `IFCN_MOLECULAR_PYTHON` 指定解释器。
+
 ## 电路与结果
 
 - [benchmarks/](benchmarks/) 收录 227 份 HDL 输入，按测试集分类，并列出来源。
-- [results/](results/) 按电路类型、算法、测试集和电路保存 379 份版图。各算法的表格列出运行结果及波形检查情况。部分输出与预期不符，时序电路采样也不足以验证多周期行为。
+- [results/](results/) 按电路类型、算法、测试集和电路保存 379 份 FCN 版图。各算法的表格列出运行结果及波形检查情况。部分输出与预期不符，时序电路采样也不足以验证多周期行为。
+- [PULSE 实验电路](results/PULSE/) 收录 52 份 QLL 版图、[输入与采样设置](results/PULSE/stimuli.json)和[八个电路的读数](results/PULSE/table_I/readouts.tsv)。打开 QLL 只导入几何与时钟信息，复现实验还需对应的输入向量和探针设置。
 
 <a id="quickstart"></a>
 <details>
@@ -42,10 +85,10 @@ macOS 版仅含原生算法，未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python
 ```bash
 sudo apt update
 sudo apt install -y build-essential cmake git pkg-config qtbase5-dev libqt5svg5-dev \
-  libboost-all-dev graphviz libgraphviz-dev python3-dev python3-venv
+  libboost-all-dev graphviz libgraphviz-dev python3-dev python3-venv python3-numpy libfftw3-dev
 git clone https://github.com/li-yangshuai/iFCN.git
 cd iFCN
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIFCN_BUILD_TESTS=OFF
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIFCN_BUILD_TESTS=OFF -DIFCN_REQUIRE_PULSE_LIBRARY=ON
 cmake --build build -j2
 ./build/fcnx_gui
 ```
@@ -64,7 +107,10 @@ cmake --build build -j2
 | [元胞级映射](src/mapping/mapping.cpp) | International Journal of Electronics 113(8), 1492–1517, 2026 | [10.1080/00207217.2026.2630811](https://doi.org/10.1080/00207217.2026.2630811) |
 | [iFCN](src/layout/algorithms/irregularLayout.cpp) | TCAS-I 73(2), 1196–1208, 2026（2025 年在线发表） | [10.1109/TCSI.2025.3599115](https://doi.org/10.1109/TCSI.2025.3599115) |
 | [GA+A\*](src/layout/algorithms/genetic.cpp) | TCAS-I 69(11), 4619–4631, 2022 | [10.1109/TCSI.2022.3197450](https://doi.org/10.1109/TCSI.2022.3197450) |
+| [SCERPA DB17](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c/Database/17.ideal_zwitterionic) | Y. Ardesi et al., Electronics 11(2), 276, 2022 | [10.3390/electronics11020276](https://doi.org/10.3390/electronics11020276) |
 | [Spars（iFCN 前身）](https://wdzxy.hfut.edu.cn/2022/0828/c11308a282182/page.htm) | TCAS-II 68(4), 1233–1237, 2021 | [10.1109/TCSII.2020.3039532](https://doi.org/10.1109/TCSII.2020.3039532) |
+| [Clocked SCERPA](https://github.com/vlsi-nanocomputing/SCERPA) | Y. Ardesi et al., TVLSI 29(3), 558–567, 2021 | [10.1109/TVLSI.2020.3045198](https://doi.org/10.1109/TVLSI.2020.3045198) |
+| [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA) | Y. Ardesi et al., TCAD 39(10), 2749–2760, 2020 | [10.1109/TCAD.2019.2960360](https://doi.org/10.1109/TCAD.2019.2960360) |
 | [仿真对象模型](src/simulation/Model.hpp) | Electronics Letters 55(24), 1286–1288, 2019 | [10.1049/el.2019.1861](https://doi.org/10.1049/el.2019.1861) |
 | [功耗分析](src/power/EnergyAnalysis.hpp) | QCADesigner-E, 2018 | [10.1109/TCAD.2018.2789782](https://doi.org/10.1109/TCAD.2018.2789782) |
 

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English** · [Release notes and source](https://github.com/li-yangshuai/iFCN/releases/latest) · [Interface guide](doc/README.md)
 
-iFCN is a Qt desktop application for field-coupled nanocircuit design. Generate a layout from a Verilog netlist or edit QCA cells by hand, then run physical simulations, inspect waveforms and estimate power.
+iFCN is a Qt desktop application for field-coupled nanocircuit design. Choose **FCN** for QCA cells, Verilog placement and routing, simulation and energy analysis. Choose **MolFCN** to design SIM(7) molecular circuits and simulate them with the native DB17 solver or PULSE. Use **File → Start Page** to return at any time. Open **Edit → Preferences…** (`Ctrl+,`) to change the theme, language or interface scale.
 
 ## Download and install
 
@@ -12,11 +12,17 @@ iFCN is a Qt desktop application for field-coupled nanocircuit design. Generate 
 | Ubuntu 24.04 · amd64 | [Download DEB](https://github.com/li-yangshuai/iFCN/releases/latest/download/iFCN-ubuntu-24.04-amd64.deb) | In your download folder, run `sudo apt install ./iFCN-ubuntu-24.04-amd64.deb` |
 | macOS 15 or later · Apple Silicon | [Download DMG](https://github.com/li-yangshuai/iFCN/releases/latest/download/iFCN-macos-arm64.dmg) | Open the disk image and drag `iFCN.app` to Applications |
 
-The macOS package includes only the native algorithms. The Python backend for 2DDWave-LGD and LGD Max is separate. Apple has not notarized the app, so macOS may ask for approval on first launch.
+On macOS, the Python backend for 2DDWave-LGD and LGD Max is separate. Apple has not notarized the app, so macOS may ask for approval on first launch.
 
-Starting with **v0.10**, choose **Help → Check for Updates…** to check GitHub for stable releases. If an update is available for your system, save your work and click **Download and Install**. The installed app downloads the package, verifies its SHA-256 checksum and installs it automatically. Ubuntu requires system authorization. On macOS, you need write access to the installation folder. Portable builds require manual installation.
+**Updates**  By default, iFCN checks GitHub for a newer stable release in the background at startup, at most once every 24 hours. A new version opens a notification. Failed checks are silent. Turn off automatic checks under **Edit → Preferences… → Updates** or check manually anytime with **Help → Check for Updates…**.
 
-Choose **Help → Contact Us…** to report a bug or suggest a feature on [GitHub Issues](https://github.com/li-yangshuai/iFCN/issues). Reports become public when you submit them.
+Save your work before clicking **Download and Install**. The installed app downloads the package, verifies its SHA-256 checksum and installs it. Ubuntu requires system authorization. On macOS, you need write access to the installation folder. Portable builds require manual installation.
+
+**Feedback**  Use **Help → Contact Us…** to email Yangshuai Li (李杨帅) at [2023010123@mail.hfut.edu.cn](mailto:2023010123@mail.hfut.edu.cn) or copy the address. You can also report a bug or suggest a feature publicly on [GitHub Issues](https://github.com/li-yangshuai/iFCN/issues).
+
+## Build a QCA circuit by hand
+
+Open **FCN → QCA Canvas** from the start page. Choose a gate or wire in **Tiles** and click a 5×5 clock zone. Press `R` to rotate, `F` to mirror or `Esc` to finish. Enable **I/O pins** to simulate a single gate. For a larger circuit, leave it off and place **Input** and **Output** tiles at the terminals. Switch to **Cells** to edit individual cells and save as `.qca`.
 
 ## Try XOR2
 
@@ -30,10 +36,47 @@ Choose **Help → Contact Us…** to report a bug or suggest a feature on [GitHu
 
 ![iFCN placement and routing interface with combinational algorithms](doc/images/layout-start.png)
 
+## Molecular design and PULSE simulation
+
+1. Choose **New MolFCN Design**, select **AND** and place one gate. Save as `.molfcn` to keep the layout, vectors and simulation settings together. Use **File → Open** to import `.qll` geometry and **File → Export QLL Geometry…** to export it.
+2. Both solvers require DB17 charge data from a separate installation of [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip), an independent simulator from Politecnico di Torino. Extract the archive. In **File → Molecular Models…**, select the root containing `Database/17.ideal_zwitterionic`, or set the default path with `IFCN_SCERPA_ROOT`.
+3. Open **Simulation → Molecular Simulation…** (`F5`) to edit vectors, output load and sampling step. All inputs update together once per cycle. For `00`, `01`, `10`, `11`, expect `0 0 0 1` after a one-cycle delay. DB17 uses 28 quasi-static steps per cycle. Steps do not measure physical time. Disagreement between the two probe lanes yields `X`.
+
+### Run PULSE
+
+[PULSE](src/molecular/pulse/) is iFCN’s molecular circuit solver. Desktop packages include the `ifcn_pulse` CPU shared library, which uses double-precision [FFTW 3](https://www.fftw.org/download.html) ([GPL-2.0-or-later](https://www.fftw.org/doc/License-and-Copyright.html)). Configure the SCERPA data above and check your Python environment.
+
+| Platform | PULSE runtime |
+| --- | --- |
+| Windows | The installer includes Python and NumPy. |
+| Ubuntu 24.04 | Installing the DEB with the `apt install` command above pulls in Python, NumPy and the FFTW runtime. |
+| macOS | Install Python 3.10 or newer with NumPy. Set `IFCN_MOLECULAR_PYTHON` to the absolute path of that interpreter before launching the app. |
+
+In the MolFCN editor, choose **Simulation → PULSE Simulation (CPU/GPU)…** to run the current design or a preset. Custom designs require a planar layout, binary vectors, equal output latencies and four load sites per output lane. Device selection is automatic by default. Optional CUDA acceleration on Linux requires a compatible NVIDIA driver, `nvcc`, cuFFT and a host C++ compiler. If the GPU is unavailable, the status bar reports the switch to CPU. `F5` continues to use the native iFCN DB17 solver.
+
+For PULSE-only runs with a distinct output interval, **Valid Outputs** opens on the cycles containing the valid samples. Select a sample in the table to inspect three cycles around it in the lower plot. Choose **Full Trace** to inspect pipeline filling. Both views use the original step numbers and export the complete trace to CSV.
+
+### Compare with SCERPA or run internal diagnostics
+
+Choose **Simulation → PULSE vs. SCERPA 4…** and select Wire, INV, AND2 or NAND2. By default, iFCN runs PULSE and compares it with archived SCERPA 4 voltages included in the package. Export paired traces and per-step differences to CSV or save a screenshot. **Rerun SCERPA 4** requires Linux, the full SCERPA revision linked above and GNU Octave 8.4.0. Put `octave-cli` on `PATH` or set `IFCN_OCTAVE` to its path.
+
+For larger designs such as the 8-bit adder, use **Internal FFT diagnostics** to compare PULSE with the full-field FFT reference. **Large-circuit runtimes** opens [saved reports](src/molecular/pulse/runs/large/) for C17 and the adders. When a run hit the time or memory limit, the report gives the elapsed time until it stopped.
+
+Please cite the papers by Ardesi et al. for the [SCERPA algorithm](https://doi.org/10.1109/TCAD.2019.2960360), [clocked simulation](https://doi.org/10.1109/TVLSI.2020.3045198) and [DB17 charge model](https://doi.org/10.3390/electronics11020276) when using these contributions.
+
+### Switch and routing
+
+**Programmable switch**  Open **MolFCN → 2×2 Switch**. Use **Simulation → Digital Verification…** to try straight-through, swap or broadcast routing. Choose **Use These Vectors** to apply the configuration to the molecular simulation. Both outputs arrive eight cycles later. Digital verification runs without external model data.
+
+**Automatic routing**  Choose a built-in circuit or a [small single-module combinational design with scalar signals](benchmarks/TOY/xor2_demo.v) under **Tools → Place & Route…**. The router checks ports, cycle alignment and the truth table before replacing the layout. Use Undo to restore your design. Run molecular simulation separately to inspect waveforms.
+
+Desktop packages include the SIM(7) router. For source builds, run `python -m pip install "ortools>=9.12,<10"` with Python 3.10 or newer and launch iFCN from that environment. You can also set `IFCN_MOLECULAR_PYTHON` to the interpreter path.
+
 ## Circuits and results
 
 - [benchmarks/](benchmarks/) contains 227 HDL inputs grouped by benchmark suite, with sources.
-- [results/](results/) groups 379 layouts by circuit type, algorithm, suite and circuit. Each algorithm has a table of runs and waveform checks. Some outputs differ from expectations, and the sequential traces do not establish multi-cycle correctness.
+- [results/](results/) groups 379 FCN layouts by circuit type, algorithm, suite and circuit. Each algorithm has a table of runs and waveform checks. Some outputs differ from expectations, and the sequential traces do not establish multi-cycle correctness.
+- [PULSE examples](results/PULSE/) include 52 QLL layouts, [stimuli and sampling settings](results/PULSE/stimuli.json) and [archived readouts for eight circuits](results/PULSE/table_I/readouts.tsv). Opening a QLL file imports geometry and clock phases. Reproducing an experiment also requires its input vectors and probes.
 
 <a id="quickstart"></a>
 <details>
@@ -42,10 +85,10 @@ Choose **Help → Contact Us…** to report a bug or suggest a feature on [GitHu
 ```bash
 sudo apt update
 sudo apt install -y build-essential cmake git pkg-config qtbase5-dev libqt5svg5-dev \
-  libboost-all-dev graphviz libgraphviz-dev python3-dev python3-venv
+  libboost-all-dev graphviz libgraphviz-dev python3-dev python3-venv python3-numpy libfftw3-dev
 git clone https://github.com/li-yangshuai/iFCN.git
 cd iFCN
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIFCN_BUILD_TESTS=OFF
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIFCN_BUILD_TESTS=OFF -DIFCN_REQUIRE_PULSE_LIBRARY=ON
 cmake --build build -j2
 ./build/fcnx_gui
 ```
@@ -64,7 +107,10 @@ Open **Help → Research Timeline…** to browse authors and contributions from 
 | [Cell-level mapping](src/mapping/mapping.cpp) | International Journal of Electronics 113(8), 1492–1517, 2026 | [10.1080/00207217.2026.2630811](https://doi.org/10.1080/00207217.2026.2630811) |
 | [iFCN](src/layout/algorithms/irregularLayout.cpp) | TCAS-I 73(2), 1196–1208, 2026 (online in 2025) | [10.1109/TCSI.2025.3599115](https://doi.org/10.1109/TCSI.2025.3599115) |
 | [GA+A\*](src/layout/algorithms/genetic.cpp) | TCAS-I 69(11), 4619–4631, 2022 | [10.1109/TCSI.2022.3197450](https://doi.org/10.1109/TCSI.2022.3197450) |
+| [SCERPA DB17](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c/Database/17.ideal_zwitterionic) | Y. Ardesi et al., Electronics 11(2), 276, 2022 | [10.3390/electronics11020276](https://doi.org/10.3390/electronics11020276) |
 | [Spars (iFCN predecessor)](https://wdzxy.hfut.edu.cn/2022/0828/c11308a282182/page.htm) | TCAS-II 68(4), 1233–1237, 2021 | [10.1109/TCSII.2020.3039532](https://doi.org/10.1109/TCSII.2020.3039532) |
+| [Clocked SCERPA](https://github.com/vlsi-nanocomputing/SCERPA) | Y. Ardesi et al., TVLSI 29(3), 558–567, 2021 | [10.1109/TVLSI.2020.3045198](https://doi.org/10.1109/TVLSI.2020.3045198) |
+| [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA) | Y. Ardesi et al., TCAD 39(10), 2749–2760, 2020 | [10.1109/TCAD.2019.2960360](https://doi.org/10.1109/TCAD.2019.2960360) |
 | [Simulation object model](src/simulation/Model.hpp) | Electronics Letters 55(24), 1286–1288, 2019 | [10.1049/el.2019.1861](https://doi.org/10.1049/el.2019.1861) |
 | [Energy analysis](src/power/EnergyAnalysis.hpp) | QCADesigner-E, 2018 | [10.1109/TCAD.2018.2789782](https://doi.org/10.1109/TCAD.2018.2789782) |
 

@@ -8,3 +8,7 @@ results/**/*.qca -text
 results/**/*.rst -text
 results/**/*.png binary
 results/**/*.md text eol=lf
+
+# Layout and reference hashes are byte-exact on all platforms.
+*.qll text eol=lf
+*.m text eol=lf

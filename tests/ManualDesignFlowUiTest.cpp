@@ -83,22 +83,23 @@ void waitFor(const char *step, Predicate ready)
     if (!ready()) qFatal("Timeout waiting for %s", step);
 }
 
-void place(QCADScene *scene, int column, CellType type, QString label = {})
+void place(QCADScene *scene, QPoint grid, int phase, CellType type, QString label = {})
 {
     scene->setEditMode(EditMode::Insert);
-    scene->setCurrentClockIndex(column / 2);
+    scene->setCurrentClockIndex(phase);
     scene->setItemType(type);
+    const QPointF site(grid.x() * 20, grid.y() * 20);
     QGraphicsSceneMouseEvent click(QEvent::GraphicsSceneMousePress);
     click.setButton(Qt::LeftButton);
     click.setButtons(Qt::LeftButton);
-    click.setScenePos(QPointF(column * 20 + 10, 10));
+    click.setScenePos(site + QPointF(10, 10));
     QApplication::sendEvent(scene, &click);
     assert(click.isAccepted());
     if (label.isEmpty()) return;
 
     for (auto *item : scene->items()) {
         auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
-        if (!cell || cell->myCellType != type) continue;
+        if (!cell || cell->myCellType != type || cell->pos() != site) continue;
         QTimer::singleShot(0, [label] {
             auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
             assert(dialog);
@@ -140,6 +141,111 @@ void checkWire(const QString &file)
     }
     qInfo("Manual wire propagated 0, 1, 0 with one cycle of latency (%d samples)", data.samples);
 }
+
+void saveNewLayout(MainWindow &editor, const QString &path)
+{
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        assert(dialog);
+        dialog->selectFile(path);
+        QMetaObject::invokeMethod(dialog, "accept");
+    });
+    command(editor, "Ctrl+S")->trigger();
+    assert(!editor.isWindowModified() && editor.currentFilePath() == path);
+}
+
+void checkFixedCharges(const QString &path, CellType fixed)
+{
+    // Check the file itself. The legacy reader can recover a broken all-zero export.
+    QFile file(path);
+    assert(file.open(QIODevice::ReadOnly));
+    const auto contents = file.readAll();
+    const int start = contents.indexOf("cell_function=QCAD_CELL_FIXED");
+    const int end = contents.indexOf("[#TYPE:QCADCell]", start);
+    assert(start >= 0 && end > start);
+    const auto block = contents.mid(start, end - start);
+    const bool high = fixed == CellType::FixedCell_1;
+    assert(block.contains(high ? "psz=1.00" : "psz=-1.00"));
+    int dot = 0;
+    for (const auto &line : block.split('\n')) {
+        if (!line.startsWith("charge=")) continue;
+        bool ok = false;
+        const double charge = line.mid(7).toDouble(&ok);
+        const bool charged = (dot++ % 2 == 0) == high;
+        assert(ok && std::abs(charge / simon::constants::QCHARGE - int(charged)) < 1e-12);
+    }
+    assert(dot == 4);
+}
+
+void checkFixedGate(const QDir &root, CellType fixed)
+{
+    MainWindow gate;
+    gate.disableStartupRestore();
+    gate.show();
+    auto *scene = gate.scene;
+    // A nine-cell majority gate on Clock 0. The top arm selects AND or OR.
+    place(scene, {2, 4}, 0, CellType::InputCell, "a");
+    place(scene, {0, 2}, 0, CellType::InputCell, "b");
+    place(scene, {4, 2}, 0, CellType::OutputCell, "c");
+    place(scene, {2, 0}, 0, fixed);
+    for (int i = 1; i <= 3; ++i) place(scene, {i, 2}, 0, CellType::NormalCell);
+    for (int i : {1, 3}) place(scene, {2, i}, 0, CellType::NormalCell);
+    assert(gate.layers.first().size() == 9 && gate.isWindowModified());
+
+    command(gate, "Ctrl+H")->trigger();
+    auto *vectors = visibleVectorEditor();
+    vectors->findChild<QAction *>("vectorCombinations")->trigger();
+    vectors->findChild<QPushButton *>("vectorRun")->click();
+    waitFor("unsaved fixed gate", [&] {
+        auto *viewer = gate.findChild<WaveformWindow *>();
+        return viewer && viewer->isVisible();
+    });
+    WaveformData data;
+    const auto waveform = gate.findChild<WaveformWindow *>()->windowFilePath();
+    assert(data.load(waveform));
+    assert(data.samples == 3005 && data.traces.size() == 7);
+    assert(data.traces[0].name == "a" && data.traces[1].name == "b");
+    assert(data.traces[2].name == "c" && data.traces[3].name == "Clock 0");
+    const auto &a = data.traces[0].values;
+    const auto &b = data.traces[1].values;
+    const auto &output = data.traces[2].values;
+    const auto &clock = data.traces[3];
+    const bool isAnd = fixed == CellType::FixedCell_0;
+    // At the reported cursor position, 01 must produce 0 for AND and 1 for OR.
+    assert(a[1001] < 0 && b[1001] > 0);
+    assert(isAnd ? output[1001] < -0.5 : output[1001] > 0.5);
+    // Check all four input combinations during hold, allowing relaxed cells near zero.
+    bool seen[4] = {};
+    for (int i = 0; i < data.samples; ++i) {
+        if (clock.values[i] != clock.minimum) continue;
+        const bool inputA = a[i] > 0, inputB = b[i] > 0;
+        seen[2 * inputA + inputB] = true;
+        const bool high = isAnd ? inputA && inputB : inputA || inputB;
+        assert(high ? output[i] > 0.5 : output[i] < -0.5);
+    }
+    for (bool checked : seen) assert(checked);
+
+    const QString name = isAnd ? "AND" : "OR";
+    const auto file = root.filePath(name + ".qca");
+    saveNewLayout(gate, file);
+    checkFixedCharges(file, fixed);
+    const auto exportDir = qEnvironmentVariable("IFCN_FLOW_EXPORT_DIR");
+    if (!exportDir.isEmpty()) {
+        assert(QFile::copy(file, QDir(exportDir).filePath(name + ".qca")));
+        assert(QFile::copy(waveform, QDir(exportDir).filePath(name + ".rst")));
+    }
+
+    // Mapped layouts keep only a cell type and may have no text label.
+    MainWindow mapped;
+    mapped.disableStartupRestore();
+    mapped.scene->beginFastRenderBuild(1);
+    assert(mapped.scene->addFastCell(0, 0, 0, 0, fixed));
+    mapped.scene->finalizeFastRenderBuild();
+    mapped.setDirty(true);
+    const auto fastFile = root.filePath(name + "-mapped.qca");
+    saveNewLayout(mapped, fastFile);
+    checkFixedCharges(fastFile, fixed);
+}
 }
 
 int main(int argc, char **argv)
@@ -154,7 +260,7 @@ int main(int argc, char **argv)
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
-    TabbedMainWindow host;
+    TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
     auto *editor = host.findChild<MainWindow *>();
     assert(editor);
     editor->disableStartupRestore();
@@ -192,15 +298,15 @@ int main(int argc, char **argv)
     run->trigger();
     assert(expected.isEmpty() && noSnapshot());
 
-    place(scene, 0, CellType::InputCell, "A");
+    place(scene, {0, 0}, 0, CellType::InputCell, "A");
     expected = "output cell";
     run->trigger();
     waitFor("missing output warning", [&] { return expected.isEmpty() && noSnapshot(); });
     assert(!waveAction->isEnabled() && !energyAction->isEnabled());
     assert(root.entryList({"*.rst"}, QDir::Files).isEmpty());
 
-    for (int i = 1; i < 7; ++i) place(scene, i, CellType::NormalCell);
-    place(scene, 7, CellType::OutputCell, "Y");
+    for (int i = 1; i < 7; ++i) place(scene, {i, 0}, i / 2, CellType::NormalCell);
+    place(scene, {7, 0}, 3, CellType::OutputCell, "Y");
     const auto unchanged = [&] {
         assert(editor->isWindowModified() && editor->currentFilePath() == original);
         int cells = 0;
@@ -423,14 +529,7 @@ int main(int argc, char **argv)
 
     // Only save the design after both analyses to exercise the unsaved path.
     const auto qca = root.filePath("wire.qca");
-    QTimer::singleShot(0, [&] {
-        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-        assert(dialog);
-        dialog->selectFile(qca);
-        QMetaObject::invokeMethod(dialog, "accept");
-    });
-    command(*editor, "Ctrl+S")->trigger();
-    assert(!editor->isWindowModified() && editor->currentFilePath() == qca);
+    saveNewLayout(*editor, qca);
     assert(waveAction->isEnabled() && energyAction->isEnabled());
     auto *waveWarning = viewer->findChild<QLabel *>("analysisWarning");
     auto *energyWarning = results->findChild<QLabel *>("analysisWarning");
@@ -577,5 +676,9 @@ int main(int argc, char **argv)
     auto *retained = visibleVectorEditor();
     assert(retained == table && retained->isWindowModified() && retained->needsReview());
     assert(retained->findChild<QTableView *>()->model()->index(0, 4).data().toString() == "0");
+    assert(noSnapshot());
+    retained->close();
+    checkFixedGate(root, CellType::FixedCell_0);
+    checkFixedGate(root, CellType::FixedCell_1);
     assert(noSnapshot());
 }

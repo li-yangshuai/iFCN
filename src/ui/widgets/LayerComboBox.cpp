@@ -1,6 +1,7 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QPainter>
 #include <QStyle>
 #include <QStyledItemDelegate>
@@ -18,6 +19,11 @@ QString displayName(const QString &name)
     if (name == "second layer") return LayerComboBox::tr("second layer");
     if (name == "third layer") return LayerComboBox::tr("third layer");
     return name;
+}
+
+QString layerTip(const QString &name)
+{
+    return LayerComboBox::tr("%1 — Toggle visibility or activate this layer for editing").arg(displayName(name));
 }
 
 // The same geometry is used for painting, sizing the popup and hit testing.
@@ -117,11 +123,12 @@ LayerComboBox::LayerComboBox(QWidget *parent) : QComboBox(parent)
     this->lineEdit()->disconnect();
     // Qt may refresh the line edit from the raw model on a reset or a
     // selection change even while the combo box signals are blocked.
-    connect(pLineEdit, &QLineEdit::textChanged, this, [this](const QString &name) {
+    const auto displayLayer = [this](const QString &name) {
         const auto shown = name == "Main Cell Layer" && property("shortLayer").toBool()
             ? tr("Main") : displayName(name);
-        if (name != shown) pLineEdit->setText(shown);
-    });
+        if (pLineEdit->text() != shown) pLineEdit->setText(shown);
+    };
+    connect(pLineEdit, &QLineEdit::textChanged, this, displayLayer);
 
     m_model = new QStandardItemModel(this);
     this->setModel(m_model); 
@@ -138,6 +145,15 @@ LayerComboBox::LayerComboBox(QWidget *parent) : QComboBox(parent)
     parentWindow = parent;
 
     connect(this, SIGNAL(currentIndexChanged(int)), this, SLOT(slotLayerIndexChanged(int))); 
+    UiScale::onLanguageChanged(this, [this, displayLayer] {
+        // The model stores the names written to QCA files. Only localize their presentation.
+        const QSignalBlocker block(m_model);
+        for (int i = 0; i < m_model->rowCount(); ++i) {
+            auto *item = m_model->item(i);
+            item->setToolTip(layerTip(item->text()));
+        }
+        displayLayer(GetSelItemText());
+    });
 }
 
 LayerComboBox::~LayerComboBox()
@@ -148,7 +164,7 @@ LayerComboBox::~LayerComboBox()
 void LayerComboBox::AddItem(const QString &layerName /*= QString("New Layer")*/, bool visibleChecked /*= true*/, const QVariant &userData /*= QVariant()*/)
 {
     QStandardItem* layerItem = new QStandardItem(layerName);
-    layerItem->setToolTip(tr("%1 — Toggle visibility or activate this layer for editing").arg(displayName(layerName)));
+    layerItem->setToolTip(layerTip(layerName));
     layerItem->setCheckState(visibleChecked ? Qt::Checked : Qt::Unchecked);
     layerItem->setData(userData, Qt::UserRole + 1); 
     layerItem->setData(false, ActiveLayerRole);

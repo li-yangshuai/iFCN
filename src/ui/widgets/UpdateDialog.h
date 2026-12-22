@@ -4,6 +4,7 @@
 #include <QString>
 #include <QUrl>
 
+class QNetworkAccessManager;
 class QWidget;
 
 namespace UpdateDialog {
@@ -21,4 +22,6 @@ Status parseRelease(const QByteArray &json, const QString &current, const QStrin
                     Release &result);
 bool validDownloadUrl(const QUrl &url);
 void check(QWidget *parent);
+// Check silently at most once a day. A supplied transport must outlive the window.
+void checkOnStartup(QWidget *window, QNetworkAccessManager *transport = nullptr);
 }

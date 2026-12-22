@@ -1,4 +1,5 @@
 #include "ui/widgets/waveformwindow.h"
+#include "ui/widgets/WaveformData.h"
 #include "ui/UiScale.h"
 
 #include <QAbstractScrollArea>
@@ -43,6 +44,21 @@ QByteArray fixture(int samples)
     trace("Clock 0", 3, [](int i) { return (i / 8) % 2 ? "9.8e-22" : "3.8e-23"; });
     data += "[#CLOCKS]\n[#SIMULATION_DATA]\n[TYPE:BUS_LAYOUT]\n[#TYPE:BUS_LAYOUT]\n[#SIMULATION_OUTPUT]\n";
     return data;
+}
+
+QByteArray molecularFixture()
+{
+    QByteArray data = "[SIMULATION_OUTPUT]\n[SIMULATION_DATA]\nmolecular_model=DB17\n"
+                      "steps_per_cycle=28\nhold_step=8\nnumber_samples=4\nnumber_of_traces=4\n[TRACES]\n";
+    const auto add = [&](const QByteArray &name, int function, const QByteArray &values) {
+        data += "[TRACE]\ndata_labels=" + name + "\ntrace_function=" + QByteArray::number(function)
+              + "\n[TRACE_DATA]\n" + values + "\n[#TRACE_DATA]\n[#TRACE]\n";
+    };
+    add("Clock 0", 1, "-1 1 1 -1"); // A legal molecular port name.
+    add("decoded", 2, "0 -1 1 0");
+    add("upper", 4, "0.02 -0.46 0.46 0.01");
+    add("lower", 4, "-0.01 -0.45 0.44 -0.02");
+    return data + "[#TRACES]\n[#SIMULATION_DATA]\n[#SIMULATION_OUTPUT]\n";
 }
 
 void writeFile(const QString &path, const QByteArray &data)
@@ -274,6 +290,53 @@ int main(int argc, char **argv)
     assert(a->value() == 32);
     assert(window.loadFile(first, &error));
     assert(metric("lastSample") == 127 && window.traceCount() == 3);
+
+    // Decoded values use ±1/0, while probe voltages remain analog in Logic
+    // mode even when both lanes are below the QCA polarization threshold.
+    const auto db17 = dir.filePath("db17.rst");
+    writeFile(db17, molecularFixture());
+    WaveformData capture;
+    assert(capture.load(db17, &error) && capture.molecular && capture.traces.size() == 4);
+    assert(capture.traces[0].kind == WaveformTrace::Kind::Input);
+    assert(capture.traces[2].kind == WaveformTrace::Kind::Voltage);
+    assert(window.loadFile(db17, &error) && format->currentIndex() == 1);
+    assert(format->toolTip().contains("DB17") && !format->toolTip().contains("0.5"));
+    assert(parameters->topLevelItem(0)->child(0)->text(0) == "Steps");
+    assert(parameters->topLevelItem(0)->child(3)->text(1) == "8 / 28");
+    assert(a->toolTip().contains("offset 7"));
+    auto *cursorRow = parameters->topLevelItem(1)->child(3);
+    search->setText("decoded");
+    a->setValue(0);
+    assert(cursorRow->text(1) == "X");
+    a->setValue(1);
+    assert(cursorRow->text(1) == "0");
+    a->setValue(2);
+    assert(cursorRow->text(1) == "1");
+    search->setText("upper");
+    assert(cursorRow->text(1) == "0.46 V");
+    format->setCurrentIndex(0);
+    assert(cursorRow->text(1) == "0.46 V");
+    format->setCurrentIndex(1);
+    click(viewport, {20, 58});
+    assert(metric("visibleTraceCount") == 0);
+    click(viewport, {20, 58});
+    assert(metric("visibleTraceCount") == 1);
+    search->clear();
+    const auto molecularSvg = dir.filePath("db17.svg");
+    assert(window.exportWaveform(molecularSvg));
+    QFile molecularImage(molecularSvg);
+    assert(molecularImage.open(QIODevice::ReadOnly));
+    const auto imageData = molecularImage.readAll();
+    assert(imageData.contains("Probe lanes [V]") && imageData.contains("Step (0-based)"));
+    assert(imageData.contains("Sampled outputs") && imageData.contains("0.4600"));
+    writeFile(bad, molecularFixture().replace("0 -1 1 0", "0 -1 0.46 0"));
+    assert(!window.loadFile(bad, &error) && window.traceCount() == 4);
+    assert(window.loadFile(first, &error) && format->currentIndex() == 0);
+    assert(parameters->topLevelItem(0)->child(0)->text(0) == "Samples");
+    assert(parameters->topLevelItem(0)->child(3)->isHidden());
+    assert(format->toolTip().contains("0.5"));
+    assert(capture.load(first, &error) && !capture.molecular && capture.traces[2].kind == WaveformTrace::Kind::Clock);
+
     UiScale::initialize();
     // A 640 x 480 desktop leaves 612 x 424 for the result window.
     UiScale::setAppearance("dark", 80);

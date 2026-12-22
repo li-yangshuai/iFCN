@@ -137,13 +137,18 @@ void checkWaveform(const QString &path)
     for (int phase = 0; phase < 4; ++phase)
         trace(QStringLiteral("Clock %1").arg(phase), Kind::Clock);
 
-    // Both runs cover two sweeps. Sample the hold phase of the second sweep
-    // so power-up transients cannot mask a wrong truth table.
-    for (int vector = 0; vector < 4; ++vector) {
-        const int i = (9 + 2 * vector) * capture.samples / 16;
-        const bool highA = vector & 2, highB = vector & 1;
+    // Both paths in this USE layout traverse phases 0 -> 1 -> 2 -> 3 -> 0.
+    // Compare each input with the following hold, skipping only the startup output.
+    constexpr int cycles = 8;
+    const auto hold = [&](int cycle) { return (2 * cycle + 1) * capture.samples / (2 * cycles); };
+    for (int cycle = 0; cycle < cycles; ++cycle) {
+        const int i = hold(cycle);
+        const bool highA = cycle & 2, highB = cycle & 1;
         assert((highA ? a[i] : -a[i]) > 0.5 && (highB ? b[i] : -b[i]) > 0.5);
-        assert((highA != highB ? y[i] : -y[i]) > 0.5);
+        if (cycle + 1 < cycles) {
+            const double output = y[hold(cycle + 1)];
+            assert((highA != highB ? output : -output) > 0.5);
+        }
     }
     qInfo("XOR2 passed all four input combinations in %s (%d samples)", qPrintable(path), capture.samples);
 }
@@ -201,7 +206,7 @@ int main(int argc, char **argv)
     });
     watcher.start(20);
 
-    TabbedMainWindow host;
+    TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
     host.show();
     MainWindow *editor = host.openFileInNewTab(source);
     assert(editor && editor->verilogSourcePath() == source);

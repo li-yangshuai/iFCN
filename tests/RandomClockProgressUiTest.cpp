@@ -33,7 +33,7 @@ int main(int argc, char **argv)
     source.write("module example(input a, input b, output y); assign y=a&b; endmodule\n");
     source.close();
 
-    TabbedMainWindow host;
+    TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
     host.resize(640, 480);
     host.show();
     QApplication::processEvents();

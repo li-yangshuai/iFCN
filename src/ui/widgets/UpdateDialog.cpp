@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -19,8 +20,10 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSysInfo>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QVersionNumber>
 
@@ -95,7 +98,9 @@ namespace {
 class Dialog final : public QDialog
 {
 public:
-    explicit Dialog(QWidget *parent) : QDialog(parent)
+    explicit Dialog(QWidget *parent, bool silent = false, QNetworkAccessManager *transport = nullptr)
+        : QDialog(parent), network(transport ? transport : new QNetworkAccessManager(this)),
+          background(silent)
     {
         setWindowTitle(tr("Check for Updates"));
         auto *layout = new QVBoxLayout(this);
@@ -136,12 +141,12 @@ public:
         fetch(latest, false);
     }
 
-    ~Dialog() override
+    ~Dialog() override { cancelRequest(); }
+
+    void reject() override
     {
-        if (reply) {
-            reply->disconnect(this);
-            reply->abort();
-        }
+        cancelRequest();
+        QDialog::reject();
     }
 
     Release release;
@@ -150,7 +155,8 @@ public:
 
 private:
     const QString current = QCoreApplication::applicationVersion();
-    QNetworkAccessManager network;
+    QNetworkAccessManager *network;
+    bool background;
     QNetworkReply *reply = nullptr;
     QByteArray metadata;
     QCryptographicHash hash{QCryptographicHash::Sha256};
@@ -158,8 +164,18 @@ private:
     QProgressBar *progress = new QProgressBar;
     QPushButton *install = nullptr;
 
+    void cancelRequest()
+    {
+        if (!reply) return;
+        reply->disconnect(this);
+        reply->abort();
+        reply->deleteLater();
+        reply = nullptr;
+    }
+
     void fail(const QString &error)
     {
+        if (background) return deleteLater();
         progress->hide();
         message->setText(error);
     }
@@ -173,7 +189,10 @@ private:
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
         req.setTransferTimeout(30000);
 #endif
-        reply = network.get(req);
+        reply = network->get(req);
+        // A trickling response can defeat an inactivity timeout. Cap the whole
+        // metadata lookup, including DNS and TLS, without limiting downloads.
+        if (!download) QTimer::singleShot(15000, reply, &QNetworkReply::abort);
         reply->setReadBufferSize(1024 * 1024);
         connect(reply, &QNetworkReply::redirected, this, [this, download](const QUrl &next) {
             if (download && validDownloadUrl(next)) reply->redirectAllowed();
@@ -218,7 +237,17 @@ private:
 
     void showRelease()
     {
-        switch (parseRelease(metadata, current, platformInstaller(), release)) {
+        const bool notify = background;
+        const Status status = parseRelease(metadata, current, platformInstaller(), release);
+        if (background) {
+            if ((status != Status::Available && status != Status::Unavailable) ||
+                !UiScale::settings().value("updates/automatic", true).toBool() ||
+                !parentWidget()->isVisible()) return deleteLater();
+            background = false;
+            setWindowTitle(tr("Update Available"));
+            setAttribute(Qt::WA_ShowWithoutActivating);
+        }
+        switch (status) {
         case Status::Available:
             message->setText(tr("iFCN %1 is available (%2 MB). Save your work before restarting.")
                              .arg(release.version).arg(release.size / 1e6, 0, 'f', 1));
@@ -235,6 +264,7 @@ private:
             fail(tr("Could not verify the release information. Open View Releases for details."));
             break;
         }
+        if (notify) show();
     }
 };
 
@@ -275,12 +305,9 @@ bool installDeb(QWidget *parent, const QString &helper, const Dialog &dialog)
            process.exitCode() == 0;
 }
 #endif
-}
 
-void check(QWidget *parent)
+void installVerified(QWidget *parent, Dialog &dialog)
 {
-    Dialog dialog(parent);
-    if (dialog.exec() != QDialog::Accepted) return;
     const QString bin = QCoreApplication::applicationDirPath();
     const QString installer = dialog.file.fileName();
 #if defined(Q_OS_WIN)
@@ -320,5 +347,42 @@ void check(QWidget *parent)
     dialog.stage.setAutoRemove(false);
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(installer)))
         QMessageBox::information(parent, "iFCN", QObject::tr("Open the verified installer at\n%1").arg(installer));
+}
+
+const char automaticDialog[] = "automaticUpdateDialog";
+const char lastCheck[] = "updates/lastCheckUtc";
+}
+
+void check(QWidget *parent)
+{
+    // A user-initiated check takes precedence over a pending startup lookup.
+    if (auto *existing = parent->window()->findChild<QDialog *>(automaticDialog)) {
+        if (existing->isVisible()) {
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
+        existing->reject();
+    }
+    UiScale::settings().setValue(lastCheck, QDateTime::currentSecsSinceEpoch());
+    Dialog dialog(parent);
+    if (dialog.exec() == QDialog::Accepted) installVerified(parent, dialog);
+}
+
+void checkOnStartup(QWidget *window, QNetworkAccessManager *transport)
+{
+    auto &settings = UiScale::settings();
+    if (!window->isVisible() || !settings.value("updates/automatic", true).toBool()) return;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const qint64 last = settings.value(lastCheck).toLongLong();
+    // A corrected system clock must not suppress checks indefinitely.
+    if (last <= now && last > now - 24 * 60 * 60) return;
+    settings.setValue(lastCheck, now);
+    auto *dialog = new Dialog(window, true, transport);
+    dialog->setObjectName(automaticDialog);
+    QObject::connect(dialog, &QDialog::finished, dialog, [window, dialog](int result) {
+        if (result == QDialog::Accepted) installVerified(window, *dialog);
+        dialog->deleteLater();
+    });
 }
 }

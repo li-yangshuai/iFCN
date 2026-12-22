@@ -290,16 +290,6 @@ namespace simon
         return ret;
     };
 
-    inline void update_cell_polarization(QCACell &cell, double new_polarization) {
-        double half_charge_polarization = constants::HALF_QCHARGE * new_polarization;
-        double charge1 = constants::HALF_QCHARGE + half_charge_polarization;
-        double charge2 = constants::HALF_QCHARGE - half_charge_polarization;
-        charge( dots(cell)[0] ) = charge1;
-        charge( dots(cell)[2] ) = charge1;
-        charge( dots(cell)[1] ) = charge2;
-        charge( dots(cell)[3] ) = charge2;
-    };
-
     inline double calculate_inter_dot_squared_horizontal_distance(const QCADot &dot1, const QCADot &dot2) {
         double ret = 0.0;
         ret += std::pow(x(dot1) - x(dot2), 2);

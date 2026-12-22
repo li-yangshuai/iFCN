@@ -3,18 +3,16 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFontDatabase>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QShortcut>
 #include <QSettings>
-#include <QTranslator>
 #include <QWindow>
 #include <QWidget>
 #include <QFontInfo>
 
 namespace UiScale {
+void initializeLanguage();
 namespace {
 QSize availableWindowSize(QWidget *widget)
 {
@@ -53,28 +51,6 @@ Appearance &state()
     static Appearance value;
     return value;
 }
-
-class ChineseCatalog final : public QTranslator {
-public:
-    explicit ChineseCatalog(QObject *parent) : QTranslator(parent)
-    {
-        for (const auto *name : {"desktop", "editor", "dialogs", "layout", "waveform"}) {
-            QFile data(QString(":/translations/%1.json").arg(name));
-            if (!data.open(QIODevice::ReadOnly)) continue;
-            const auto entries = QJsonDocument::fromJson(data.readAll()).object();
-            for (auto i = entries.begin(); i != entries.end(); ++i)
-                strings.insert(i.key(), i.value().toString());
-        }
-    }
-    bool isEmpty() const override { return strings.isEmpty(); }
-    QString translate(const char *context, const char *source, const char *, int) const override
-    {
-        if (!qstrcmp(context, "QShortcut")) return {};
-        return strings.value(QString::fromUtf8(source));
-    }
-private:
-    QHash<QString, QString> strings;
-};
 
 QFont interfaceFont()
 {
@@ -170,7 +146,7 @@ void initialize()
     s.systemDark = s.defaults.color(QPalette::Window).lightness() < 128;
     QFile sheet(":/interface.qss");
     if (sheet.open(QIODevice::ReadOnly)) s.sheet = QString::fromUtf8(sheet.readAll());
-    if (language() == "zh_CN") qApp->installTranslator(new ChineseCatalog(qApp));
+    initializeLanguage();
     const auto available = qApp->primaryScreen()->availableGeometry().size();
     s.zoom = qBound(70, settings().value("appearance/zoom", defaultPercent(available)).toInt(), 150);
     s.scheme = settings().value("appearance/theme", "dark").toString();
@@ -327,8 +303,6 @@ void setAppearance(const QString &themeName, int zoom)
 }
 
 void setPercent(int zoom) { setAppearance(theme(), zoom); }
-QString language() { return settings().value("appearance/language", "en").toString(); }
-void setLanguage(const QString &lang) { settings().setValue("appearance/language", lang); }
 }
 
 #include "UiScale.moc"

@@ -10,6 +10,7 @@
 #include <QVBoxLayout>
 
 namespace {
+const QString email = QStringLiteral("2023010123@mail.hfut.edu.cn");
 const QString issues = QStringLiteral("https://github.com/li-yangshuai/iFCN/issues");
 
 QUrl draft(const QString &title, const QString &body)
@@ -31,10 +32,23 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
     auto *header = new QHBoxLayout;
     auto *logo = new QLabel(this);
     header->addWidget(logo);
-    auto *title = new QLabel("iFCN " + QCoreApplication::applicationVersion() + "  ·  GitHub Issues", this);
+    auto *title = new QLabel("iFCN " + QCoreApplication::applicationVersion() + "  ·  " + tr("Contact Us"), this);
     title->setObjectName("contactTitle");
     header->addWidget(title, 1);
     layout->addLayout(header);
+    auto *author = new QLabel(tr("Email suggestions to Yangshuai Li"), this);
+    author->setWordWrap(true);
+    layout->addWidget(author);
+    auto *emailRow = new QHBoxLayout;
+    auto *writeEmail = new QPushButton(email, this);
+    writeEmail->setObjectName("emailFeedback");
+    writeEmail->setToolTip(tr("Open a draft in your email application."));
+    auto *copyEmail = new QPushButton(tr("Copy email"), this);
+    copyEmail->setObjectName("copyEmail");
+    emailRow->addWidget(writeEmail, 1);
+    emailRow->addWidget(copyEmail);
+    layout->addLayout(emailRow);
+
     auto *notice = new QLabel(tr("Review your draft on GitHub before submitting. Published issues are public. Leave out private designs and logs."), this);
     notice->setWordWrap(true);
     layout->addWidget(notice);
@@ -68,6 +82,24 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
     footer->addWidget(close);
     layout->addLayout(footer);
 
+    connect(writeEmail, &QPushButton::clicked, this, [status] {
+        status->hide();
+        QUrl mail;
+        mail.setScheme("mailto");
+        mail.setPath(email);
+        QUrlQuery query;
+        query.addQueryItem("subject", tr("iFCN feedback"));
+        mail.setQuery(query);
+        if (!QDesktopServices::openUrl(mail)) {
+            status->setText(tr("Could not open your email application. Copy the address to contact the author."));
+            status->show();
+        }
+    });
+    connect(copyEmail, &QPushButton::clicked, this, [status] {
+        QApplication::clipboard()->setText(email);
+        status->setText(tr("Email address copied."));
+        status->show();
+    });
     const auto open = [status](const QUrl &url) {
         status->hide();
         if (!QDesktopServices::openUrl(url)) {
@@ -105,7 +137,7 @@ ContactUsDialog::ContactUsDialog(QWidget *parent) : QDialog(parent)
             "QPushButton#reportBug, QPushButton#suggestFeature { min-height: 27px; font-weight: 500; }"
             "QPushButton#browseIssues, QPushButton#copyIssuesLink { background: transparent; color: #165cb6; border: none; }"
             "QPushButton#browseIssues:hover, QPushButton#copyIssuesLink:hover { background: #e2e7ed; }"), scale));
-        const int width = qMin(UiScale::px(432, scale), UiScale::windowSize(this, {432, 260}).width());
+        const int width = qMin(UiScale::px(432, scale), UiScale::windowSize(this, {432, 380}).width());
         resize(width, layout->totalHeightForWidth(width));
     });
 }

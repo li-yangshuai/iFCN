@@ -1,0 +1,6 @@
+# Keep the bytes of checked geometries, recorded voltages and drivers intact.
+layouts/*.qll -text
+scerpa/**/Additional_Information.txt -text
+scerpa/**/driver.m -text
+gpu/Makefile text eol=lf
+gpu/prepare.mk text eol=lf

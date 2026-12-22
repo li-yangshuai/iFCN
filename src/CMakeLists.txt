@@ -40,28 +40,47 @@ endif()
 find_package(Qt5 REQUIRED COMPONENTS Widgets PrintSupport Svg Network)
 find_package(Threads REQUIRED)
 
-qt5_add_resources(RES_RCC "ui/resources/ui_images/images.qrc"
+qt5_add_resources(SIM7_RCC molecular/sim7.qrc)
+add_library(ifcn_molecular STATIC molecular/MolecularDesign.cpp molecular/MolecularSimulation.cpp ${SIM7_RCC})
+target_include_directories(ifcn_molecular PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(ifcn_molecular PUBLIC Qt5::Core)
+qt5_add_resources(RES_RCC molecular/pnr.qrc "ui/resources/ui_images/images.qrc"
                           ui/resources/interface.qrc
                           layout/SequentialLayout.qrc)
 
 add_library(ifcn_ui OBJECT
+    ui/molecular/MolecularPage.cpp
+    ui/molecular/MolecularCanvas.cpp
+    ui/molecular/MolecularEditor.cpp
+    ui/molecular/ComparisonJob.cpp
+    ui/molecular/ComparisonPlot.cpp
+    ui/molecular/MolecularComparison.cpp
+    ui/molecular/FabricVoltageDialog.cpp
+    ui/molecular/MolecularDocument.cpp
+    ui/molecular/MolecularAnalysis.cpp
     ui/UiScale.cpp
+    ui/UiLanguage.cpp
     ui/mainwindow/MainWindow.Appearance.cpp
     ui/mainwindow/MainWindow.Workspace.cpp
     ui/widgets/PreferencesDialog.cpp
     ui/widgets/VerilogSourceEditor.cpp
     ui/mainwindow/MainWindow.h
+    ui/mainwindow/DesignHome.cpp
+    ui/mainwindow/DesignFile.cpp
+    ui/mainwindow/DesignPreview.cpp
     ui/mainwindow/TabbedMainWindow.cpp
     ui/mainwindow/WindowMenuBar.cpp
     ui/mainwindow/MainWindow.Core.cpp
     ui/mainwindow/MainWindow.MenuToolbar.cpp
     ui/mainwindow/MainWindow.Edit.cpp
+    ui/mainwindow/MainWindow.Tiles.cpp
     ui/mainwindow/MainWindow.ViewScene.cpp
     ui/mainwindow/MainWindow.Circuit.cpp
     ui/mainwindow/MainWindow.Status.cpp
     ui/mainwindow/MainWindow.Logic.cpp
     ui/mainwindow/MainWindow.IoContraction.cpp
     ui/items/QCADCellItem.cpp
+    ui/items/QCATile.cpp
     ui/view/QCADView.cpp
     ui/view/QCADView.Start.cpp
     ui/view/QCADScene.cpp
@@ -96,7 +115,7 @@ add_library(ifcn_ui OBJECT
     ${RES_RCC})
 
 set_target_properties(ifcn_ui PROPERTIES AUTOMOC ON)
-target_link_libraries(ifcn_ui PUBLIC autopr simon Threads::Threads ${Boost_LIBRARIES}
+target_link_libraries(ifcn_ui PUBLIC ifcn_molecular autopr simon Threads::Threads ${Boost_LIBRARIES}
     Qt5::Widgets Qt5::PrintSupport Qt5::Svg Qt5::Network)
 target_compile_definitions(ifcn_ui PRIVATE
     IFCN_PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"

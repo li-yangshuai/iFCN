@@ -83,8 +83,9 @@ void checkReferences(QDialog *dialog)
                               "10.1109/TCSII.2020.3039532"};
     auto *jump = dialog->findChild<QComboBox *>("referenceNavigator");
     const QStringList methods = {"2026 · Sequential circuits", "2026 · Cell-level mapping",
-        "2025 · iFCN", "2022 · Heuristic (GA+A*)", "2021 · Spars",
-        "2019 · Simulation framework", "2019 · Simulation object model", "2018 · Energy analysis",
+        "2025 · iFCN", "2022 · Heuristic (GA+A*)", "2022 · SCERPA DB17", "2021 · Spars",
+        "2021 · Clocked SCERPA", "2019 · Simulation framework", "2019 · SCERPA",
+        "2019 · Simulation object model", "2018 · Energy analysis",
         "2004 · QCA simulation", "2002 · Energy dissipation model"};
     assert(jump && jump->count() == methods.size());
     auto *timeline = dialog->findChild<QListView *>("referenceTimeline");
@@ -159,6 +160,18 @@ void checkReferences(QDialog *dialog)
         if (i == 7) assert(citation.startsWith("John Timler and Craig S. Lent"));
         if (i == 8) assert(citation.contains("Spars") && bib.contains("1233--1237"));
     }
+    assert(links.contains("https://github.com/vlsi-nanocomputing/SCERPA"));
+    for (int n : {10, 11}) {
+        const QString doi = n == 10 ? "10.1109/TCAD.2019.2960360" : "10.1109/TVLSI.2020.3045198";
+        assert(links.contains("https://doi.org/" + doi));
+        const auto bib = copyText(dialog, QString("copyBibTeX%1").arg(n));
+        assert(bib.contains(doi) && bib.contains(n == 10 ? "2749--2760" : "558--567"));
+        const auto citation = copyText(dialog, QString("copyCitation%1").arg(n));
+        assert(citation.startsWith("Yuri Ardesi") && citation.contains("SCERPA") && citation.contains(doi));
+    }
+    assert(links.contains("https://doi.org/10.3390/electronics11020276"));
+    assert(copyText(dialog, "copyBibTeX12").contains("10.3390/electronics11020276"));
+    assert(copyText(dialog, "copyCitation12").contains("Art. no. 276"));
     const auto article = copyText(dialog, "copyBibTeX9");
     assert(article.contains("url = {https://mc.spacejournal.cn/") && !article.contains("doi ="));
     assert(copyText(dialog, "copyCitation9").startsWith("Zhen-jie Xiao"));
@@ -181,6 +194,7 @@ void checkContactUs(QAction *action)
 {
     LinkReceiver receiver;
     QDesktopServices::setUrlHandler("https", &receiver, "capture");
+    QDesktopServices::setUrlHandler("mailto", &receiver, "capture");
     bool opened = false;
     QTimer::singleShot(0, [&] {
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -208,11 +222,19 @@ void checkContactUs(QAction *action)
         assert(receiver.opened == QUrl(issues) && dialog->isVisible());
         receiver.opened.clear();
         assert(copyText(dialog, "copyIssuesLink") == issues && receiver.opened.isEmpty());
+        const QString email = "2023010123@mail.hfut.edu.cn";
+        assert(copyText(dialog, "copyEmail") == email && receiver.opened.isEmpty());
+        auto *writeEmail = dialog->findChild<QPushButton *>("emailFeedback");
+        assert(writeEmail && writeEmail->isVisible());
+        writeEmail->click();
+        assert(receiver.opened.scheme() == "mailto" && receiver.opened.path() == email);
+        assert(!QUrlQuery(receiver.opened).hasQueryItem("body"));
         opened = true;
         dialog->reject();
     });
     action->trigger();
     QDesktopServices::unsetUrlHandler("https");
+    QDesktopServices::unsetUrlHandler("mailto");
     assert(opened);
 }
 }
@@ -226,7 +248,7 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setApplicationName("iFCN-references-test");
     app.setApplicationVersion("9.8.7-test");
-    TabbedMainWindow window;
+    TabbedMainWindow window(TabbedMainWindow::InitialPage::FCN);
     window.show();
     QApplication::processEvents();
     auto *editor = qobject_cast<QStackedWidget *>(window.centralWidget())->currentWidget();

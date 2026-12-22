@@ -1,3 +1,4 @@
+include("${PROJECT_SOURCE_DIR}/src/packaging/Pulse.cmake")
 # Install application/runtime files and the curated examples/documentation.
 # Build trees, regression executables, and generated fixtures stay out of packages.
 # CMake determines the target kind when install() is declared.
@@ -6,6 +7,13 @@ if(APPLE)
     install(TARGETS fcnx_gui BUNDLE DESTINATION .)
 else()
     install(TARGETS fcnx_gui RUNTIME DESTINATION bin)
+endif()
+
+set(IFCN_MOLECULAR_ROUTER_DIR "" CACHE PATH "Directory containing the packaged SIM(7) router and notices")
+if(IFCN_MOLECULAR_ROUTER_DIR)
+    install(PROGRAMS "${IFCN_MOLECULAR_ROUTER_DIR}/ifcn_molecular_pnr${CMAKE_EXECUTABLE_SUFFIX}"
+            DESTINATION bin)
+    install(FILES "${IFCN_MOLECULAR_ROUTER_DIR}/ifcn_molecular_pnr-LICENSES.txt" DESTINATION .)
 endif()
 
 foreach(IFCN_RUNTIME_TOOL IN ITEMS

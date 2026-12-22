@@ -76,6 +76,7 @@ public:
         bool hasModifiedVectors() const;
         void setHighQualityMode(bool on);
         void setTabHost(TabbedMainWindow *host);
+        void enterManualDesign();
         void pushUndoSnapshot();
         void updateLayoutInfoFromMapping(const GateLevelMapping &mapping);
         void refreshLayoutInfoPanel();
@@ -130,6 +131,14 @@ private:
         bool saveVerilogSource(bool saveAs);
         bool saveLayout();
         QWidget* createCellWidget(const QString &text, CellType type, const QString &hint);
+        void createTilePage();
+        void updateTileTool();
+        void insertTile(QPoint center, int phase);
+        QWidget *tilePage = nullptr;
+        QToolButton *tileRotate = nullptr;
+        QToolButton *tileMirror = nullptr;
+        QCheckBox *tilePins = nullptr;
+        int tileTurns = 0;
         QAbstractButton* createClockSchemeWidget(const QString &text, const QString &image);
         void setEditMode(EditMode mode);
         void setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows);
@@ -145,6 +154,7 @@ public:
         QTabWidget *toolBox;
         QVBoxLayout *verticalLayout;
         QButtonGroup *buttonGroup;
+        QButtonGroup *tileGroup = nullptr;
         QButtonGroup* clockSchemeGroup;
         QAbstractButton *clearClockButton;
         QAbstractButton *paintClockButton;
@@ -228,7 +238,6 @@ private:
         CircuitSchematicView *activeSchematic() const;
         void showLogicPreview(const LogicInput &input, bool submitted);
         void setupWorkspace();
-        void enterManualDesign();
         void refreshWorkspace();
         void updateSourcePreview();
         void loadPanelSizes();

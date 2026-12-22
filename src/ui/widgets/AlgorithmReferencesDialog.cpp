@@ -54,7 +54,10 @@ struct Paper {
         QStringList fields{journal};
         if (!volume.isEmpty()) fields << "vol. " + volume;
         if (!issue.isEmpty()) fields << "no. " + issue;
-        if (!pages.isEmpty()) fields << "pp. " + QString(pages).replace("--", "–");
+        if (!pages.isEmpty()) {
+            if (pages.contains("--")) fields << "pp. " + QString(pages).replace("--", "–");
+            else fields << "Art. no. " + pages;
+        }
         fields << (date + " " + year).trimmed();
         return fields.join(", ");
     }
@@ -165,7 +168,27 @@ const Paper papers[] = {
      "Microelectronics & Computer", {}, "2019", {}, "Xiao2019Simulation", "36", "12", "6--10", {},
      {{"Simulation engines", releaseSource + "simulation/Simulation.hpp"},
       {"iFCN energy analysis", releaseSource + "power/EnergyAnalysis.hpp"}},
-     "https://mc.spacejournal.cn/article/id/3477bf7b-40db-499a-895c-76c15d43edac"}
+     "https://mc.spacejournal.cn/article/id/3477bf7b-40db-499a-895c-76c15d43edac"},
+    {201912, "SCERPA", "Molecular FCN · Self-consistent electrostatics · Signal propagation",
+     "Ardesi and colleagues introduced SCERPA at Politecnico di Torino. It iterates molecular charges and electrostatic potentials to model signal propagation. iFCN uses external DB17 data from SCERPA.",
+     "SCERPA: A Self-Consistent Algorithm for the Evaluation of the Information Propagation in Molecular Field-Coupled Nanocomputing",
+     {"Yuri Ardesi", "Ruiyu Wang", "Giovanna Turvani", "Gianluca Piccinini", "Mariagrazia Graziano"},
+     "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems", "Oct.", "2020",
+     "10.1109/TCAD.2019.2960360", "Ardesi2020SCERPA", "39", "10", "2749--2760", {},
+     {{"SCERPA", "https://github.com/vlsi-nanocomputing/SCERPA"}}},
+    {202101, "Clocked SCERPA", "Molecular FCN · Multiphase clocks · Voltage traces",
+     "The authors extend SCERPA to clocked molecular circuits. The PULSE comparison in iFCN uses SCERPA 4 as an independent reference for molecular voltages.",
+     "SCERPA Simulation of Clocked Molecular Field-Coupling Nanocomputing",
+     {"Yuri Ardesi", "Giovanna Turvani", "Mariagrazia Graziano", "Gianluca Piccinini"},
+     "IEEE Transactions on Very Large Scale Integration (VLSI) Systems", "Mar.", "2021",
+     "10.1109/TVLSI.2020.3045198", "Ardesi2021ClockedSCERPA", "29", "3", "558--567", {},
+     {{"SCERPA 4", "https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c"}}},
+    {202201, "SCERPA DB17", "Molecular FCN · Electrostatics · Ideal zwitterion",
+     "SCERPA names this paper as the reference for the DB17 ideal zwitterion. PULSE uses the DB17 charge tables to compute molecular voltages.",
+     "Impact of Molecular Electrostatics on Field-Coupled Nanocomputing and Quantum-Dot Cellular Automata Circuits",
+     {"Yuri Ardesi", "Giuliana Beretta", "Marco Vacca", "Gianluca Piccinini", "Mariagrazia Graziano"},
+     "Electronics", "Jan.", "2022", "10.3390/electronics11020276", "Ardesi2022Electrostatics", "11", "2", "276", {},
+     {{"DB17", "https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c/Database/17.ideal_zwitterionic"}}}
 };
 
 QString link(const QString &label, const QString &url)

@@ -9,6 +9,7 @@
 #include <QHash>
 #include <functional>
 #include "ui/items/QCADCellItem.h"
+#include "ui/items/QCATile.h"
 #include "ui/items/QCADClockScheme.h"
 #include<QDebug>
 
@@ -61,6 +62,9 @@ public:
     void addItem(QCADClockScheme *clock);
     bool placeClockScheme(const int phases[4][4]);
     QRectF clockZoneRectAt(const QPointF &pos) const;
+    void setPlacementTile(const QVector<qca_tile::Site> &sites) { placementTile = sites; }
+    const QVector<qca_tile::Site> &tileSites() const { return placementTile; }
+    void drawTilePreview(QPainter *painter, const QRectF &zone);
     int syncCellPhasesToZones();
     // int caculateCellatCsPhase(QPointF _cellPos);
 
@@ -144,6 +148,9 @@ private:
     void commitEdit();
     void updateFastBounds();
     int normalizedCellPhase(int phase) const;
+    QVector<qca_tile::Site> placementTile;
+    QString tileConflict(const QRectF &zone) const;
+    void placeTileAt(const QPointF &pos);
 
     EditMode currentMode;
     CellType myCellType;
@@ -171,6 +178,8 @@ private:
 private:
 
 signals:
+    void tileRequested(QPoint center, int phase);
+    void tileRejected(const QString &reason);
     void cellItemInserted(QCADCellItem * item);
     void clockPhaseInserted(QCADClockScheme * item);
     void clockRegionsChanged();

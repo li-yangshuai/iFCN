@@ -43,7 +43,7 @@ Description: iFCN circuit design
         cwd=work, text=True,
     ).strip()
     if not line.startswith("shlibs:Depends=") or not all(
-        package in line for package in ("libqt5network5t64", "libqt5widgets5t64", "libpython3.12")
+        package in line for package in ("libqt5network5t64", "libqt5widgets5t64", "libpython3.12", "libfftw3-double3")
     ):
         raise RuntimeError(f"Cannot resolve the desktop runtime dependencies: {line}")
     return ", ".join([
@@ -76,7 +76,8 @@ def package(stage: Path, version: str, output: Path) -> Path:
         bundle = root / "usr/lib/ifcn"
         (root / "DEBIAN").mkdir(parents=True)
         shutil.copytree(stage, bundle, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        native = [*sorted((bundle / "bin").iterdir()), bundle / extension]
+        native = [*sorted((bundle / "bin").iterdir()), bundle / extension,
+                  bundle / "src/molecular/pulse/ifcn_pulse.so"]
         dependencies = runtime_dependencies(work, native)
         for source, target, mode in (
             (HERE / "ifcn", "usr/bin/ifcn", 0o755),

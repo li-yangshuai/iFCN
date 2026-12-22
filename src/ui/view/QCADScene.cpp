@@ -1140,7 +1140,99 @@ QPointF QCADScene::snapToGrid(const QPointF &position)
     return {snap(position.x()), snap(position.y())};
 }
 
-/* 冲突检测*/
+namespace {
+bool fixedTileCell(CellType type)
+{
+    return type == CellType::FixedCell_0 || type == CellType::FixedCell_1;
+}
+}
+
+// Reserve an entire clock zone, including the empty coupling gaps in a NOT.
+// Check one extra row on each side so a wire cannot run into a fixed driver.
+QString QCADScene::tileConflict(const QRectF &zone) const
+{
+    if (currentLayerIndex < 0 || !isFastLayerVisible(currentLayerIndex))
+        return tr("Show the active layer before placing a tile.");
+
+    const auto center = zone.center().toPoint();
+    const auto check = [&](QPoint pos, CellType type) -> QString {
+        if (zone.contains(pos))
+            return tr("This tile is occupied on the active layer.");
+        const QPoint offset = pos - center;
+        if (offset.manhattanLength() != 3 * GRID_SIZE || (offset.x() && offset.y()))
+            return {};
+        for (const auto &site : placementTile) {
+            if ((offset - site.offset * GRID_SIZE).manhattanLength() == GRID_SIZE
+                && (fixedTileCell(site.type) || fixedTileCell(type)))
+                return tr("A fixed cell would touch a neighboring tile. Rotate the tile or choose another zone.");
+        }
+        return {};
+    };
+
+    const auto nearby = zone.adjusted(-GRID_SIZE, -GRID_SIZE, GRID_SIZE, GRID_SIZE);
+    if (usesFastCells()) {
+        if (currentLayerIndex >= fastCellsPerLayer.size()) return {};
+        const auto &cells = fastCellsPerLayer.at(currentLayerIndex);
+        const auto &bins = fastCellTilesPerLayer.at(currentLayerIndex);
+        for (int x = fastTileIndex(nearby.left()); x <= fastTileIndex(nearby.right()); ++x) {
+            for (int y = fastTileIndex(nearby.top()); y <= fastTileIndex(nearby.bottom()); ++y) {
+                const auto bin = bins.constFind(packTileKey(x, y));
+                if (bin == bins.cend()) continue;
+                for (int index : bin.value()) {
+                    const auto &cell = cells.at(index);
+                    const auto conflict = check({cell.x, cell.y}, cell.type);
+                    if (!conflict.isEmpty()) return conflict;
+                }
+            }
+        }
+    } else {
+        for (auto *item : items(nearby, Qt::IntersectsItemBoundingRect)) {
+            auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
+            if (!cell || cell->zValue() != currentLayerIndex) continue;
+            const auto conflict = check(cell->pos().toPoint(), cell->getCellType());
+            if (!conflict.isEmpty()) return conflict;
+        }
+    }
+    return {};
+}
+
+void QCADScene::placeTileAt(const QPointF &pos)
+{
+    const QRectF zone = clockZoneRectAt(pos);
+    const QString conflict = tileConflict(zone);
+    if (!conflict.isEmpty()) {
+        emit tileRejected(conflict);
+        return;
+    }
+    emit tileRequested(zone.center().toPoint(), phaseAtPosition(zone.center(), currentClockIndex));
+}
+
+// Only called by QCADView. Nothing in the preview enters scene.items(), the
+// persistent design, simulation input or exported artwork.
+void QCADScene::drawTilePreview(QPainter *painter, const QRectF &zone)
+{
+    const bool blocked = !tileConflict(zone).isEmpty();
+    const QColor color(blocked ? "#cf3030" : "#007acc");
+    painter->save();
+    painter->setBrush(QColor(color.red(), color.green(), color.blue(), blocked ? 25 : 14));
+    QPen outline(color, 2, blocked ? Qt::DashLine : Qt::SolidLine);
+    outline.setCosmetic(true);
+    painter->setPen(outline);
+    painter->drawRect(zone);
+    if (!blocked) {
+        const auto center = zone.center().toPoint();
+        const int phase = phaseAtPosition(center, currentClockIndex);
+        const auto lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
+        painter->setOpacity(0.72);
+        painter->setPen(QPen(Qt::black, 1));
+        for (const auto &site : placementTile) {
+            const auto pos = center + site.offset * GRID_SIZE;
+            drawFastCell(painter, {pos.x(), pos.y(), currentLayerIndex, phase, site.type, {}}, lod);
+        }
+    }
+    painter->restore();
+}
+
 void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
 
     if (event->button() == Qt::RightButton) {
@@ -1160,6 +1252,11 @@ void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
         }
     } else if(currentMode == EditMode::Insert && event->button() == Qt::LeftButton){
 
+        if (!placementTile.isEmpty()) {
+            placeTileAt(event->scenePos());
+            event->accept();
+            return;
+        }
         const QPointF realPos = snapToGrid(event->scenePos());
         if (currentLayerIndex < 0 || !isFastLayerVisible(currentLayerIndex)
             || isFastCellOccupied(currentLayerIndex, realPos.x(), realPos.y())) {

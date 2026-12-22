@@ -79,7 +79,7 @@ private:
 
     WaveformData capture;
     QVector<Row> rows;
-    std::array<bool, 4> collapsed{};
+    std::array<bool, int(Kind::Other)+1> collapsed{};
     int first = 0, last = 0, a = 0, b = 0;
     bool marker = false, logic = false;
     int current = -1;

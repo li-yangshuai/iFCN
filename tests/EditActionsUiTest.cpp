@@ -349,7 +349,7 @@ int main(int argc, char **argv)
     checkImmediatePlacement();
     checkPlacementLog();
     checkFastInsertLimit();
-    TabbedMainWindow host;
+    TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
     auto *editor = host.findChild<MainWindow *>();
     editor->disableStartupRestore();
     host.resize(1360, 830);

@@ -299,11 +299,13 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     auto *zoom = zoomButton({}, tr("Reset interface zoom to 100%"), 0);
     zoom->setObjectName("windowZoom");
     auto *plus = zoomButton(QStringLiteral("+"), tr("Zoom in the interface"), 10);
-    UiScale::onChanged(this, [minus, zoom, plus] {
+    const auto refreshZoom = [minus, zoom, plus] {
         zoom->setText(tr("UI %1%").arg(UiScale::percent()));
         minus->setEnabled(UiScale::percent() > 70);
         plus->setEnabled(UiScale::percent() < 150);
-    });
+    };
+    UiScale::onChanged(this, refreshZoom);
+    UiScale::onLanguageChanged(this, refreshZoom);
     mainLayout->addWidget(summaryWidget);
 
     statusContent = new QWidget(this);

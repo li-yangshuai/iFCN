@@ -65,3 +65,79 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+SIM(7) molecular standard cells
+--------------------------------
+The 56 QLL templates in src/molecular/sim7 are from
+https://github.com/vlsi-nanocomputing/SIM7 at 34922c36757c0a9378739553f9f71ed7ba7adc72.
+Reference https://doi.org/10.1109/LANANO68466.2025.11512469
+
+MIT License
+
+Copyright (c) 2025 QNANO - Quantum and Nano Systems - Politecnico di Torino
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Molecular placement and routing
+--------------------------------
+Desktop packages with the SIM(7) router include a self-contained executable
+built with CPython, Google OR-Tools and PyInstaller. The accompanying
+ifcn_molecular_pnr-LICENSES.txt contains the third-party notices.
+
+Molecular simulation
+--------------------
+PULSE and the native DB17 solver are part of iFCN. Both use external DB17
+charge tables. Users supply these data separately through File → Molecular
+Models… or IFCN_SCERPA_ROOT.
+
+SCERPA is an independent simulator from Politecnico di Torino by Giuliana
+Beretta and Yuri Ardesi. iFCN does not distribute SCERPA or its DB17 tables.
+The PULSE comparison includes archived SCERPA 4 voltages for Wire, INV,
+AND2 and NAND2. Live reference runs require the external SCERPA revision
+shown below and GNU Octave 8.4.0 on Linux.
+https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c
+
+Y. Ardesi, R. Wang, G. Turvani, G. Piccinini and M. Graziano,
+“SCERPA: A Self-Consistent Algorithm for the Evaluation of the Information
+Propagation in Molecular Field-Coupled Nanocomputing,” IEEE Transactions on
+Computer-Aided Design of Integrated Circuits and Systems, vol. 39, no. 10,
+pp. 2749–2760, Oct. 2020. https://doi.org/10.1109/TCAD.2019.2960360
+
+Y. Ardesi, G. Turvani, M. Graziano and G. Piccinini, “SCERPA Simulation
+of Clocked Molecular Field-Coupling Nanocomputing,” IEEE Transactions on
+Very Large Scale Integration (VLSI) Systems, vol. 29, no. 3, pp. 558–567,
+Mar. 2021. https://doi.org/10.1109/TVLSI.2020.3045198
+
+Y. Ardesi, G. Beretta, M. Vacca, G. Piccinini and M. Graziano, “Impact of
+Molecular Electrostatics on Field-Coupled Nanocomputing and Quantum-Dot
+Cellular Automata Circuits,” Electronics, vol. 11, no. 2, article 276,
+Jan. 2022. DB17 charge model https://doi.org/10.3390/electronics11020276
+
+FFTW 3
+------
+The ifcn_pulse CPU shared library links to double-precision FFTW 3.
+FFTW is copyright © 2003, 2007–2011 Matteo Frigo and the Massachusetts
+Institute of Technology. FFTW is distributed under the GNU General Public
+License, version 2 or later (GPL-2.0-or-later), without warranty.
+Upstream copyright and license https://www.fftw.org/doc/License-and-Copyright.html
+Source archives https://www.fftw.org/download.html
+License text https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+M. Frigo and S. G. Johnson, “The Design and Implementation of FFTW3,”
+Proceedings of the IEEE, vol. 93, no. 2, pp. 216–231, Feb. 2005.

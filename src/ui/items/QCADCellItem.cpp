@@ -14,6 +14,15 @@ constexpr qreal kCellLabelOffsetY = -5.0;
 constexpr int kCellLabelPointSize = 7;
 constexpr qreal kCellLabelMinLod = 0.45;
 
+void initializeFixedCell(QCACell &cell, CellType type)
+{
+    const bool high = type == CellType::FixedCell_1;
+    cell.function = FCNCellFunction::FIXED;
+    cell.name = high ? "1.00" : "-1.00";
+    cell.polarization = high ? 1.0 : -1.0;
+    simon::update_cell_polarization(cell, cell.polarization);
+}
+
 // A paint effect expands the repaint area without changing a movable label's
 // scene coordinates, collision bounds, fit-to-view bounds or exported size.
 class CellLabelEffect final : public QGraphicsEffect
@@ -137,12 +146,8 @@ QCADCellItem::QCADCellItem(CellType _qcaCellType) : myCellType(_qcaCellType)
             simon::name(*this) = "";
             break;
         case CellType::FixedCell_0:
-            simon::function(*this) = FCNCellFunction::FIXED;
-            simon::name(*this) = "-1.00";
-            break;
         case CellType::FixedCell_1:
-            simon::function(*this) = FCNCellFunction::FIXED;
-            simon::name(*this) = "1.00";
+            initializeFixedCell(*this, _qcaCellType);
             break;
         case CellType::VerticalCell:
             simon::function(*this) = FCNCellFunction::NORMAL;
@@ -222,12 +227,8 @@ CellType QCADCellItem::getCellType() const {
     else if (func == FCNCellFunction::OUTPUT)
         return CellType::OutputCell;
     else if (func == FCNCellFunction::FIXED) {
-        if (simon::name(*this) == "-1.00")
-            return CellType::FixedCell_0;
-        else if (simon::name(*this) == "1.00")
-            return CellType::FixedCell_1;
-        else
-            return CellType::FixedCell_0;
+        // Clipboard and undo use the cell type. Imported labels can be arbitrary.
+        return dots[0].charge > dots[1].charge ? CellType::FixedCell_1 : CellType::FixedCell_0;
     } else if (mode == QCACellMode::CROSSOVER)
         return CellType::CrossoverCell;
     else if (mode == QCACellMode::VERTICAL)
@@ -285,19 +286,10 @@ QCADCellItem::QCADCellItem(int mousePointX, int mousePointY, int layerIdx /*= 0*
             simon::cellMode(*this) = QCACellMode::NORMAL;
             break;
         }
-        case CellType::FixedCell_0:{
-            simon::name(*this) = "-1.00";
-            simon::function(*this) = FCNCellFunction::FIXED;
-            simon::cellMode(*this) = QCACellMode::NORMAL;
-            createNameLabel(QStringLiteral("-1.00"));
-            }
-            break;
-        case CellType::FixedCell_1:{
-            simon::name(*this) = "1.00";
-            simon::function(*this) = FCNCellFunction::FIXED;
-            simon::cellMode(*this) = QCACellMode::NORMAL;
-            createNameLabel(QStringLiteral("1.00"));
-        }
+        case CellType::FixedCell_0:
+        case CellType::FixedCell_1:
+            initializeFixedCell(*this, myCellType);
+            createNameLabel(QString::fromStdString(simon::name(*this)));
             break;
         case CellType::VerticalCell:
             simon::name(*this) = "";
@@ -450,7 +442,7 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
     }
 
     if (isFixed) {
-        drawFixedCell(painter, simon::QCACell(*this).name);
+        drawFixedCell(painter, getCellType() == CellType::FixedCell_1 ? "1.00" : "-1.00");
         // Fixed polarization uses black and white irrespective of the clock.
         // Keep the dots visible and mark selection on the outline instead.
         if (option->state & QStyle::State_Selected) {

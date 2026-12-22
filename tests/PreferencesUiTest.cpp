@@ -185,6 +185,9 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
     }
     auto *action = editor->findChild<QAction *>("preferences");
     assert(action && action->text() == (chinese ? QStringLiteral("偏好设置…") : QStringLiteral("Preferences…")));
+    auto *edit = host.menuBar()->actions().at(1)->menu();
+    assert(edit && edit->title() == (chinese ? QStringLiteral("编辑(&E)") : QStringLiteral("&Edit")));
+    assert(edit->actions().contains(action) && !host.menuBar()->actions().first()->menu()->actions().contains(action));
     auto *quality = editor->findChild<QAction *>("highQualityView");
     assert(quality && quality->text() == (chinese ? QStringLiteral("高质量渲染") : QStringLiteral("High-Quality Rendering")));
     auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
@@ -211,6 +214,8 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
         auto *theme = dialog->findChild<QComboBox *>("colorTheme");
         auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
         auto *library = dialog->findChild<QCheckBox *>("show_library");
+        auto *updates = dialog->findChild<QCheckBox *>("automaticUpdates");
+        assert(updates && updates->isChecked());
         auto *source = dialog->findChild<QCheckBox *>("show_source");
         auto *status = dialog->findChild<QCheckBox *>("show_status");
         assert(language && buttons && language->currentData() == expected);
@@ -232,6 +237,14 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
     });
     action->trigger();
     assert(UiScale::language() == next);
+    QApplication::processEvents();
+    const bool nowChinese = next == "zh_CN";
+    assert(host.menuBar()->actions().first()->text() == (nowChinese ? QStringLiteral("文件(&F)") : "&File"));
+    assert(action->text() == (nowChinese ? QStringLiteral("偏好设置…") : QStringLiteral("Preferences…")));
+    assert(editor->clockComboBox->itemText(0) == (nowChinese ? QStringLiteral("相位 0") : "Phase 0"));
+    assert(editor->placeRouteButton->menu()->title() ==
+           (nowChinese ? QStringLiteral("布局布线") : "Place && Route"));
+    assert(editor->layerComboBox->GetSelItemText() == "Main Cell Layer");
     return 0;
 }
 
@@ -445,7 +458,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(editor->circuitSchematicDock->isVisible() && editor->layoutInfoDock->isVisible());
     assert(editor->verilogSourceEditor->lineWrapMode() == QPlainTextEdit::WidgetWidth);
 
-    // Both pages use two columns. Showing clocks cannot take more canvas space.
+    // Switching palettes must not take more canvas space.
     const int libraryWidth = editor->toolBox->width();
     const int paletteCanvasWidth = editor->view->width();
     assert(libraryWidth < 160);
@@ -454,8 +467,8 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(editor->toolBox->width() == libraryWidth && editor->view->width() == paletteCanvasWidth);
     for (int page = 0; page < editor->toolBox->count(); ++page) {
         editor->toolBox->setCurrentIndex(page);
-        const auto *group = page == 0 ? editor->buttonGroup : editor->clockSchemeGroup;
-        assert(group->buttons().size() == (page == 0 ? 7 : 6));
+        const auto *group = page == 0 ? editor->buttonGroup : page == 1 ? editor->tileGroup : editor->clockSchemeGroup;
+        assert(group->buttons().size() == (page == 0 ? 7 : page == 1 ? 10 : 6));
         for (int width : {100, 260}) {
             splitter->setSizes({width, 285, 410});
             QApplication::processEvents();
@@ -467,7 +480,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
                 columns.insert(center.x());
                 rows.insert(center.y());
             }
-            assert(columns.size() == 2 && rows.size() == (page == 0 ? 4 : 3));
+            assert(columns.size() == 2 && rows.size() == (page == 0 ? 4 : page == 1 ? 5 : 3));
         }
     }
     editor->toolBox->setCurrentIndex(0);
@@ -575,7 +588,7 @@ void checkWelcomePage()
 
 void checkDesignWorkspaces()
 {
-    TabbedMainWindow host;
+    TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
     host.resize(1440, 850);
     host.show();
     QApplication::processEvents();
@@ -771,6 +784,8 @@ void editPreferences(MainWindow *editor)
         auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
         auto *source = dialog->findChild<QCheckBox *>("show_source");
         auto *library = dialog->findChild<QCheckBox *>("show_library");
+        auto *updates = dialog->findChild<QCheckBox *>("automaticUpdates");
+        assert(updates && updates->isChecked());
         auto *buttons = dialog->findChild<QDialogButtonBox *>();
         assert(theme && language && zoom && source && library && buttons);
         assert(theme->currentText() == "One Monokai");
@@ -783,8 +798,15 @@ void editPreferences(MainWindow *editor)
         zoom->setValue(7);
         source->setChecked(false);
         library->setChecked(false);
+        updates->setChecked(false);
         buttons->button(QDialogButtonBox::Apply)->click();
         assert(dialog->isVisible());
+        QApplication::processEvents();
+        assert(dialog->windowTitle() == QStringLiteral("偏好设置"));
+        assert(buttons->button(QDialogButtonBox::Apply)->text() == QStringLiteral("应用"));
+        assert(theme->currentText() == QStringLiteral("浅色"));
+        assert(updates->text() == QStringLiteral("启动时在 GitHub 检查更新"));
+        assert(!UiScale::settings().value("updates/automatic", true).toBool());
         assert(!UiScale::isDark() && UiScale::percent() == 70 && UiScale::language() == "zh_CN");
         assert(editor->view->backgroundBrush().color() == Qt::white);
         assert(editor->verilogSourceDock->isHidden() && editor->toolBox->isHidden());
@@ -795,11 +817,13 @@ void editPreferences(MainWindow *editor)
         zoom->setValue(15);
         source->setChecked(true);
         library->setChecked(true);
+        updates->setChecked(true);
         buttons->button(QDialogButtonBox::Cancel)->click();
     });
     action->trigger();
     QApplication::processEvents();
     assert(UiScale::theme() == "light" && UiScale::percent() == 70 && UiScale::language() == "zh_CN");
+    assert(action->text() == QStringLiteral("偏好设置…"));
     assert(editor->verilogSourceDock->isHidden() && editor->toolBox->isHidden());
 }
 
@@ -854,7 +878,7 @@ int main(int argc, char **argv)
     assert(UiScale::defaultPercent({1024, 600}) == 90);
     assert(UiScale::style("font-size: @uiFont;", 100) == "font-size: 13px;");
     assert(UiScale::style("font-size: @uiFont;", 70) == "font-size: 12px;");
-    TabbedMainWindow host;
+    TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
     auto *tabs = qobject_cast<QStackedWidget *>(host.centralWidget());
     assert(tabs);
     auto *first = qobject_cast<MainWindow *>(tabs->currentWidget());
@@ -920,7 +944,10 @@ int main(int argc, char **argv)
         auto *buttons = dialog->findChild<QDialogButtonBox *>();
         auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
         assert(buttons && zoom && zoom->value() == 7);
+        auto *updates = dialog->findChild<QCheckBox *>("automaticUpdates");
+        assert(updates && !updates->isChecked());
         buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+        assert(updates->isChecked());
         buttons->button(QDialogButtonBox::Ok)->click();
     });
     auto *preferences = second->findChild<QAction *>("preferences");
@@ -930,9 +957,12 @@ int main(int argc, char **argv)
     QApplication::sendEvent(second->view, &open);
     QApplication::processEvents();
     assert(UiScale::isDark() && UiScale::language() == "en" && UiScale::percent() == 100);
+    assert(preferences->text() == QStringLiteral("Preferences…"));
+    assert(first->findChild<QAction *>("preferences")->text() == preferences->text());
     assert(second->view->backgroundBrush().color() == Qt::white);
     assert(second->verilogSourceDock->isHidden() && second->toolBox->isVisible());
     assert(!UiScale::settings().contains("workspace/source"));
+    assert(UiScale::settings().value("updates/automatic").toBool());
     tabs->setCurrentWidget(first);
     QApplication::processEvents();
     assert(first->verilogSourceDock->isHidden() && first->toolBox->isHidden());

@@ -308,7 +308,6 @@ void WaveformWindow::createTools()
     format->setObjectName("waveFormat");
     format->setAccessibleName(tr("Waveform display mode"));
     format->addItems({tr("Analog"),tr("Logic")});
-    format->setToolTip(tr("Logic uses 0 at or below −0.5, 1 at or above +0.5 and X between. Clocks stay analog."));
     connect(format, QOverload<int>::of(&QComboBox::currentIndexChanged), plot, [this](int index) {
         plot->setLogic(index == 1);
     });
@@ -365,7 +364,8 @@ void WaveformWindow::createTools()
         section->setExpanded(true);
         return section;
     };
-    captureGroup = group(tr("Waveform"), {tr("Samples"), tr("Visible range"), tr("Signals")});
+    captureGroup = group(tr("Waveform"), {tr("Samples"), tr("Visible range"), tr("Signals"), tr("Hold step")});
+    captureGroup->child(3)->setHidden(true);
     signalGroup = group(tr("Selected signal"), {tr("Name"), tr("Minimum"), tr("Maximum"),
                                                 tr("Cursor A"), tr("Marker B"), tr("Sample interval")});
     connect(parametersButton, &QToolButton::toggled, parameters, &QWidget::setVisible);
@@ -436,13 +436,14 @@ void WaveformWindow::populateSignalMenu(QMenu *menu)
     menu->addAction(showAll);
     menu->addAction(hideTrace);
     menu->addAction(tr("Hide all signals"), plot, [this] { plot->setAllVisible(false); });
-    const auto &traces = plot->data().traces;
-    const QStringList names{tr("Inputs"), tr("Outputs"), tr("Clocks"), tr("Other")};
-    for (int kind = 0; kind < names.size(); ++kind) {
+    const auto &capture = plot->data();
+    const auto &traces = capture.traces;
+    using Kind = WaveformTrace::Kind;
+    for (Kind kind : {Kind::Input, Kind::Output, Kind::Clock, Kind::Voltage, Kind::Other}) {
         bool first = true;
         for (int i = 0; i < traces.size(); ++i) {
-            if (int(traces[i].kind) != kind) continue;
-            if (first) menu->addSection(names[kind]);
+            if (traces[i].kind != kind) continue;
+            if (first) menu->addSection(capture.groupName(kind));
             first = false;
             auto *item = menu->addAction(QString(traces[i].name).replace("&", "&&"));
             item->setCheckable(true);
@@ -472,7 +473,32 @@ bool WaveformWindow::loadFile(const QString &path, QString *error)
     const bool unsaved = parentWidget() && fileLabel->text().startsWith("untitled_ifcn_simulation_");
     setWindowTitle(tr("%1 · Waveform · iFCN").arg(unsaved ? tr("Untitled") : fileLabel->text()));
     search->clear();
+    const bool molecular = capture.molecular;
+    const bool changedModel = molecular != plot->data().molecular;
+    format->setToolTip(molecular
+        ? tr("DB17 Logic shows inputs and sampled outputs. Two positive lanes give 1 and two negative lanes give 0. "
+             "X means no valid sample. Probe voltages always stay analog.")
+        : tr("Logic uses 0 at or below −0.5, 1 at or above +0.5 and X between. Clocks stay analog."));
+    auto stepTip = tr("DB17 steps start at 0. Each cycle has 28 quasi-static steps with no physical time scale.");
+    auto *hold = captureGroup->child(3);
+    hold->setHidden(!capture.holdStep);
+    if (capture.holdStep) {
+        stepTip += "\n" + tr("Hold step %1 is offset %2 from each cycle start. [+n] is the output delay in cycles.")
+                              .arg(capture.holdStep).arg(capture.holdStep-1);
+        hold->setText(1, QString("%1 / 28").arg(capture.holdStep));
+        hold->setToolTip(0, stepTip);
+        hold->setToolTip(1, stepTip);
+    }
+    count->setToolTip(molecular ? stepTip : QString());
+    cursorA->setToolTip(molecular ? stepTip : tr("Enter a sample index or click the waveform to move cursor A."));
+    cursorB->setToolTip(molecular ? stepTip : tr("Enter a sample index to move marker B."));
+    delta->setToolTip(molecular ? tr("Number of steps between cursor A and marker B.")
+                                : tr("Number of samples between cursor A and marker B."));
+    captureGroup->setText(0, molecular ? tr("DB17 waveform") : tr("Waveform"));
+    captureGroup->child(0)->setText(0, molecular ? tr("Steps") : tr("Samples"));
+    signalGroup->child(5)->setText(0, molecular ? tr("Step interval") : tr("Sample interval"));
     plot->setData(std::move(capture));
+    if (changedModel) format->setCurrentIndex(molecular ? 1 : 0);
     plot->setFocus();
     return true;
 }
@@ -548,8 +574,11 @@ void WaveformWindow::updateReadouts()
 {
     const QSignalBlocker blockA(cursorA), blockB(cursorB), blockMarker(marker);
     const int samples = plot->data().samples;
-    count->setText(width() < px(850) ? tr("%1 samples").arg(samples) :
-                   tr("%1 / %2 signals     |     %3 samples").arg(visibleTraceCount()).arg(traceCount()).arg(samples));
+    const bool molecular = plot->data().molecular;
+    const auto shortCount = molecular ? tr("%1 steps") : tr("%1 samples");
+    const auto fullCount = molecular ? tr("%1 / %2 signals     |     %3 steps") : tr("%1 / %2 signals     |     %3 samples");
+    count->setText(width() < px(850) ? shortCount.arg(samples) :
+                   fullCount.arg(visibleTraceCount()).arg(traceCount()).arg(samples));
     if (!fileLabel->isHidden() && !source.isEmpty()) {
         const int available = qMax(px(54), width() - count->sizeHint().width()
                                            - parametersButton->sizeHint().width() - px(55));
@@ -563,14 +592,16 @@ void WaveformWindow::updateReadouts()
     marker->setEnabled(samples > 0);
     marker->setChecked(plot->hasMarker());
     const int distance = qAbs(plot->cursorB() - plot->cursorA());
-    const auto offset = distance == 1 ? tr("Δ  1 sample") : tr("Δ  %1 samples").arg(distance);
+    const auto offset = molecular
+        ? (distance == 1 ? tr("Δ  1 step") : tr("Δ  %1 steps").arg(distance))
+        : (distance == 1 ? tr("Δ  1 sample") : tr("Δ  %1 samples").arg(distance));
     delta->setText(plot->hasMarker() ? offset : tr("Δ  —"));
     const QString details = samples ? plot->selectionText() : fileLabel->toolTip();
     auto brief = details;
     if (width() < px(790) && plot->currentTrace() >= 0) {
         const auto &trace = plot->data().traces.at(plot->currentTrace());
-        brief = trace.name + "  " + QString::number(trace.values.at(plot->cursorA()), 'g', 5);
-        if (trace.kind == WaveformTrace::Kind::Clock) brief += " J";
+        brief = trace.name + "  " + trace.measurement(trace.values.at(plot->cursorA()), 5,
+                                                     molecular && format->currentIndex() == 1);
     }
     const int freeWidth = width() - selection->parentWidget()->layout()->minimumSize().width();
     selection->setText(selection->fontMetrics().elidedText(brief, Qt::ElideRight, qMax(0, freeWidth)));
@@ -601,9 +632,9 @@ void WaveformWindow::updateParameters()
     signalGroup->setHidden(plot->currentTrace() < 0);
     if (signalGroup->isHidden()) return;
     const auto &trace = capture.traces.at(plot->currentTrace());
-    const auto formatValue = [&trace](double sample) {
-        return QString::number(sample, 'g', 6) +
-               (trace.kind == WaveformTrace::Kind::Clock ? QStringLiteral(" J") : QString());
+    const bool decoded = capture.molecular && format->currentIndex() == 1;
+    const auto formatValue = [&trace, decoded](double sample) {
+        return trace.measurement(sample, 6, decoded);
     };
     value(signalGroup->child(0), trace.name);
     value(signalGroup->child(1), formatValue(trace.minimum));

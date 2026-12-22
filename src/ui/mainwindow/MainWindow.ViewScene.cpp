@@ -2,6 +2,7 @@
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/mainwindow/DesignFile.h"
 #include "ui/widgets/LayoutDialog.h"
+#include "ui/widgets/LibraryPage.h"
 #include "layout/FixedClock.h"
 #include "layout/LayoutPaths.h"
 #include "ui/widgets/CircuitSchematicView.h"
@@ -230,7 +231,7 @@ void setDetached(QWidget *content, bool detached)
     content->findChild<QToolButton *>("floatPanel")->setVisible(!detached);
 }
 
-// Both palettes stay within reach even when the active page needs to scroll.
+// All palettes stay within reach even when the active page needs to scroll.
 class LibraryTabs final : public QTabWidget
 {
 public:
@@ -247,14 +248,14 @@ public:
 protected:
     bool eventFilter(QObject *object, QEvent *event) override
     {
-        if (object == tabBar() && count() == 2 &&
+        if (object == tabBar() && count() == 3 &&
             (event->type() == QEvent::Resize || event->type() == QEvent::FontChange)) {
             const auto metrics = tabBar()->fontMetrics();
             const auto maxText = qMax(metrics.horizontalAdvance(tr("Cell Library")),
                                       metrics.horizontalAdvance(tr("Clocking")));
-            const bool compact = tabBar()->width() / 2 < maxText + 6;
+            const bool compact = tabBar()->width() / 3 < maxText + 6;
             setTabText(0, compact ? tr("Cells") : tr("Cell Library"));
-            setTabText(1, compact ? tr("Clocks") : tr("Clocking"));
+            setTabText(2, compact ? tr("Clocks") : tr("Clocking"));
         }
         return QTabWidget::eventFilter(object, event);
     }
@@ -303,6 +304,19 @@ void MainWindow::createViewAndScene()
     statusBar()->setSizeGripEnabled(false);
     statusBar()->addPermanentWidget(customStatusBar, 1);
 
+}
+
+namespace {
+QString phaseBlockTip(unsigned int x, unsigned int y, int blockSize)
+{
+    return MainWindow::tr("Tile (%1, %2), %3x%3").arg(x).arg(y).arg(blockSize);
+}
+
+QString phaseBlockSummary(int blockSize, int count)
+{
+    return MainWindow::tr("%1-phase · %2×%2 blocks · %3 total. Click a block to highlight it on the layout.")
+        .arg(blockSize).arg(blockSize).arg(count);
+}
 }
 
 QWidget* MainWindow::createPhaseCodecPanel()
@@ -396,6 +410,16 @@ QWidget* MainWindow::createPhaseCodecPanel()
     phaseCodecStatusLabel = new QLabel(tr("Encode clock phases to preview hex codes and phase matrices."), panel);
     phaseCodecStatusLabel->setObjectName(QStringLiteral("phaseCodecStatusLabel"));
     phaseCodecStatusLabel->setWordWrap(true);
+    UiScale::onLanguageChanged(panel, [this, phaseCodecEncodeButton] {
+        phaseCodecEncodeButton->setText(tr("Encode Phases"));
+        // Keep the current table selection and canvas highlights intact.
+        if (phaseCodecTiles.isEmpty()) return;
+        phaseCodecStatusLabel->setText(phaseBlockSummary(phaseCodecBlockSize, phaseCodecTiles.size()));
+        for (const auto &tile : qAsConst(phaseCodecTiles)) {
+            if (auto *item = phaseCodecTable->item(tile.tileY, tile.tileX))
+                item->setToolTip(phaseBlockTip(tile.tileX, tile.tileY, phaseCodecBlockSize));
+        }
+    });
 
     layout->addLayout(toolbarLayout);
     layout->addWidget(phaseCodecTable, 1);
@@ -465,6 +489,14 @@ void MainWindow::floatDockContent(QDockWidget *dock,
 
     auto *dialog = new QDialog(this);
     *floatWindowPtr = dialog;
+    // A detached panel is a separate window. Keep it with the FCN tab
+    // that owns its data, including when switching to the home page.
+    if (auto *pages = qobject_cast<QStackedWidget *>(parentWidget())) {
+        connect(pages, &QStackedWidget::currentChanged, dialog, [this, pages, dialog, floatWindowPtr] {
+            if (*floatWindowPtr == dialog)
+                dialog->setVisible(pages->currentWidget() == this);
+        });
+    }
     dialog->setAttribute(Qt::WA_DeleteOnClose, false);
     dialog->setWindowTitle(title);
     dialog->setWindowFlags(Qt::Window |
@@ -1421,53 +1453,6 @@ void MainWindow::endSceneBatchUpdate(bool recenter)
 }
 
 namespace {
-class LibraryTile final : public QToolButton
-{
-public:
-    explicit LibraryTile(const QString &label)
-    {
-        setText(label);
-        setAccessibleName(label);
-        setToolTip(label);
-        setCheckable(true);
-        setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    }
-
-    QSize minimumSizeHint() const override { return sizeHint(); }
-    QSize sizeHint() const override
-    {
-        // Tool buttons normally reserve extra space on both sides of text.
-        // Share that space between neighbours via the palette layout instead.
-        return {qMax(iconSize().width(), fontMetrics().horizontalAdvance(text())) + 4,
-                iconSize().height() + fontMetrics().height() + 10};
-    }
-};
-
-QScrollArea *libraryPage(std::initializer_list<QWidget *> tiles)
-{
-    auto *contents = new QWidget;
-    auto *grid = new QGridLayout(contents);
-    grid->setContentsMargins(2, 4, 2, 4);
-    grid->setHorizontalSpacing(2);
-    grid->setVerticalSpacing(4);
-    grid->setColumnStretch(0, 1);
-    grid->setColumnStretch(1, 1);
-    int index = 0;
-    for (auto *tile : tiles) {
-        grid->addWidget(tile, index / 2, index % 2);
-        ++index;
-    }
-    grid->setRowStretch((index + 1) / 2, 1);
-
-    auto *page = new QScrollArea;
-    page->setFrameShape(QFrame::NoFrame);
-    page->setWidgetResizable(true);
-    page->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    page->setWidget(contents);
-    return page;
-}
-
 // Use one phase matrix for both the library preview and the actual canvas.
 void clockPattern(const QString &name, int (&phases)[4][4])
 {
@@ -1530,6 +1515,7 @@ void MainWindow::createToolBox(){
         }
     });
 
+    createTilePage();
     clockSchemeGroup = new QButtonGroup(this);
     connect(clockSchemeGroup, SIGNAL(buttonClicked(QAbstractButton*)),  this, SLOT(slotClockSchemeGroupClicked(QAbstractButton*)));
     clearClockButton = createClockSchemeWidget(tr("Clear"), ":/cleanCS.svg");
@@ -1557,7 +1543,13 @@ void MainWindow::createToolBox(){
         if (button == clearClockButton) continue;
         const bool custom = button == paintClockButton;
         auto *action = menu->addAction(button->icon(), custom ? tr("Paint Clock Zones") : button->text());
-        action->setStatusTip(button->toolTip());
+        const auto refreshTip = [action, button, custom] {
+            if (!custom)
+                button->setToolTip(tr("Apply %1 to the whole canvas and keep cell phases").arg(button->text()));
+            action->setStatusTip(button->toolTip());
+        };
+        refreshTip();
+        UiScale::onLanguageChanged(action, refreshTip);
         connect(action, &QAction::triggered, button, &QAbstractButton::click);
         if (custom) {
             action->setObjectName("placeClockZone");
@@ -1607,6 +1599,7 @@ void MainWindow::createToolBox(){
 }
 
 void MainWindow::buttonGroupClicked(int id){
+    toolBox->setCurrentIndex(0);
     scene->setItemType(CellType(id));
     // Selecting a library cell is an intent to place it.  Reflect that intent
     // immediately in the mode selector instead of requiring a second click.
@@ -2108,20 +2101,13 @@ void MainWindow::updatePhaseCodecPreview()
             );
             item->setTextAlignment(Qt::AlignCenter);
             item->setData(Qt::UserRole, previewIndex);
-            item->setToolTip(tr("Tile (%1, %2), %3x%3")
-                             .arg(preview.tileX)
-                             .arg(preview.tileY)
-                             .arg(blockSize));
+            item->setToolTip(phaseBlockTip(preview.tileX, preview.tileY, blockSize));
             phaseCodecTable->setItem(static_cast<int>(preview.tileY),
                                      static_cast<int>(preview.tileX),
                                      item);
         }
 
-        phaseCodecStatusLabel->setText(
-            tr("%1-phase · %2×%2 blocks · %3 total. Click a block to highlight it on the layout.")
-                .arg(phaseCount)
-                .arg(blockSize)
-                .arg(phaseCodecTiles.size()));
+        phaseCodecStatusLabel->setText(phaseBlockSummary(blockSize, phaseCodecTiles.size()));
         if (!phaseCodecDock->visibleRegion().isEmpty()) requestInspectorFit();
         if (phaseCodecShowAllButton != nullptr && phaseCodecShowAllButton->isChecked()) {
             highlightAllPhaseCodecTiles();
@@ -2216,7 +2202,6 @@ QAbstractButton* MainWindow::createClockSchemeWidget(const QString &text, const 
     auto *button = new LibraryTile(text);
     if (image.isEmpty()) {
         button->setIcon(clockPatternIcon(text));
-        button->setToolTip(tr("Apply %1 to the whole canvas and keep cell phases").arg(text));
     } else {
         // Keep command glyphs legible in both themes without changing the
         // clock patterns, which use the canvas's phase colours.
@@ -2327,7 +2312,7 @@ void MainWindow::setEditMode(EditMode mode) {
         customStatusBar->addMessage(tr("Finished painting clock zones"));
     }
     currentMode = mode;
-    view->setClockPainting(mode == EditMode::ClockScheme);
+    updateTileTool();
     if (mode == EditMode::Insert || mode == EditMode::ClockScheme ||
         (mode == EditMode::DragScene && workspace == Workspace::Welcome))
         manualCanvas = true;

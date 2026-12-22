@@ -1,0 +1,19 @@
+name: Build the SIM(7) router
+description: Bundle the solver with its own Python runtime and verify two designs
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: |
+        # Use native wheels on Windows, separate from the MSYS2 layout backend.
+        python -m venv build/router-venv
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          py=build/router-venv/Scripts/python.exe
+        else
+          py=build/router-venv/bin/python
+        fi
+        "$py" -m pip install -r src/packaging/molecular/requirements.txt
+        "$py" src/packaging/molecular/freeze.py --output build/mol-router

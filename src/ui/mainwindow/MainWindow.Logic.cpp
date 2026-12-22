@@ -28,6 +28,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <array>
+#include <limits>
 
 void MainWindow::initialDesign()
 {
@@ -308,7 +310,8 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
         }
     };
     auto writeCellData = [&](double x, double y, double width, double height, FCNCellFunction function,
-                             QCACellMode mode, int phase, const QString &name) {
+                             QCACellMode mode, int phase, const QString &name,
+                             const std::array<double, 4> &charges) {
         out << "[TYPE:QCADCell]\n";
         out << "[TYPE:QCADDesignObject]\n";
         out << "x=" << x << "\n";
@@ -368,13 +371,17 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
             QPointF(-4.5, 4.5),
             QPointF(-4.5, -4.5)
         };
-        for (const QPointF &offset : dotOffsets)
+        for (std::size_t i = 0; i < charges.size(); ++i)
         {
+            const QPointF &offset = dotOffsets[i];
             out << "[TYPE:CELL_DOT]\n";
             out << "x=" << x + offset.x() << "\n";
             out << "y=" << y + offset.y() << "\n";
             out << "diameter=5\n";
-            out << "charge=0\n";
+            if (charges[i] == 0.0)
+                out << "charge=0\n";
+            else
+                out << "charge=" << QString::number(charges[i], 'g', std::numeric_limits<double>::max_digits10) << "\n";
             out << "spin=0\n";
             out << "potential=0\n";
             out << "[#TYPE:CELL_DOT]\n";
@@ -436,10 +443,14 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
                     default:
                         break;
                 }
-                const QString name = (function == FCNCellFunction::FIXED)
-                    ? (cell.type == CellType::FixedCell_0 ? QStringLiteral("-1.00") : QStringLiteral("1.00"))
-                    : cell.name;
-                writeCellData(cell.x, cell.y, 18.0, 18.0, function, mode, cell.phase, name);
+                QString name = cell.name;
+                std::array<double, 4> charges{};
+                if (function == FCNCellFunction::FIXED) {
+                    const bool high = cell.type == CellType::FixedCell_1;
+                    name = high ? QStringLiteral("1.00") : QStringLiteral("-1.00");
+                    charges = simon::polarization_charges(high ? 1.0 : -1.0);
+                }
+                writeCellData(cell.x, cell.y, 18.0, 18.0, function, mode, cell.phase, name, charges);
             }
         }
         else
@@ -448,6 +459,10 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
             for(QGraphicsItem *item: itemGroup)
             {
                 const QCADCellItem *cell = static_cast<QCADCellItem *>(item);
+                std::array<double, 4> charges{};
+                if (cell->function == FCNCellFunction::FIXED)
+                    for (std::size_t j = 0; j < charges.size(); ++j)
+                        charges[j] = cell->dots[j].charge;
                 writeCellData(
                     simon::x(*cell),
                     simon::y(*cell),
@@ -456,7 +471,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
                     simon::function(*cell),
                     simon::cellMode(*cell),
                     simon::timezone(*cell),
-                    QString::fromStdString(simon::name(*cell))
+                    QString::fromStdString(simon::name(*cell)), charges
                 );
             }
         }
@@ -600,6 +615,13 @@ void MainWindow::openLayoutFilePath(const QString &fileName)
         return;
     }
 
+    if (DesignFile::isMolecular(fileName)) {
+        auto *host = new TabbedMainWindow;
+        host->setAttribute(Qt::WA_DeleteOnClose);
+        host->openMolecularTab(fileName);
+        host->show();
+        return;
+    }
     if (DesignFile::isVerilog(fileName)) {
         const auto source = DesignFile::readVerilog(this, fileName);
         if (!source) {
@@ -635,9 +657,7 @@ void MainWindow::slotNew()
 
 void MainWindow::slotOpen()
 {
-    const QString fileName = QFileDialog::getOpenFileName(
-        this, tr("Open Design"), QDir::currentPath(),
-        tr("Design files (*.ifcn *.qca *.v *.sv);;Verilog source (*.v *.sv);;Layouts (*.ifcn *.qca);;All files (*)"));
+    const QString fileName = DesignFile::chooseDesign(this);
     if (fileName.isEmpty()) {
         return;
     }

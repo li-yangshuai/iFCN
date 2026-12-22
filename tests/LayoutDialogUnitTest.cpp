@@ -319,7 +319,7 @@ void checkLaunch(LayoutMethod method, bool canRun, Launch launch)
 
 void checkSourceAndLauncher(const QString &path)
 {
-    TabbedMainWindow window;
+    TabbedMainWindow window(TabbedMainWindow::InitialPage::FCN);
     window.resize(1500, 900);
     window.show();
     QApplication::processEvents();

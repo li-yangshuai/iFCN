@@ -30,6 +30,31 @@ void check_sample_and_waveform_limits() {
     require_rejection<std::runtime_error>([] { Result{}.write_text_file("empty-waveform.rst"); });
 }
 
+void check_fixed_cell_import() {
+    QCALayer layer;
+    detail::LayerObjectVisitor read(layer);
+    QCADCellRawData raw;
+    raw.num_dots = 4;
+    raw.cell_dots.resize(4);
+    raw.function = FCNCellFunction::FIXED;
+    for (const int sign : {-1, 1}) {
+        raw.label.psz = sign < 0 ? "-1.00" : "1.00";
+        require(read(raw), "Could not read a legacy fixed cell");
+        require(std::abs(calculate_cell_polarization(layer.cells.back()) - sign) < 1e-12,
+                "Lost the fixed value of an older GUI layout");
+    }
+    // Explicit charges take precedence even if the label says the opposite.
+    raw.cell_dots[1].charge = raw.cell_dots[3].charge = constants::QCHARGE;
+    require(read(raw) && calculate_cell_polarization(layer.cells.back()) < -0.99,
+            "A label overrode existing dot charges");
+    raw.cell_dots[1].charge = raw.cell_dots[3].charge = 0.0;
+    raw.function = FCNCellFunction::NORMAL;
+    require(read(raw) && calculate_cell_polarization(layer.cells.back()) == 0,
+            "Inferred a fixed value from a normal cell's label");
+    raw.cell_dots.pop_back();
+    require(!read(raw), "Accepted an incomplete QCA cell");
+}
+
 void check_optional_ports() {
     // Reproduce a partially drawn device layout in an assertions-enabled build.
     // The shared engine must be usable for energy analysis without I/O probes.
@@ -121,6 +146,7 @@ void check_invalid_tables() {
 
 int main() {
     try {
+        check_fixed_cell_import();
         check_optional_ports();
         check_input_mapping();
         check_invalid_tables();

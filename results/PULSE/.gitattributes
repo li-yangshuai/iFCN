@@ -1,0 +1,5 @@
+# Preserve the archived bytes used by layouts.tsv on every platform.
+*.qll -text
+*.xml -text
+*.tsv text eol=lf
+*.json text eol=lf

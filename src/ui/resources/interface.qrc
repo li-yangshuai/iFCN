@@ -10,6 +10,7 @@
     <file>translations/editor.json</file>
     <file>translations/layout.json</file>
     <file>translations/waveform.json</file>
+    <file>translations/molecular.json</file>
     <file>translations/dialogs.json</file>
   </qresource>
 </RCC>

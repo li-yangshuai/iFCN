@@ -1,3 +1,4 @@
+#include "ui/mainwindow/WorkbenchIcons.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/UiScale.h"
 #include "ui/widgets/PreferencesDialog.h"
@@ -5,7 +6,9 @@
 #include "ui/widgets/CircuitSchematicView.h"
 #include <QApplication>
 #include <QButtonGroup>
+#include <QDialog>
 #include <QDockWidget>
+#include <QFileInfo>
 #include <QMenu>
 #include <QLineEdit>
 #include <QAbstractItemView>
@@ -130,10 +133,10 @@ void panelIcon(QAction *action, const char *path)
 }
 }
 
-void MainWindow::createAppearanceControls()
+void WorkbenchIcons::files(QAction *newAction, QAction *openAction, QAction *saveAction)
 {
     using namespace UiScale;
-    onChanged(this, [this] {
+    onChanged(newAction, [=] {
         const int size = px(toolIconSize);
         const QString blue = isDark() ? "#82baff" : "#3874bd";
         newAction->setIcon(svgIcon(QStringLiteral(
@@ -151,6 +154,17 @@ void MainWindow::createAppearanceControls()
             "<path fill='none' stroke='%1' d='M13 4v3M9 16h6'/>")
             .arg(blue, isDark() ? "#243651" : "#fff"), size));
     });
+}
+
+void WorkbenchIcons::line(QAction *action, const char *path)
+{
+    icon(action, path);
+}
+
+void MainWindow::createAppearanceControls()
+{
+    using namespace UiScale;
+    WorkbenchIcons::files(newAction, openAction, saveAction);
     icon(copyAction, "M9 8h12v14H9zM6 16H3V2h12v3");
     icon(cutAction, "M9 7a3 3 0 1 1-6 0a3 3 0 1 1 6 0M9 17a3 3 0 1 1-6 0a3 3 0 1 1 6 0M9 8l12 11M9 16L21 5");
     icon(pasteAction, "M9 5H5v17h14V5h-4M9 2h6v5H9zM9 12h6m-6 4h4");
@@ -172,13 +186,6 @@ void MainWindow::createAppearanceControls()
         dragModeButton->setIcon(symbol("M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4", size));
     });
 
-    auto *preferences = fileMenu->addAction(tr("Preferences…"));
-    preferences->setObjectName("preferences");
-    preferences->setToolTip(tr("Change the theme, language, interface zoom and visible panels"));
-    preferences->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    preferences->setMenuRole(QAction::PreferencesRole);
-    preferences->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma));
-    addAction(preferences);
     auto *panels = viewMenu->addMenu(tr("Appearance"));
     panels->setObjectName("appearanceMenu");
     viewMenu->addSeparator();
@@ -315,12 +322,9 @@ void MainWindow::createAppearanceControls()
     auto *space = new QWidget;
     space->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     activity->addWidget(space);
+    auto *preferences = PreferencesDialog::addToEditMenu(this, editMenu, panelActions);
     panelIcon(preferences, "M3 6h4m5 0h9M3 12h10m5 0h3M3 18h4m5 0h9M7 4h5v4H7zM13 10h5v4h-5zM7 16h5v4H7z");
     activity->addAction(preferences);
-    connect(preferences, &QAction::triggered, this, [this] {
-        PreferencesDialog dialog(this, panelActions);
-        dialog.exec();
-    });
 
     clockComboBox->setMinimumContentsLength(8);
     connect(splitter, &QSplitter::splitterMoved, this, [this](int, int index) {
@@ -341,11 +345,42 @@ void MainWindow::createAppearanceControls()
     circuitSchematicDock->installEventFilter(this);
     for (auto *dock : {circuitSchematicDock, phaseCodecDock, layoutInfoDock, structure3DDock})
         connect(dock, &QDockWidget::visibilityChanged, this, &MainWindow::requestInspectorFit);
-    UiScale::onChanged(this, [this] {
+    const auto refreshWorkspaceStyle = [this] {
         // Applying the application stylesheet can reset explicit control fonts
         // after a synchronous resize has already consumed the new zoom.
         if (isVisible() || workspaceWidth >= 0) adaptWorkspace(true);
         view->viewport()->update();
+    };
+    UiScale::onChanged(this, refreshWorkspaceStyle);
+    UiScale::onLanguageChanged(this, [this, refreshWorkspaceStyle] {
+        // Relabel the existing rows in place. Selecting a phase would edit the design.
+        {
+            const QSignalBlocker block(clockComboBox);
+            for (int i = 0; i < clockComboBox->count(); ++i) {
+                const int phase = clockComboBox->itemData(i).toInt();
+                clockComboBox->setItemText(i, phase < 0 ? tr("Unassigned") : tr("Phase %1").arg(phase));
+            }
+        }
+        for (auto *action : panelActions)
+            action->setToolTip(tr("Show or hide %1").arg(action->text()));
+        for (auto *action : {newAction, openAction, saveAction, saveAsAction, copyAction, cutAction,
+                             pasteAction, deleteAction, undoAction, redoAction}) {
+            const auto key = action->shortcut().toString(QKeySequence::NativeText);
+            action->setToolTip(key.isEmpty() ? action->statusTip() : action->statusTip() + " (" + key + ")");
+        }
+        if (!verilogSourceFilePath.isEmpty()) {
+            const auto title = tr("Verilog Source - %1").arg(QFileInfo(verilogSourceFilePath).fileName());
+            verilogSourceDock->setWindowTitle(title);
+            if (verilogSourceFloatWindow) verilogSourceFloatWindow->setWindowTitle(title);
+        }
+        if (!gateLevelMapping->circuitName.trimmed().isEmpty()) {
+            const auto title = tr("Circuit Structure - %1").arg(gateLevelMapping->circuitName);
+            circuitSchematicDock->setWindowTitle(title);
+            if (circuitSchematicFloatWindow) circuitSchematicFloatWindow->setWindowTitle(title);
+        }
+        customStatusBar->setCanvasScale(view->transform().m11());
+        // Recompute compact toolbar labels and widths after the phase names have changed.
+        refreshWorkspaceStyle();
     });
 }
 
@@ -462,6 +497,13 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         for (auto *button : clockSchemeGroup->buttons()) {
             button->setIconSize(QSize(tile(39), tile(39)));
         }
+        // Give each site in a 5 × 5 tile the same whole-pixel pitch.
+        const int tileSide = 5 * qBound(6, tile(9), 10);
+        for (auto *button : tileGroup->buttons())
+            button->setIconSize(QSize(tileSide, tileSide));
+        const int rotateSide = qMax(14, tile(16));
+        tileRotate->setIconSize(QSize(rotateSide, rotateSide));
+        tileRotate->setIcon(symbol("M20 4v6h-6M20 10a8.5 8.5 0 1 0-2 8", rotateSide));
         splitter->setHandleWidth(qMax(4, px(5)));
         verilogSourceDock->setMinimumWidth(px(160));
         auto *zoomButton = customStatusBar->findChild<QToolButton *>("windowZoom");
@@ -474,7 +516,6 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
     // At very small logical resolutions leave the commands and shortcuts
     // in their menus. Keep the placement and clock tools inline.
     const bool minimal = width() < 480;
-    const bool showFiles = width() >= 620;
     const bool minimalChanged = minimal != (previousSize.width() < 480);
     if (rescaled || minimalChanged) {
         // On very small logical displays even a single inspector has to
@@ -499,11 +540,6 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
                 if (workspaceTool->widgetForAction(action) == layerComboBox)
                     workspaceTool->insertActions(action, layers);
         }
-    }
-    if (showFiles != workspaceTool->actions().contains(newAction)) {
-        const QList<QAction *> files{newAction, openAction, saveAction};
-        if (showFiles) workspaceTool->insertActions(workspaceTool->actions().first(), files);
-        else for (auto *action : files) workspaceTool->removeAction(action);
     }
     const bool compact = toolbarRoom < 1450 || compactControls(size());
     const bool dense = toolbarRoom < 900 || width() < 800;
@@ -632,7 +668,4 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
     if (!fits()) labels({workspaceEncodeButton, workspaceStructureButton}, false);
     if (!fits()) ioContractionCheckBox->setText(QStringLiteral("I/O"));
     if (!fits()) placeRouteButton->setText(tr("P&&R"));
-    if (showFiles && !fits()) {
-        for (auto *action : {newAction, openAction, saveAction}) workspaceTool->removeAction(action);
-    }
 }

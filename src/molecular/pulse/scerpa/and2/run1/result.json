@@ -1,0 +1,177 @@
+{
+  "state": "completed",
+  "expected_steps": 120,
+  "logged_steps": 120,
+  "molecules": 92,
+  "affinity": 2,
+  "warnings": [],
+  "start_utc": "2026-12-18T13:53:12+00:00",
+  "voltage_rows": 120,
+  "logged_s": 4864.437049,
+  "clock_ok": true,
+  "vs_cpp": {
+    "full": {
+      "voltage_count": 11040,
+      "max_V": 3.8836355355093e-06,
+      "rms_V": 6.147992953453274e-07,
+      "max_probe_V": 1.8707343723278758e-06,
+      "max_hold_V": 2.8395868195696394e-07,
+      "hold_matches": 8,
+      "hold_count": 8,
+      "native_6sig_agreement": 7602
+    },
+    "adaptive": {
+      "voltage_count": 11040,
+      "max_V": 0.00014514041627972096,
+      "rms_V": 1.2776924946851466e-05,
+      "max_probe_V": 2.559842949047264e-05,
+      "max_hold_V": 3.9003642055002175e-07,
+      "hold_matches": 8,
+      "hold_count": 8,
+      "native_6sig_agreement": 3061
+    }
+  },
+  "vs_adapters": {
+    "vectorized": [
+      {
+        "trial": 1,
+        "table_sha256": "c810214ff4049a88457a10cb1fd76586847b29d94b3ae8f6f2e309bc097e37eb",
+        "solver_s": 8.00392326,
+        "wall_s": 10.659412532000715,
+        "clock_ok": true,
+        "comparison": {
+          "voltage_count": 11040,
+          "max_V": 4.998591545124498e-07,
+          "rms_V": 2.1528692267786604e-07,
+          "max_probe_V": 4.2869880934048865e-07,
+          "max_hold_V": 2.514904275940921e-07,
+          "hold_matches": 8,
+          "hold_count": 8,
+          "native_6sig_agreement": 11040
+        }
+      },
+      {
+        "trial": 2,
+        "table_sha256": "fb922498f41850624dce74168a8c65b72c5b32d5be7a29eb5165b5b66bacf598",
+        "solver_s": 7.85661863,
+        "wall_s": 10.341741577998619,
+        "clock_ok": true,
+        "comparison": {
+          "voltage_count": 11040,
+          "max_V": 4.998591545124498e-07,
+          "rms_V": 2.1528692267786604e-07,
+          "max_probe_V": 4.2869880934048865e-07,
+          "max_hold_V": 2.514904275940921e-07,
+          "hold_matches": 8,
+          "hold_count": 8,
+          "native_6sig_agreement": 11040
+        }
+      },
+      {
+        "trial": 3,
+        "table_sha256": "66e8e00e81d5e2d54ea581c8d952f07bc88e9c907560a19fd8475155bdc1573b",
+        "solver_s": 7.2208372,
+        "wall_s": 11.220374000000447,
+        "clock_ok": true,
+        "comparison": {
+          "voltage_count": 11040,
+          "max_V": 4.998591545124498e-07,
+          "rms_V": 2.1528692267786604e-07,
+          "max_probe_V": 4.2869880934048865e-07,
+          "max_hold_V": 2.514904275940921e-07,
+          "hold_matches": 8,
+          "hold_count": 8,
+          "native_6sig_agreement": 11040
+        }
+      }
+    ],
+    "lattice": [
+      {
+        "trial": 1,
+        "table_sha256": "711f2498758e0d7acafa03aee16ab476a176ac7b0c3c180c12fbf3c99755748a",
+        "solver_s": 8.61520754,
+        "wall_s": 13.517465296001319,
+        "clock_ok": true,
+        "comparison": {
+          "voltage_count": 11040,
+          "max_V": 4.998591545124498e-07,
+          "rms_V": 2.1528692267501768e-07,
+          "max_probe_V": 4.286988092849775e-07,
+          "max_hold_V": 2.5149042781613673e-07,
+          "hold_matches": 8,
+          "hold_count": 8,
+          "native_6sig_agreement": 11040
+        }
+      },
+      {
+        "trial": 2,
+        "table_sha256": "8fcc55b8c6c9fc4d8065fcd5f5af4b4e07c06a06749fe11ef786909135ea066d",
+        "solver_s": 8.15127589,
+        "wall_s": 12.325329068997235,
+        "clock_ok": true,
+        "comparison": {
+          "voltage_count": 11040,
+          "max_V": 4.998591545124498e-07,
+          "rms_V": 2.1528692267501768e-07,
+          "max_probe_V": 4.286988092849775e-07,
+          "max_hold_V": 2.5149042781613673e-07,
+          "hold_matches": 8,
+          "hold_count": 8,
+          "native_6sig_agreement": 11040
+        }
+      },
+      {
+        "trial": 3,
+        "table_sha256": "d85b8f465033d4eacfad2ef246ccda5d23d08ca554883f6ed55e51d6b31e3c4c",
+        "solver_s": 4.42777444,
+        "wall_s": 6.963600140999915,
+        "clock_ok": true,
+        "comparison": {
+          "voltage_count": 11040,
+          "max_V": 4.998591545124498e-07,
+          "rms_V": 2.1528692267501768e-07,
+          "max_probe_V": 4.286988092849775e-07,
+          "max_hold_V": 2.5149042781613673e-07,
+          "hold_matches": 8,
+          "hold_count": 8,
+          "native_6sig_agreement": 11040
+        }
+      }
+    ]
+  },
+  "end_utc": "2026-12-18T15:14:18.248033+00:00",
+  "solver_s": 4864.436119,
+  "wall_s": 4865.0,
+  "peak_rss_KiB": 56832,
+  "expected": "0001",
+  "observed": "0001",
+  "holds_1based": [
+    36,
+    64,
+    92,
+    120
+  ],
+  "sampled_V": [
+    [
+      -0.46106400000000003,
+      -0.4599445
+    ],
+    [
+      -0.4610885,
+      -0.459958
+    ],
+    [
+      -0.46112149999999996,
+      -0.46015
+    ],
+    [
+      0.4601505,
+      0.4611185
+    ]
+  ],
+  "samples": 8,
+  "table_sha256": "5b7e838eaac1fb2f16016970ab40882005588dfb96a4624529375d6337a59537",
+  "octave": "8.4.0",
+  "scerpa_version": "4",
+  "native_logic_pass": true
+}

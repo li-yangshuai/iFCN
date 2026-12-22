@@ -8,13 +8,11 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QSettings>
 #include <QStackedLayout>
 #include <QStyle>
 #include <QTabBar>
 
 namespace {
-const QString recentKey = QStringLiteral("recent/designs");
 constexpr int recentCount = 3;
 
 // Selection guidance only. A layout may add wire nodes or simplify a
@@ -55,13 +53,6 @@ MethodGuide methodGuide(LayoutMethod method)
                 example(32), QObject::tr("REV / togglebank16_revision has 16 register boundaries.")};
     }
     return {};
-}
-
-bool canOpen(const QFileInfo &file)
-{
-    const auto suffix = file.suffix().toLower();
-    return (suffix == "ifcn" || suffix == "qca" || DesignFile::isVerilog(file.fileName()))
-        && file.isFile() && file.isReadable();
 }
 
 // Use fixed column proportions so paths cannot push the launcher off-screen.
@@ -153,7 +144,7 @@ QCADView::StartPanel::StartPanel(QCADView *view) : QScrollArea(view->viewport())
     auto *title = new QLabel(QStringLiteral("iFCN"), welcome);
     title->setObjectName("startTitle");
     heading->addWidget(title);
-    subtitle = new QLabel(tr("FCN/QCA Layout Designer"), welcome);
+    subtitle = new QLabel(tr("FCN · QCA Layout Designer"), welcome);
     subtitle->setObjectName("startSubtitle");
     heading->addWidget(subtitle);
     heading->addStretch(1);
@@ -168,12 +159,12 @@ QCADView::StartPanel::StartPanel(QCADView *view) : QScrollArea(view->viewport())
         connect(button, &QPushButton::clicked, view, signal);
         actions->addWidget(button, 1);
     };
-    launch("newDesign", tr("New Design"), tr("Place QCA cells by hand on a blank canvas."), &QCADView::manualRequested);
+    launch("newDesign", tr("New QCA Layout"), tr("Place QCA cells by hand on a blank canvas."), &QCADView::manualRequested);
     launch("openDesign", tr("Open Design…"), tr("Open a layout (.ifcn or .qca) or a source file (.v or .sv)."), &QCADView::openRequested);
     launch("importVerilog", tr("Import Verilog…"), tr("Load a .v or .sv file and choose a placement and routing algorithm."), &QCADView::importRequested);
     home->addLayout(actions);
 
-    auto *recentTitle = new QLabel(tr("Recent Designs"), welcome);
+    auto *recentTitle = new QLabel(tr("Recent FCN Designs"), welcome);
     recentTitle->setObjectName("recentTitle");
     recentTitle->setIndent(0);
     home->addWidget(recentTitle);
@@ -231,18 +222,25 @@ QCADView::StartPanel::StartPanel(QCADView *view) : QScrollArea(view->viewport())
         for (const LayoutMethod method : methods) {
             QPushButton *choice = LayoutMethods::button(method, page);
             choice->setObjectName("startChoice");
-            const auto guide = methodGuide(method);
             auto *use = choice->findChild<QLabel *>("methodHint");
-            use->setText(guide.use);
-            auto *shape = new QLabel(guide.layout, choice);
+            auto *shape = new QLabel(choice);
             shape->setObjectName("methodLayout");
-            auto *nodes = new QLabel(guide.scale, choice);
+            auto *nodes = new QLabel(choice);
             nodes->setObjectName("methodScale");
             for (auto *label : {shape, nodes}) label->setAttribute(Qt::WA_TransparentForMouseEvents);
-            QString tip = choice->toolTip();
-            if (!guide.detail.isEmpty()) tip += "\n\n" + guide.detail;
-            choice->setToolTip(tip);
-            choice->setAccessibleDescription(guide.use + ". " + guide.layout + ". " + nodes->text() + ". " + tip);
+            const auto refreshGuide = [choice, method, use, shape, nodes] {
+                const auto guide = methodGuide(method);
+                use->setText(guide.use);
+                shape->setText(guide.layout);
+                nodes->setText(guide.scale);
+                QString tip = LayoutMethods::description(method);
+                if (method == LayoutMethod::Irregular) tip.prepend(LayoutMethods::title(method) + '\n');
+                if (!guide.detail.isEmpty()) tip += "\n\n" + guide.detail;
+                choice->setToolTip(tip);
+                choice->setAccessibleDescription(guide.use + ". " + guide.layout + ". " + guide.scale + ". " + tip);
+            };
+            refreshGuide();
+            UiScale::onLanguageChanged(choice, refreshGuide);
             choices.append(choice);
             rows->addWidget(choice);
             connect(choice, &QPushButton::clicked, view, [view, method] { emit view->layoutRequested(method); });
@@ -262,6 +260,10 @@ QCADView::StartPanel::StartPanel(QCADView *view) : QScrollArea(view->viewport())
     connect(family, &QTabBar::currentChanged, families, &QStackedLayout::setCurrentIndex);
     connect(family, &QTabBar::currentChanged, this, &StartPanel::reflow);
     setWidget(content);
+    UiScale::onLanguageChanged(this, [this] {
+        guideMode = -1; // Re-measure translated columns even when the window size is unchanged.
+        if (isVisible()) reflow();
+    });
 }
 
 void QCADView::StartPanel::showEvent(QShowEvent *event)
@@ -274,8 +276,8 @@ void QCADView::StartPanel::showEvent(QShowEvent *event)
 void QCADView::StartPanel::refreshRecentDesigns()
 {
     int count = 0;
-    for (const auto &path : UiScale::settings().value(recentKey).toStringList()) {
-        if (!canOpen(QFileInfo(path))) continue;
+    for (const auto &path : DesignFile::recentDesigns()) {
+        if (DesignFile::isMolecular(path)) continue;
         recent.at(count++)->setPath(path);
         if (count == recentCount) break;
     }
@@ -473,10 +475,5 @@ void QCADView::refreshRecentDesigns()
 
 void QCADView::rememberDesign(const QString &path)
 {
-    const QFileInfo file(path);
-    if (!canOpen(file)) return;
-    auto paths = UiScale::settings().value(recentKey).toStringList();
-    paths.removeAll(file.absoluteFilePath());
-    paths.prepend(file.absoluteFilePath());
-    UiScale::settings().setValue(recentKey, QStringList(paths.mid(0, recentCount)));
+    DesignFile::remember(path);
 }

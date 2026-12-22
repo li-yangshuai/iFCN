@@ -2,7 +2,11 @@
 
 Use **File → Open** to load a layout from [results](../results/). Try [XOR2](../results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn) or [Toggle FF](../results/Sequential/01-Register-Cut/RTL/toggle_ff/Register-Cut__RTL__toggle_ff.ifcn).
 
-Start a manual layout with **New Design** or load source with **Import Verilog**. Select **Verilog Source** in the left sidebar to open the editor. Drag file tabs to reorder them, or press Ctrl+Tab to switch designs.
+The Start page lets you choose **FCN** or **MolFCN**. Each project opens in a separate tab. Use **File → Start Page** or **Ctrl+Alt+Home** to return. Under MolFCN, choose **New MolFCN Design** for the SIM(7) library or **2×2 Switch** for a populated circuit.
+
+## FCN
+
+Under FCN, start a manual layout with **QCA Canvas** or load source with **Import Verilog**. Select **Verilog Source** in the left sidebar to open the editor. Drag file tabs to reorder them, or press Ctrl+Tab to switch designs.
 
 Use **Pan** to move the canvas and **Fit** to see the entire layout. **View → Reset Workspace Layout** restores the default panels.
 
@@ -32,7 +36,32 @@ Selecting **2DDWave** under **Heuristic (GA+A\*)** keeps the genetic algorithm a
 
 In **Energy Analysis**, use **Bath energy** or **Residual** to change the per-cycle plot. Select a bar or a point to locate its row. **Open waveform** switches to the signals from that run. **Back to energy** restores the chart or heatmap. Ctrl+S saves the active chart or heatmap as PNG, PDF or SVG. The chart uses vector graphics in PDF and SVG. The heatmap keeps its original pixel resolution.
 
-In **Help → Research Timeline…**, select a method to see the authors, contribution, paper and available source code. The newest work appears first. On narrow screens, use the drop-down above the list. **Help → Contact Us…** opens bug and feature request drafts on GitHub.
+## MolFCN
+
+Use **File → Open** to load a [PULSE example](../results/PULSE/) or place a gate with **New MolFCN Design**. A QLL file stores geometry and clock phases. Save a `.molfcn` project to keep the input vectors and simulation settings as well. On the **2×2 Switch**, **Simulation → Digital Verification…** lets you try routing configurations without any molecular data.
+
+### Set up the model
+
+PULSE is iFCN’s molecular circuit solver. Both PULSE and the native DB17 solver read charge tables from [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip), a separate simulator developed at Politecnico di Torino. Extract the archive and choose its root directory containing `Database/17.ideal_zwitterionic` under **File → Molecular Models…**. You can also set `IFCN_SCERPA_ROOT` before launching iFCN.
+
+Desktop packages include the `ifcn_pulse` CPU library linked against double-precision FFTW 3. Windows includes Python and NumPy. Ubuntu installs the dependencies through `apt`. On macOS, install Python 3.10 or newer with NumPy and set `IFCN_MOLECULAR_PYTHON` to that interpreter’s absolute path. See the [installation guide](../README.en.md#run-pulse) for optional CUDA support on Linux.
+
+### Run and compare
+
+- **Simulation → Molecular Simulation…** (`F5`) opens the native DB17 solver. Set the inputs, output load and hold step. One cycle contains 28 quasi-static steps.
+- **Simulation → PULSE Simulation (CPU/GPU)…** runs PULSE on the current design or a preset. Try AND2 with the CPU first. Inspect **Valid Outputs** to see decoded samples or **Full Trace** for the entire run.
+- **Simulation → PULSE vs. SCERPA 4…** runs PULSE with the same preset inputs as the stored SCERPA 4 traces for Wire, INV, AND2 and NAND2. Choose **Rerun SCERPA 4** on Linux to recompute the reference with GNU Octave 8.4.0 and the full SCERPA revision linked above. Use `IFCN_OCTAVE` if `octave-cli` is outside `PATH`. Export the traces and differences to CSV for analysis.
+- For C17 or an adder, select **Internal FFT diagnostics** to use the full-field FFT calculation as the reference.
+
+## Help and updates
+
+In **Help → Research Timeline…**, select a method to see the authors, contribution, paper and available source code. Use the SCERPA entries to copy citations for [Ardesi et al., TCAD 2020](https://doi.org/10.1109/TCAD.2019.2960360), [Ardesi et al., TVLSI 2021](https://doi.org/10.1109/TVLSI.2020.3045198) and the [DB17 model, Electronics 2022](https://doi.org/10.3390/electronics11020276).
+
+By default, iFCN checks GitHub for stable releases at startup at most once in 24 hours. A newer release opens a notification and lets you decide when to download it. Disable this check in **Edit → Preferences… → Updates** or check on demand with **Help → Check for Updates…**.
+
+Open **Help → Contact Us…** to email Yangshuai Li (李杨帅) at [2023010123@mail.hfut.edu.cn](mailto:2023010123@mail.hfut.edu.cn), copy the address or draft a public issue on GitHub.
+
+## Screenshots
 
 | View | Screenshot |
 | --- | --- |

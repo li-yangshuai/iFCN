@@ -470,12 +470,14 @@ namespace x3 = boost::spirit::x3;
     }
 
     namespace detail {
-        class LayerObjectVisitor : public boost::static_visitor<> {
+        class LayerObjectVisitor : public boost::static_visitor<bool> {
         public:
             explicit LayerObjectVisitor(QCALayer &layer) : layer{layer} {
             }
 
-            void operator()(const QCADCellRawData &raw_data) {
+            bool operator()(const QCADCellRawData &raw_data) {
+                if (raw_data.num_dots != 4 || raw_data.cell_dots.size() != 4)
+                    return false;
                 auto &cell = layer.cells.emplace_back();
 
                 //cell property
@@ -500,9 +502,19 @@ namespace x3 = boost::spirit::x3;
                     spin(     dots(cell)[i]) = raw_data.cell_dots[i].spin;
                     potential(dots(cell)[i]) = raw_data.cell_dots[i].potential;
                 }
+
+                // Older iFCN GUI exports carried the fixed value only in the label.
+                // Never replace actual dot charges from another designer.
+                if (cell.function == FCNCellFunction::FIXED &&
+                    (cell.name == "-1.00" || cell.name == "1.00") &&
+                    std::all_of(cell.dots.begin(), cell.dots.end(),
+                                [](const QCADot &dot) { return dot.charge == 0.0; })) {
+                    update_cell_polarization(cell, cell.name == "1.00" ? 1.0 : -1.0);
+                }
+                return true;
             }
-            void operator()(const QCADLabelRawData     &raw_data) {(void)raw_data;};
-            void operator()(const QCADSubstrateRawData &raw_data) {(void)raw_data;};
+            bool operator()(const QCADLabelRawData &) { return true; }
+            bool operator()(const QCADSubstrateRawData &) { return true; }
         private:
             QCALayer &layer;
         };
@@ -549,7 +561,7 @@ namespace x3 = boost::spirit::x3;
 
             detail::LayerObjectVisitor layer_visitor(layer);
             for( const auto &obj : raw_data.layers[i].objects ) {
-                boost::apply_visitor(layer_visitor, obj);
+                if (!boost::apply_visitor(layer_visitor, obj)) return false;
             }
         }
         //

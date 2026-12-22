@@ -29,26 +29,18 @@ const QColor headerColor("#202936");
 const QColor headingInk("#e7edf6");
 const QColor mutedInk("#b4c2d5");
 
-QString groupName(Kind kind)
-{
-    switch (kind) {
-    case Kind::Input: return QObject::tr("Inputs");
-    case Kind::Output: return QObject::tr("Outputs");
-    case Kind::Clock: return QObject::tr("Clocks [J]");
-    default: return QObject::tr("Other");
-    }
-}
-
-bool isPolarization(Kind kind) { return kind == Kind::Input || kind == Kind::Output; }
+bool isLogicSignal(Kind kind) { return kind == Kind::Input || kind == Kind::Output; }
 int level(double value) { return value >= 0.5 ? 1 : value <= -0.5 ? 0 : -1; }
 
 QString displayValue(const WaveformTrace &trace, double value, bool logic)
 {
-    if (logic && isPolarization(trace.kind)) {
+    if (logic && isLogicSignal(trace.kind)) {
         const int state = level(value);
         return state < 0 ? QStringLiteral("X") : QString::number(state);
     }
     if (trace.kind == Kind::Clock) return QString::number(value, 'e', 3);
+    if (trace.kind == Kind::Voltage && value != 0. && std::abs(value) < 0.0001)
+        return QString::number(value, 'e', 3);
     if (std::abs(value) > 9999) return QString::number(value, 'g', 5);
     return QString::number(std::abs(value) < 0.00005 ? 0.0 : value, 'f', 4);
 }
@@ -134,7 +126,7 @@ void PlotWidget::rebuild()
     nameWidth = 0;
     int groups = 0, traces = 0;
     bool selected = false;
-    for (Kind kind : {Kind::Input, Kind::Output, Kind::Clock, Kind::Other}) {
+    for (Kind kind : {Kind::Input, Kind::Output, Kind::Clock, Kind::Voltage, Kind::Other}) {
         const int header = rows.size();
         for (int i = 0; i < capture.traces.size(); ++i) {
             const auto &signal = capture.traces.at(i);
@@ -163,7 +155,7 @@ void PlotWidget::rebuild()
         row.y = contentHeight;
         if (row.trace >= 0) {
             if (current < 0) current = row.trace;
-            row.height = logic && isPolarization(row.kind) ? logicHeight : trackHeight;
+            row.height = logic && isLogicSignal(row.kind) ? logicHeight : trackHeight;
         }
         contentHeight += row.height;
     }
@@ -229,10 +221,12 @@ QString PlotWidget::selectionText() const
     if (current < 0)
         return filter.isEmpty() ? tr("No signals selected") : tr("No matching signals");
     const auto &trace = capture.traces[current];
-    const QString unit = trace.kind == Kind::Clock ? " J" : "";
-    QString text = tr("%1    Min %2    Max %3").arg(trace.name, displayValue(trace, trace.minimum, false) + unit,
-                                                            displayValue(trace, trace.maximum, false) + unit);
-    if (logic && isPolarization(trace.kind)) text += tr("    X between −0.5 and +0.5");
+    const QString unit = trace.unitSuffix();
+    QString text = tr("%1    Min %2    Max %3").arg(trace.name, displayValue(trace, trace.minimum, logic && capture.molecular) + unit,
+                                                            displayValue(trace, trace.maximum, logic && capture.molecular) + unit);
+    if (capture.molecular && trace.kind == Kind::Output)
+        text += tr("    X means no valid two-lane sample");
+    else if (!capture.molecular && logic && isLogicSignal(trace.kind)) text += tr("    X between −0.5 and +0.5");
     return text;
 }
 
@@ -306,7 +300,7 @@ void PlotWidget::jumpEdge(int direction)
     const double mid = (trace.minimum + trace.maximum) / 2;
     const auto stateAt = [&](int sample) {
         const double value = trace.values[sample];
-        return isPolarization(trace.kind) ? level(value) : int(value >= mid);
+        return isLogicSignal(trace.kind) ? level(value) : int(value >= mid);
     };
     int previous = -1;
     int target = -1;
@@ -355,12 +349,12 @@ const PlotWidget::Row *PlotWidget::rowAt(int y) const
 
 void PlotWidget::drawTrace(QPainter &p, const WaveformTrace &trace, const QRect &rect) const
 {
-    const bool digital = logic && isPolarization(trace.kind);
+    const bool digital = logic && isLogicSignal(trace.kind);
     const int span = qMax(1, last - first);
     const auto x = [&](int i) { return rect.left() + double(i - first) * rect.width() / span; };
     const double extent = qMax(1., qMax(std::abs(trace.minimum), std::abs(trace.maximum)));
-    const double low = isPolarization(trace.kind) ? -extent : trace.minimum;
-    const double high = isPolarization(trace.kind) ? extent : trace.maximum;
+    const double low = isLogicSignal(trace.kind) ? -extent : trace.minimum;
+    const double high = isLogicSignal(trace.kind) ? extent : trace.maximum;
     const auto y = [&](double value) {
         if (low == high) return rect.center().y() + 0.;
         return rect.top() + (high - value) / (high - low) * rect.height();
@@ -453,10 +447,13 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
     int previousRight = split + 1;
     p.setFont(valueFont);
     const int tickHeight = qMax(valueHeight, px(17));
-    const auto indexTitle = tr("Sample index");
+    const auto indexTitle = capture.molecular ? tr("Step (0-based)") : tr("Sample index");
     const int titleWidth = p.fontMetrics().horizontalAdvance(indexTitle);
     if ((ax < 0 || ax > origin + titleWidth + px(12)) && (bx < 0 || bx > origin + titleWidth + px(12)))
         text({origin + px(3), px(2), titleWidth + 1, tickHeight}, mutedInk, indexTitle);
+    else if (capture.molecular && pixels > 2*titleWidth + px(90)
+             && qMax(ax,bx) < width - titleWidth - px(90))
+        text({width - titleWidth - rightInset, px(2), titleWidth + 1, tickHeight}, mutedInk, indexTitle);
     for (qint64 tick = first / step * step; tick <= last; tick += step) {
         const double x = xFor(int(tick), width);
         p.setPen(mutedInk);
@@ -502,7 +499,7 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
                 p.drawPolygon(QPolygon({{px(8),middle-px(4)},{px(13),middle},{px(8),middle+px(4)}}));
             else p.drawPolygon(QPolygon({{px(6),middle-px(2)},{px(14),middle-px(2)},{px(10),middle+px(3)}}));
             p.setFont(heading);
-            const auto name = tr("%1 (%2)").arg(groupName(row.kind)).arg(row.count);
+            const auto name = tr("%1 (%2)").arg(capture.groupName(row.kind)).arg(row.count);
             text({px(22),top,split-px(26),h}, headingInk,
                  p.fontMetrics().elidedText(name, Qt::ElideRight, split-px(26)));
             continue;
@@ -525,6 +522,8 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
         if (row.kind == Kind::Clock) {
             p.drawPolyline(QPolygon({{px(20),middle+px(4)}, {px(23),middle+px(4)}, {px(23),middle-px(4)},
                                      {px(29),middle-px(4)}, {px(29),middle+px(4)}, {px(32),middle+px(4)}}));
+        } else if (row.kind == Kind::Voltage) {
+            p.drawPolyline(QPolygon({{px(20),middle},{px(23),middle-px(4)},{px(29),middle+px(4)},{px(32),middle}}));
         } else {
             const int dir = row.kind == Kind::Output ? -1 : 1;
             p.drawLine(px(20),middle,px(32),middle);
@@ -799,9 +798,9 @@ bool PlotWidget::viewportEvent(QEvent *event)
         if (row && row->trace >= 0) {
             const auto &trace = capture.traces.at(row->trace);
             const int index = help->x() > divider(viewport()->width()) ? sampleAt(help->x()) : a;
-            const auto unit = trace.kind == Kind::Clock ? QStringLiteral(" J") : QString();
-            QToolTip::showText(help->globalPos(), tr("%1  ·  Sample %2\n%3%4")
-                .arg(trace.name).arg(index).arg(QString::number(trace.values[index], 'g', 10), unit), viewport());
+            const auto pattern = capture.molecular ? tr("%1  ·  Step %2\n%3") : tr("%1  ·  Sample %2\n%3");
+            QToolTip::showText(help->globalPos(), pattern.arg(trace.name).arg(index)
+                .arg(trace.measurement(trace.values[index], 10, capture.molecular && logic)), viewport());
         } else QToolTip::hideText();
         return true;
     }

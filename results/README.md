@@ -1,5 +1,13 @@
 # iFCN circuit results
 
+## PULSE molecular circuits
+
+[Table I · Eight layouts compared with SCERPA](PULSE/table_I/) · [Readout voltages](PULSE/table_I/readouts.tsv)
+
+[Layouts by figure and table](PULSE/README.md) · [Searchable file index](PULSE/layouts.tsv) · [Input sequences](PULSE/stimuli.json)
+
+## QCA circuit results
+
 | Circuit | Method | Layouts | No layout | Old layouts with port conflicts | Mapping DRC | Waveform pass |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | Combinational | [GA+A* · USE](Combinational/01-GA-USE/README.md) | 40 | 0 | 1 | 40/40 | 4/4 |

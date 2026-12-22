@@ -1,4 +1,5 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/widgets/AlgorithmReferencesDialog.h"
 #include "ui/widgets/ContactUsDialog.h"
 #include "ui/widgets/UpdateDialog.h"
@@ -92,7 +93,7 @@ void MainWindow::createActions()
     openAction = new QAction(QIcon(QDir::toNativeSeparators(":/open.png")), tr("&Open"), this);
     //openAction->setShortcuts(tr("Ctrl+O"));
     openAction->setShortcuts(QKeySequence::Open);
-    openAction->setStatusTip(tr("Open a layout (.ifcn or .qca) or a source file (.v or .sv)."));
+    openAction->setStatusTip(tr("Open a QCA or molecular design, or a Verilog source file."));
     connect(openAction, &QAction::triggered, this, &MainWindow::slotOpen);
 
     /******** "保存"动作 *********/
@@ -401,12 +402,28 @@ void MainWindow::createMenus()
 {
     /******** "文件"菜单 *********/
     fileMenu = menuBar()->addMenu(tr("&File"));
-    fileMenu->addAction(newAction);
+    auto *newMenu = fileMenu->addMenu(tr("&New"));
+    newAction->setText(tr("FCN · QCA Design"));
+    newMenu->addAction(newAction);
+    const auto openMolecular = [this](const QString &path) {
+        if (tabHost) {
+            tabHost->openMolecularTab(path);
+            return;
+        }
+        auto *host = new TabbedMainWindow;
+        host->setAttribute(Qt::WA_DeleteOnClose);
+        host->openMolecularTab(path);
+        host->show();
+    };
+    newMenu->addAction(tr("MolFCN · SIM(7) Design"), this, [openMolecular] {
+        openMolecular({});
+    }, QKeySequence("Ctrl+Shift+N"))->setObjectName("newMolecularDesign");
+    newMenu->addAction(tr("MolFCN · 2×2 Switch"), this, [openMolecular] {
+        openMolecular(":/molecular/examples/switch_2x2.qll");
+    })->setObjectName("newMolecularSwitch");
     fileMenu->addAction(openAction);
     fileMenu->addAction(saveAction);
     fileMenu->addAction(saveAsAction);
-    
-    fileMenu->addSeparator();
 
     /******** "编辑"菜单 *********/
     editMenu = menuBar()->addMenu(tr("&Edit"));
@@ -502,7 +519,7 @@ void MainWindow::createMenus()
     });
     auto *contact = help->addAction(tr("Contact Us…"));
     contact->setObjectName("contactUs");
-    contact->setStatusTip(tr("Report a bug or suggest a feature on GitHub"));
+    contact->setStatusTip(tr("Email suggestions or open an issue on GitHub"));
     connect(contact, &QAction::triggered, this, [this] {
         ContactUsDialog dialog(this);
         dialog.exec();
@@ -536,10 +553,6 @@ void MainWindow::createToolBars()
     workspaceTool->setFloatable(false);
     workspaceTool->setMovable(false);
     workspaceTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    workspaceTool->addAction(newAction);
-    workspaceTool->addAction(openAction);
-    workspaceTool->addAction(saveAction);
-    workspaceTool->addSeparator();
     workspaceTool->addAction(undoAction);
     workspaceTool->addAction(redoAction);
 

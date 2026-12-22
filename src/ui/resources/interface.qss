@@ -75,6 +75,12 @@ QTabWidget#library QToolButton { padding: 3px 0; min-height: 0; }
 QTabWidget#library QToolButton:checked { border-color: @accent; }
 QTabWidget#library QToolButton:checked:hover { background: #d3deea; }
 QTabWidget#library QToolButton:disabled { background: transparent; border-color: transparent; color: #8b949e; }
+QScrollArea#qcaTiles QFrame#tileDivider { background: #b9c3cf; margin: 0 4px; }
+QScrollArea#qcaTiles QToolButton:hover:!checked { border-color: #b9c3cf; }
+QScrollArea#qcaTiles QToolButton:checked { color: #144d81; border-color: @accent; background: #d9eaff; }
+QScrollArea#qcaTiles QToolButton#tileRotate:!hover:!pressed,
+QScrollArea#qcaTiles QToolButton#tileMirror:!hover:!pressed:!checked { border-color: #b9c3cf; background: #ffffff; }
+QScrollArea#qcaTiles QCheckBox#tilePins { padding: 2px 3px; }
 QGraphicsView, QTextEdit, QPlainTextEdit { border: 0; background: #ffffff; }
 QPlainTextEdit#verilogSourceEditor { padding: 4px 2px; }
 QScrollArea { border: 0; }
@@ -100,6 +106,7 @@ QScrollArea#statusLog { border-top: 1px solid #d3dde8; }
 QLabel#statusMessage { padding: 1px 6px; }
 QProgressBar { border: 1px solid #aeb6c2; background: #e8edf3; text-align: center; }
 QProgressBar::chunk { background: @accent; }
+QDialog#molecularRouteSetup QPushButton:disabled { color: #798597; background: transparent; border-color: #ccd3dc; }
 QDialog#preferencesDialog QGroupBox { font-weight: bold; border: 1px solid #d2d8e1; margin-top: 10px; padding-top: 8px; }
 QDialog#preferencesDialog QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 5px; }
 QLabel#preferenceHint { color: #586679; }

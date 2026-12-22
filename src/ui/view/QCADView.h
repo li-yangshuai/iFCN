@@ -24,7 +24,8 @@ class QCADView : public QGraphicsView
         bool isHighQualityMode() const;
         void setCellGridVisible(bool visible);
         bool isCellGridVisible() const { return cellGridVisible; }
-        void setClockPainting(bool active);
+        void setZonePreview(bool active);
+        void tilePlaced(const QPoint &center);
         void setClockMenuTarget(const QRectF &region);
         void setEmptyStateVisible(bool visible);
         bool isEmptyStateVisible() const;
@@ -65,7 +66,8 @@ class QCADView : public QGraphicsView
         QTransform fittedViewport;
         bool highQualityMode = false;
         bool cellGridVisible = false;
-        bool clockPainting = false;
+        bool zonePreview = false;
+        bool placedHere = false;
         QPoint clockPointer{-1, -1};
         QRectF clockMenuTarget;
         QRectF clockHighlight;

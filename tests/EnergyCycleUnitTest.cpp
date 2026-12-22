@@ -17,6 +17,21 @@ void near(double actual, double expected) {
             "Integrated energy differs from the sum over the expected samples");
 }
 
+void checkFixedCellMerge() {
+    QCADesign design;
+    auto &cells = design.layers.emplace_back().cells;
+    cells.resize(2);
+    cells[1].function = FCNCellFunction::FIXED;
+    update_cell_polarization(cells[1], -1.0);
+    EnergyAnalysisOption options;
+    Algorithm algorithm(options);
+    algorithm.initialize_sample_size();
+    algorithm.initialize_design(design);
+    require(cells.size() == 1 && cells.front().function == FCNCellFunction::FIXED,
+            "Duplicate site lost its fixed cell");
+    near(cells.front().polarization, -1.0);
+}
+
 // Four isolated cells let us inject the same constant rate or distinct pulses
 // on either side of a cycle boundary, independently of the clock waveform.
 void checkWindows(double steps, unsigned measured, bool pulses) {
@@ -93,6 +108,7 @@ void checkWindows(double steps, unsigned measured, bool pulses) {
 
 int main() {
     try {
+        checkFixedCellMerge();
         require(simon::detail::energyPeriodSamples(3e-12, 1e-16) == 30000,
                 "Floating-point rounding inserted a clock sample");
         require(simon::detail::energyPeriodSamples(8.25e-16, 1e-16) == 9,

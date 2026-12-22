@@ -305,7 +305,7 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
     }
     if (rescaled || panelsNeedLayout || libraryChanged || sourceChanged) {
         const int tileScale = qMin(110, scale);
-        // Size both pages together so switching between cells and clocks
+        // Size all pages together so switching between palettes
         // never resizes the canvas. Each column fits its own longest label.
         int twoColumns = 0;
         for (int i = 0; i < toolBox->count(); ++i) {
@@ -314,6 +314,10 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
             const bool scrolls = grid.height() + toolBox->tabBar()->sizeHint().height() > splitter->height();
             twoColumns = qMax(twoColumns, grid.width() + (scrolls ? page->verticalScrollBar()->sizeHint().width() : 0));
         }
+        const auto metrics = toolBox->tabBar()->fontMetrics();
+        const int tabs = metrics.horizontalAdvance(tr("Cells")) + metrics.horizontalAdvance(tr("Tiles"))
+                         + metrics.horizontalAdvance(tr("Clocks")) + 30;
+        twoColumns = qMax(twoColumns, tabs);
         toolBox->setMinimumWidth(twoColumns);
         const int target = libraryWidth ? UiScale::px(libraryWidth, tileScale) : twoColumns;
         const int library = qMin(target, qRound(width() * 0.28));

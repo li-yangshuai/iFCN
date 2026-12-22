@@ -484,6 +484,20 @@ namespace simon {
     GEN_ACCESSING_API(QCACell, extrinsics)
     GEN_ACCESSING_API(QCACell, cellMode)
 
+    // The two diagonals are dots 0/2 and 1/3 in QCADesigner order.
+    inline constexpr std::array<double, 4> polarization_charges(double polarization) {
+        const double delta = constants::HALF_QCHARGE * polarization;
+        const double a = constants::HALF_QCHARGE + delta;
+        const double b = constants::HALF_QCHARGE - delta;
+        return {a, b, a, b};
+    }
+
+    inline void update_cell_polarization(QCACell &cell, double value) {
+        const auto charges = polarization_charges(value);
+        for (std::size_t i = 0; i < charges.size(); ++i)
+            cell.dots[i].charge = charges[i];
+    }
+
     struct QCALayer {
         int index = 0;
         std::string description;

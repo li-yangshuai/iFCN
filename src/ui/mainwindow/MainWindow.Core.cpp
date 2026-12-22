@@ -126,6 +126,16 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     if (event != nullptr) {
         switch (event->type()) {
             case QEvent::KeyPress:
+                if (!scene->tileSites().isEmpty() && (watched == view || watched == view->viewport())) {
+                    const auto *key = static_cast<QKeyEvent *>(event);
+                    if (key->modifiers() == Qt::NoModifier) {
+                        switch (key->key()) {
+                            case Qt::Key_R: tileRotate->click(); return true;
+                            case Qt::Key_F: tileMirror->click(); return true;
+                            case Qt::Key_Escape: selectModeButton->setChecked(true); return true;
+                        }
+                    }
+                }
                 if (currentMode == EditMode::ClockScheme &&
                     (watched == view || watched == view->viewport() || watched == clockComboBox) &&
                     static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {

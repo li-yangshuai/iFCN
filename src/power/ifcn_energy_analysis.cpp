@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -1149,27 +1150,21 @@ void writeQcaCell(std::ostream &out, const Cell &cell)
     out << "number_of_dots=4\n";
 
     const double offsets[4][2] = {{4.5, -4.5}, {4.5, 4.5}, {-4.5, 4.5}, {-4.5, -4.5}};
+    std::array<double, 4> charges{};
+    if (cell.function == CellFunction::Fixed) {
+        if (cell.fixedPolarization != -1.0 && cell.fixedPolarization != 1.0)
+            throw std::runtime_error("fixed QCA cell requires polarization -1 or +1");
+        charges = simon::polarization_charges(cell.fixedPolarization);
+    }
     for (std::size_t dotIndex = 0; dotIndex < 4; ++dotIndex) {
         const auto &offset = offsets[dotIndex];
-        double charge = 0.0;
-        if (cell.function == CellFunction::Fixed) {
-            if (cell.fixedPolarization != -1.0 && cell.fixedPolarization != 1.0) {
-                throw std::runtime_error("fixed QCA cell requires polarization -1 or +1");
-            }
-            const bool chargedDiagonal = cell.fixedPolarization > 0.0
-                                             ? dotIndex % 2 == 0
-                                             : dotIndex % 2 == 1;
-            if (chargedDiagonal) {
-                charge = simon::constants::QCHARGE;
-            }
-        }
         out << "[TYPE:CELL_DOT]\n";
         out << "x=" << x + offset[0] << "\n";
         out << "y=" << y + offset[1] << "\n";
         out << "diameter=5\n";
         const std::streamsize oldPrecision = out.precision();
         out << "charge=" << std::setprecision(std::numeric_limits<double>::max_digits10)
-            << charge << "\n";
+            << charges[dotIndex] << "\n";
         out.precision(oldPrecision);
         out << "spin=0\n";
         out << "potential=0\n";

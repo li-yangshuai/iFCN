@@ -1,7 +1,9 @@
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/mainwindow/WindowMenuBar.h"
+#include "ui/molecular/MolecularEditor.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/DesignFile.h"
+#include "ui/mainwindow/DesignHome.h"
 #include <QApplication>
 #include <QDialog>
 #include <QCloseEvent>
@@ -26,7 +28,7 @@
 #include <QWindow>
 
 namespace {
-void fitMenus(QMenuBar *bar, MainWindow *editor, int width, int padding)
+void fitMenus(QMenuBar *bar, QMainWindow *editor, int width, int padding)
 {
     const auto actions = editor ? editor->menuBar()->actions() : QList<QAction *>{};
     auto visible = actions;
@@ -116,10 +118,10 @@ void centerWindowOnScreen(QWidget *window, const QScreen *screen)
 
 } // namespace
 
-TabbedMainWindow::TabbedMainWindow(QWidget *parent)
+TabbedMainWindow::TabbedMainWindow(InitialPage page, QWidget *parent)
     : QMainWindow(parent)
 {
-    setWindowTitle(tr("iFCN — FCN/QCA Layout Designer"));
+    setWindowTitle(tr("iFCN — FCN and MolFCN"));
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
     setMenuBar(new WindowMenuBar(this));
 #endif
@@ -146,8 +148,14 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
         if (auto *editor = editorAt(index)) editors->setCurrentWidget(editor);
     });
     connect(editors, &QStackedWidget::currentChanged, this, [this](int) {
-        if (auto *editor = qobject_cast<MainWindow *>(editors->currentWidget())) {
+        if (auto *editor = qobject_cast<QMainWindow *>(editors->currentWidget())) {
             documentTabs->setCurrentIndex(tabIndex(editor));
+            if (qobject_cast<DesignHome *>(editor))
+                setWindowTitle(tr("iFCN — FCN and MolFCN"));
+            else
+                setWindowTitle(qobject_cast<MolecularEditor *>(editor)
+                                   ? tr("iFCN — MolFCN Layout Designer")
+                                   : tr("iFCN — FCN/QCA Layout Designer"));
         }
         updateWindowFont();
     });
@@ -170,10 +178,11 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
         documentTabs->removeTab(index);
         editors->removeWidget(editor);
         editor->deleteLater();
-        if (!documentTabs->count()) openNewTab();
+        if (!documentTabs->count()) openHome();
     });
 
-    openNewTab();
+    if (page == InitialPage::Home) openHome();
+    else openNewTab();
 
     const QScreen *targetScreen = screenForWidget(this);
     const QSize initialSize = initialMainWindowSize(targetScreen);
@@ -181,14 +190,15 @@ TabbedMainWindow::TabbedMainWindow(QWidget *parent)
     setMinimumSize(qMin(480, initialSize.width()), qMin(320, initialSize.height()));
     centerWindowOnScreen(this, targetScreen);
     UiScale::onChanged(this, [this] { updateWindowFont(); });
+    UiScale::onLanguageChanged(this, [this] { updateWindowFont(); });
 }
 
-MainWindow *TabbedMainWindow::editorAt(int index) const
+QMainWindow *TabbedMainWindow::editorAt(int index) const
 {
-    return documentTabs->tabData(index).value<MainWindow *>();
+    return documentTabs->tabData(index).value<QMainWindow *>();
 }
 
-int TabbedMainWindow::tabIndex(MainWindow *editor) const
+int TabbedMainWindow::tabIndex(QMainWindow *editor) const
 {
     for (int index = 0; index < documentTabs->count(); ++index)
         if (editorAt(index) == editor) return index;
@@ -197,11 +207,19 @@ int TabbedMainWindow::tabIndex(MainWindow *editor) const
 
 void TabbedMainWindow::alignDocumentTabs()
 {
-    auto *editor = qobject_cast<MainWindow *>(editors->currentWidget());
+    auto *editor = qobject_cast<QMainWindow *>(editors->currentWidget());
     if (!editor) return;
-    auto *view = editor->view;
+    QWidget *view = nullptr;
     const int height = documentTabs->sizeHint().height();
-    view->setDocumentTabHeight(height);
+    if (auto *qca = qobject_cast<MainWindow *>(editor)) {
+        qca->view->setDocumentTabHeight(height);
+        view = qca->view;
+    } else {
+        if (auto *mol = qobject_cast<MolecularPage *>(editor)) view = mol->tabSlot();
+        if (auto *home = qobject_cast<DesignHome *>(editor)) view = home->tabSlot();
+        if (view && view->height() != height) view->setFixedHeight(height);
+    }
+    if (!view) return;
     // Moving the bar between press and release turns a click into a drag
     // when the two documents have different side panels.
     if (tabPressed) return;
@@ -241,7 +259,7 @@ void TabbedMainWindow::updateWindowFont()
     // Qt's stylesheet style can keep a widget's application font even when
     // its parent changes font. Size the two controls outside the editor too.
     if (menuBar()->font() != text) menuBar()->setFont(text);
-    fitMenus(menuBar(), qobject_cast<MainWindow *>(editors->currentWidget()), width(), horizontal);
+    fitMenus(menuBar(), qobject_cast<QMainWindow *>(editors->currentWidget()), width(), horizontal);
     if (documentTabs->font() != text) documentTabs->setFont(text);
     alignDocumentTabs();
 }
@@ -263,7 +281,16 @@ void TabbedMainWindow::closeEvent(QCloseEvent *event)
 {
     // Closing the host does not dispatch close events to its tab pages.
     for (int index = 0; index < documentTabs->count(); ++index) {
-        auto *editor = editorAt(index);
+        auto *page = editorAt(index);
+        if (auto *mol = qobject_cast<MolecularPage *>(page)) {
+            if (mol->isWindowModified()) documentTabs->setCurrentIndex(index);
+            if (!mol->maybeSave()) {
+                event->ignore();
+                return;
+            }
+            continue;
+        }
+        auto *editor = qobject_cast<MainWindow *>(page);
         if (!editor || (!editor->isWindowModified() && !editor->hasModifiedVectors() &&
             !editor->verilogSourceEditor->document()->isModified())) continue;
         documentTabs->setCurrentIndex(index);
@@ -289,6 +316,12 @@ bool TabbedMainWindow::eventFilter(QObject *watched, QEvent *event)
     if (event && (event->type() == QEvent::Move || event->type() == QEvent::Resize ||
                   event->type() == QEvent::Show)) {
         auto *editor = qobject_cast<MainWindow *>(editors->currentWidget());
+        auto *mol = qobject_cast<MolecularPage *>(editors->currentWidget());
+        auto *home = qobject_cast<DesignHome *>(editors->currentWidget());
+        if (home && (watched == home->tabSlot() || watched == home || watched == editors))
+            alignDocumentTabs();
+        if (mol && (watched == mol->tabSlot() || watched == mol || watched == editors))
+            alignDocumentTabs();
         if (editor && (watched == editor->view || watched == editor->splitter ||
                        watched == editor->centralWidget || watched == editors || watched == editor))
             alignDocumentTabs();
@@ -424,9 +457,10 @@ MainWindow *TabbedMainWindow::addEditorTab(const QString &title)
     editor->disableStartupRestore();
     editor->setTabHost(this);
     editor->menuBar()->hide();
+    addHomeAction(editor);
 
-    const int idx = documentTabs->addTab(QString(title).replace('&', "&&"));
-    documentTabs->setTabData(idx, QVariant::fromValue(editor));
+    const int idx = documentTabs->addTab(title.contains('&') ? QString(title).replace('&', "&&") : title);
+    documentTabs->setTabData(idx, QVariant::fromValue<QMainWindow *>(editor));
     documentTabs->setTabToolTip(idx, title);
     editors->addWidget(editor);
     documentTabs->setCurrentIndex(idx);
@@ -438,20 +472,89 @@ MainWindow *TabbedMainWindow::addEditorTab(const QString &title)
     return editor;
 }
 
+void TabbedMainWindow::openHome()
+{
+    for (int i = 0; i < documentTabs->count(); ++i) {
+        if (auto *home = qobject_cast<DesignHome *>(editorAt(i))) {
+            documentTabs->setCurrentIndex(i);
+            home->refresh();
+            return;
+        }
+    }
+    auto *home = new DesignHome(this, editors);
+    const int idx = documentTabs->addTab(tr("Start"));
+    documentTabs->setTabData(idx, QVariant::fromValue<QMainWindow *>(home));
+    documentTabs->setTabToolTip(idx, tr("Start an FCN or MolFCN design"));
+    editors->addWidget(home);
+    documentTabs->setCurrentIndex(idx);
+}
+
+void TabbedMainWindow::addHomeAction(QMainWindow *editor)
+{
+    auto *file = editor->menuBar()->actions().first()->menu();
+    auto *action = new QAction(tr("Start Page"), editor);
+    action->setObjectName("showDesignHome");
+    action->setShortcut(QKeySequence("Ctrl+Alt+Home"));
+    action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    editor->addAction(action);
+    file->insertAction(file->actions().first(), action);
+    connect(action, &QAction::triggered, this, &TabbedMainWindow::openHome);
+}
+
+void TabbedMainWindow::openManualTab()
+{
+    addEditorTab(tr("Untitled · FCN"))->enterManualDesign();
+}
+
 void TabbedMainWindow::openNewTab()
 {
-    addEditorTab(tr("Untitled"));
+    addEditorTab(tr("Untitled · FCN"));
+}
+
+MolecularEditor *TabbedMainWindow::openMolecularTab(const QString &fileName)
+{
+    auto *editor = new MolecularEditor(this, editors);
+    return addMolecularPage(editor, fileName) ? editor : nullptr;
+}
+
+bool TabbedMainWindow::addMolecularPage(MolecularPage *editor, const QString &fileName)
+{
+    if (!fileName.isEmpty() && !editor->load(fileName)) {
+        delete editor;
+        return false;
+    }
+    addHomeAction(editor);
+    const int idx = documentTabs->addTab(QString());
+    documentTabs->setTabData(idx, QVariant::fromValue<QMainWindow *>(editor));
+    auto rename = [this, editor] {
+        const int number = tabIndex(editor);
+        if (number < 0) return;
+        const auto name = editor->documentName();
+        documentTabs->setTabToolTip(number, name);
+        documentTabs->setTabText(number, QFileInfo(name).fileName().replace("&", "&&")
+            + (editor->isWindowModified() ? QStringLiteral(" •") : QString()));
+    };
+    connect(editor, &MolecularPage::titleChanged, this, rename);
+    UiScale::onLanguageChanged(editor, rename);
+    rename();
+    editors->addWidget(editor);
+    documentTabs->setCurrentIndex(idx);
+    return true;
 }
 
 MainWindow *TabbedMainWindow::openFileInNewTab(const QString &fileName, bool forceGateLevelMapping)
 {
+    if (DesignFile::isMolecular(fileName)) {
+        openMolecularTab(fileName);
+        return nullptr; // Only QCA editors expose the legacy MainWindow API.
+    }
     if (DesignFile::isVerilog(fileName)) {
         const auto source = DesignFile::readVerilog(this, fileName);
         return source ? openVerilogSourceInNewTab(*source, QFileInfo(fileName).absoluteFilePath())
                       : nullptr;
     }
 
-    MainWindow *editor = addEditorTab(tr("Untitled"));
+    MainWindow *editor = addEditorTab(tr("Untitled · FCN"));
     if (forceGateLevelMapping && QFileInfo(fileName).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0) {
         editor->mapIfcnFile(fileName);
     } else {
@@ -479,7 +582,7 @@ void TabbedMainWindow::updateTabTitle(MainWindow *editor, const QString &fileNam
     if (idx < 0) {
         return;
     }
-    QString title = fileName.isEmpty() ? tr("Untitled") : QFileInfo(fileName).fileName();
+    QString title = fileName.isEmpty() ? tr("Untitled · FCN") : QFileInfo(fileName).fileName();
     documentTabs->setTabToolTip(idx, fileName.isEmpty() ? title : fileName);
-    documentTabs->setTabText(idx, title.replace('&', "&&"));
+    documentTabs->setTabText(idx, fileName.isEmpty() ? title : title.replace('&', "&&"));
 }

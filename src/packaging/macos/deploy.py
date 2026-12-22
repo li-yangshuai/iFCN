@@ -171,6 +171,7 @@ def main() -> None:
     resources = app / "Contents/Resources"
     resources.mkdir(exist_ok=True)
     binaries = app / "Contents/MacOS"
+    router = stage / "bin/ifcn_molecular_pnr"
     plugins = app / "Contents/PlugIns/graphviz"
     plugins.mkdir(parents=True, exist_ok=True)
     for child in list(stage.iterdir()):
@@ -178,8 +179,8 @@ def main() -> None:
             continue
         if child.name == "bin":
             for executable in child.iterdir():
-                shutil.move(str(executable), binaries / executable.name)
-            child.rmdir()
+                if executable != router:
+                    shutil.move(str(executable), binaries / executable.name)
         else:
             shutil.move(str(child), resources / child.name)
     for plugin in (args.graphviz_prefix / "lib/graphviz").glob("*.dylib"):
@@ -190,6 +191,12 @@ def main() -> None:
     extras = [f"-executable={path}" for path in sorted(binaries.iterdir())
               if path.name != "iFCN" and is_macho(path)]
     run(args.qt_prefix / "bin/macdeployqt", app, "-always-overwrite", "-verbose=2", *extras)
+    # The router has an appended Python runtime. Keep it out of Qt's strip
+    # pass, then include it in the normal bundle signing and verification.
+    if router.exists():
+        shutil.move(str(router), binaries / router.name)
+    if router.parent.exists():
+        router.parent.rmdir()
     # macdeployqt normally copies only Cocoa. The relocated package also
     # supports the offscreen platform used for unattended circuit rendering.
     qt_plugins = Path(run(args.qt_prefix / "bin/qmake", "-query", "QT_INSTALL_PLUGINS").strip())

@@ -1,18 +1,26 @@
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/widgets/UpdateDialog.h"
+#include "ui/UiScale.h"
 
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QDateTime>
+#include <QDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QPlainTextEdit>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cassert>
+#include <cstring>
 
 namespace {
 using UpdateDialog::Release;
@@ -130,9 +138,113 @@ void checkDownloadUrls()
         assert(!validDownloadUrl(QUrl(url)));
 }
 
+// Exercise the normal asynchronous response path without contacting GitHub.
+class StubReply final : public QNetworkReply
+{
+public:
+    StubReply(const QNetworkRequest &request, QObject *parent) : QNetworkReply(parent)
+    {
+        setRequest(request);
+        setUrl(request.url());
+        open(QIODevice::ReadOnly);
+    }
+
+    void abort() override { setFinished(true); }
+
+    void finish(const QJsonObject &data, int status = 200)
+    {
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        bytes = QJsonDocument(data).toJson();
+        emit readyRead();
+        setFinished(true);
+        emit finished();
+    }
+
+private:
+    QByteArray bytes;
+    qint64 readData(char *buf, qint64 size) override
+    {
+        if (bytes.isEmpty()) return -1;
+        const int count = int(qMin<qint64>(bytes.size(), size));
+        std::memcpy(buf, bytes.constData(), count);
+        bytes.remove(0, count);
+        return count;
+    }
+};
+
+class StubNetwork final : public QNetworkAccessManager
+{
+public:
+    int count = 0;
+    StubReply *pending = nullptr;
+
+private:
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *) override
+    {
+        assert(op == GetOperation);
+        assert(request.url() == QUrl("https://api.github.com/repos/li-yangshuai/iFCN/releases/latest"));
+        ++count;
+        pending = new StubReply(request, this);
+        return pending;
+    }
+};
+
+void checkStartup()
+{
+    StubNetwork network;
+    QWidget window;
+    window.show();
+    auto &prefs = UiScale::settings();
+    auto notice = [&] { return window.findChild<QDialog *>("automaticUpdateDialog"); };
+    auto check = [&] { UpdateDialog::checkOnStartup(&window, &network); };
+    auto finish = [&](const QJsonObject &data, int status = 200) {
+        network.pending->finish(data, status);
+        QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    };
+    check();
+    assert(network.count == 1 && notice() && !notice()->isVisible());
+    finish(release("v0.12.1"));
+    assert(notice() && notice()->isVisible() && !notice()->isModal());
+    assert(notice()->testAttribute(Qt::WA_ShowWithoutActivating));
+    assert(!QApplication::activeModalWidget());
+    bool versionShown = false;
+    for (auto *label : notice()->findChildren<QLabel *>())
+        versionShown |= label->text().contains("0.12.1");
+    assert(versionShown && network.count == 1);
+    notice()->reject();
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    check();
+    assert(network.count == 1 && !notice());
+
+    // Suppress invalid or failed replies, current versions and prereleases.
+    auto preview = release("v0.13");
+    preview["prerelease"] = true;
+    for (const auto &data : {QJsonObject{}, release("v0.12"), preview}) {
+        prefs.setValue("updates/lastCheckUtc", QDateTime::currentSecsSinceEpoch() - 86400);
+        check();
+        assert(notice() && !notice()->isVisible());
+        finish(data);
+        assert(!notice());
+    }
+    prefs.setValue("updates/lastCheckUtc", QDateTime::currentSecsSinceEpoch() + 86400);
+    check();
+    finish(release("v0.12.1"), 503);
+    assert(network.count == 5 && !notice());
+
+    // A preference change while the request is in flight also suppresses the notice.
+    prefs.remove("updates/lastCheckUtc");
+    check();
+    prefs.setValue("updates/automatic", false);
+    finish(release("v0.12.1"));
+    prefs.remove("updates/lastCheckUtc");
+    check();
+    assert(network.count == 6 && !notice());
+    prefs.clear();
+}
+
 void checkHelpAndRestart()
 {
-    TabbedMainWindow window;
+    TabbedMainWindow window(TabbedMainWindow::InitialPage::FCN);
     window.show();
     QApplication::processEvents();
     auto *tabs = qobject_cast<QStackedWidget *>(window.centralWidget());
@@ -175,10 +287,13 @@ int main(int argc, char **argv)
     assert(dir.isValid());
     qputenv("IFCN_NONINTERACTIVE", "1");
     qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
     QApplication app(argc, argv);
+    app.setApplicationVersion("0.12.0");
     app.setApplicationName("iFCN-updates-test");
     checkVersions();
     checkInvalidReleases();
     checkDownloadUrls();
+    checkStartup();
     checkHelpAndRestart();
 }

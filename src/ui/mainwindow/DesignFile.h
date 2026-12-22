@@ -11,6 +11,16 @@
 #include <optional>
 
 namespace DesignFile {
+void remember(const QString &path);
+QStringList recentDesigns();
+QString chooseDesign(QWidget *parent);
+
+inline bool isMolecular(const QString &path)
+{
+    const auto suffix = QFileInfo(path).suffix().toLower();
+    return suffix == "qll" || suffix == "molfcn" || path.endsWith(".qll.gz", Qt::CaseInsensitive);
+}
+
 inline bool isVerilog(const QString &fileName)
 {
     const auto suffix = QFileInfo(fileName).suffix().toLower();
@@ -30,7 +40,7 @@ inline QString firstSupportedDrop(const QMimeData *mimeData)
         const QString path = url.toLocalFile();
         const QFileInfo info(path);
         const QString suffix = info.suffix().toLower();
-        if ((suffix == QStringLiteral("ifcn") || suffix == QStringLiteral("qca") || isVerilog(path))
+        if ((suffix == QStringLiteral("ifcn") || suffix == QStringLiteral("qca") || isVerilog(path) || isMolecular(path))
             && info.isFile()) {
             return path;
         }

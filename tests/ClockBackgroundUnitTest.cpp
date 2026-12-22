@@ -373,7 +373,7 @@ void checkManualTemplates()
     QApplication::processEvents();
     auto *view = window.view;
     view->findChild<QPushButton *>("newDesign")->click();
-    window.toolBox->setCurrentIndex(1);
+    window.toolBox->setCurrentIndex(2);
     QApplication::processEvents();
     view->setCanvasScale(0.74, view->viewport()->rect().center());
     QApplication::processEvents();

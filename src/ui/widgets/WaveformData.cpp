@@ -11,11 +11,14 @@
 namespace {
 using Kind = WaveformTrace::Kind;
 
-Kind traceKind(int function, const QString &name, bool inClocks)
+Kind traceKind(int function, const QString &name, bool inClocks, bool molecular)
 {
+    // A DB17 port may have a name such as "Clock 0". The function,
+    // not its label, distinguishes decoded outputs and raw probe lanes.
+    if (molecular && function == 4) return Kind::Voltage;
     // Some older captures put Clock 0 through Clock 3 in the output group.
     if (inClocks || function == 3 ||
-        (name.size() == 7 && name.startsWith("Clock ") && QStringLiteral("0123").contains(name.back())))
+        (!molecular && name.size() == 7 && name.startsWith("Clock ") && QStringLiteral("0123").contains(name.back())))
         return Kind::Clock;
     if (function == 1) return Kind::Input;
     if (function == 2) return Kind::Output;
@@ -44,6 +47,31 @@ bool appendValues(WaveformTrace &trace, const QByteArray &line, int samples)
     }
     return true;
 }
+}
+
+QString WaveformTrace::unitSuffix() const
+{
+    if (kind == Kind::Clock) return QStringLiteral(" J");
+    if (kind == Kind::Voltage) return QStringLiteral(" V");
+    return {};
+}
+
+QString WaveformTrace::measurement(double value, int precision, bool decoded) const
+{
+    if (decoded && (kind == Kind::Input || kind == Kind::Output))
+        return value > 0. ? QStringLiteral("1") : value < 0. ? QStringLiteral("0") : QStringLiteral("X");
+    return QString::number(value, 'g', precision) + unitSuffix();
+}
+
+QString WaveformData::groupName(Kind kind) const
+{
+    switch (kind) {
+    case Kind::Input: return QObject::tr("Inputs");
+    case Kind::Output: return molecular ? QObject::tr("Sampled outputs") : QObject::tr("Outputs");
+    case Kind::Clock: return QObject::tr("Clocks [J]");
+    case Kind::Voltage: return QObject::tr("Probe lanes [V]");
+    default: return QObject::tr("Other");
+    }
 }
 
 bool WaveformData::load(const QString &path, QString *error)
@@ -91,7 +119,12 @@ bool WaveformData::load(const QString &path, QString *error)
         }
         if (state == State::EndTrace) {
             if (line != "[#TRACE]") return fail(QObject::tr("Missing trace terminator."));
-            trace.kind = traceKind(function, trace.name, sections.contains("CLOCKS"));
+            trace.kind = traceKind(function, trace.name, sections.contains("CLOCKS"), capture.molecular);
+            if (capture.molecular && (trace.kind == Kind::Input || trace.kind == Kind::Output)) {
+                for (double bit : qAsConst(trace.values))
+                    if (bit != 1. && bit != -1. && !(bit == 0. && trace.kind == Kind::Output))
+                        return fail(QObject::tr("Invalid DB17 logic sample in %1.").arg(trace.name));
+            }
             if (trace.kind != Kind::Clock) ++signalCount;
             capture.traces.append(std::move(trace));
             state = State::Outside;
@@ -130,7 +163,15 @@ bool WaveformData::load(const QString &path, QString *error)
         const auto key = line.left(separator).trimmed();
         const auto value = line.mid(separator + 1).trimmed();
         bool ok = false;
-        if (key == "number_samples") {
+        if (key == "molecular_model") {
+            if (state != State::Outside || !capture.traces.isEmpty() || capture.molecular || value != "DB17")
+                return fail(QObject::tr("Invalid or unsupported molecular waveform model."));
+            capture.molecular = true;
+        } else if (capture.molecular && key == "hold_step") {
+            capture.holdStep = value.toInt(&ok);
+            if (!ok || capture.holdStep < 1 || capture.holdStep > 28)
+                return fail(QObject::tr("Invalid DB17 hold step."));
+        } else if (key == "number_samples") {
             if (state != State::Outside || capture.samples != 0)
                 return fail(QObject::tr("Unexpected sample count."));
             capture.samples = value.toInt(&ok);

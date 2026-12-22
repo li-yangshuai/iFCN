@@ -1,5 +1,4 @@
 #include "PreferencesDialog.h"
-#include "ui/mainwindow/MainWindow.h"
 #include "ui/UiScale.h"
 #include <QAction>
 #include <QCheckBox>
@@ -10,13 +9,73 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QShortcut>
 #include <QSlider>
 #include <QVBoxLayout>
 
-PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> &panels)
+QAction *PreferencesDialog::addToEditMenu(QWidget *editor, QMenu *edit, const QList<QAction *> &panels)
+{
+    if (!edit->isEmpty())
+        edit->addSeparator();
+    auto *action = new QAction(tr("Preferences…"), editor);
+    action->setObjectName("preferences");
+    action->setMenuRole(QAction::NoRole);
+    if (!panels.isEmpty())
+        action->setToolTip(tr("Change the theme, language, interface zoom and visible panels"));
+    // A window shortcut stays available when the shared tab bar has focus.
+    // The stacked widget hides all pages except the one supplying the menus.
+    action->setShortcutContext(Qt::WindowShortcut);
+    action->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma));
+    editor->addAction(action);
+    edit->addAction(action);
+    connect(action, &QAction::triggered, editor, [editor, panels] {
+        PreferencesDialog(editor, panels).exec();
+    });
+    return action;
+}
+
+void PreferencesDialog::installShortcut(QWidget *window)
+{
+    // These windows have no Edit menu and cannot use the underlying tab's shortcut.
+    auto *shortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma), window);
+    connect(shortcut, &QShortcut::activated, window, [window] { PreferencesDialog(window).exec(); });
+}
+
+QAction *PreferencesDialog::addInspector(QMenu *view, QWidget *panel, const QString &name)
+{
+    auto *action = view->addAction(tr("Design Inspector"));
+    action->setObjectName("panel_" + name);
+    action->setData(name);
+    action->setProperty("defaultVisible", true);
+    action->setProperty("panel", QVariant::fromValue(panel));
+    action->setCheckable(true);
+    action->setChecked(UiScale::settings().value("panels/" + name, true).toBool());
+    panel->setVisible(action->isChecked());
+    connect(action, &QAction::toggled, panel, &QWidget::setVisible);
+    // Resizing can toggle the action. Only explicit user choices should persist.
+    connect(action, &QAction::triggered, panel, [action, panel, name](bool visible) {
+        panel->setProperty("autoFolded", false);
+        UiScale::settings().setValue("panels/" + name, visible);
+        for (auto *other : panel->window()->findChildren<QAction *>(action->objectName()))
+            if (other != action)
+                fitInspector(other, !other->property("compact").toBool());
+    });
+    return action;
+}
+
+void PreferencesDialog::fitInspector(QAction *action, bool hasRoom)
+{
+    const bool wanted = UiScale::settings().value("panels/" + action->data().toString(), true).toBool();
+    action->setProperty("compact", !hasRoom);
+    action->property("panel").value<QWidget *>()->setProperty("autoFolded", wanted && !hasRoom);
+    action->setChecked(wanted && hasRoom);
+}
+
+PreferencesDialog::PreferencesDialog(QWidget *editor, const QList<QAction *> &panels)
     : QDialog(editor)
 {
     setObjectName("preferencesDialog");
@@ -64,10 +123,6 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     language->addItem(QStringLiteral("简体中文"), "zh_CN");
     language->setCurrentIndex(qMax(0, language->findData(UiScale::language())));
     form->addRow(tr("Language"), language);
-    auto *hint = new QLabel(tr("Language changes take effect after restarting iFCN."));
-    hint->setObjectName("preferenceHint");
-    hint->setWordWrap(true);
-    form->addRow(hint);
     stack->addWidget(appearance);
 
     auto *group = new QGroupBox(tr("Toolbars and panels"));
@@ -86,21 +141,32 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
     panelHint->setWordWrap(true);
     panelHint->setObjectName("preferenceHint");
     grid->addWidget(panelHint, (checks.size() + 1) / 2, 0, 1, 2);
+    group->setVisible(!panels.isEmpty());
     stack->addWidget(group);
+
+    auto *updates = new QGroupBox(tr("Updates"));
+    auto *updateLayout = new QVBoxLayout(updates);
+    auto *automatic = new QCheckBox(tr("Check GitHub for updates at startup"));
+    automatic->setObjectName("automaticUpdates");
+    automatic->setChecked(UiScale::settings().value("updates/automatic", true).toBool());
+    automatic->setToolTip(tr("Check once a day for a new stable release. Downloads require your approval."));
+    updateLayout->addWidget(automatic);
+    stack->addWidget(updates);
     stack->addStretch();
     scroll->setWidget(body);
     layout->addWidget(scroll);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::RestoreDefaults | QDialogButtonBox::Ok |
                                           QDialogButtonBox::Cancel | QDialogButtonBox::Apply);
     buttons->button(QDialogButtonBox::RestoreDefaults)->setToolTip(
-        tr("Reset appearance, language and panel layout when you apply these settings."));
+        tr("Reset appearance, language, panels and update checks when you apply these settings."));
     buttons->button(QDialogButtonBox::Apply)->setToolTip(tr("Save changes and keep Preferences open."));
     layout->addWidget(buttons);
     auto apply = [=] {
+        UiScale::settings().setValue("updates/automatic", automatic->isChecked());
         UiScale::setLanguage(language->currentData().toString());
         UiScale::setAppearance(theme->currentData().toString(), slider->value() * 10);
         if (buttons->property("restoreWorkspace").toBool()) {
-            editor->findChild<QAction *>("resetWorkspace")->trigger();
+            if (auto *reset = editor->findChild<QAction *>("resetWorkspace")) reset->trigger();
             buttons->setProperty("restoreWorkspace", false);
         }
         for (int i = 0; i < panels.size(); ++i) {
@@ -127,12 +193,13 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
         slider->setValue(10);
         theme->setCurrentIndex(0);
         language->setCurrentIndex(0);
+        automatic->setChecked(true);
         for (int i = 0; i < checks.size(); ++i)
             checks.at(i)->setChecked(panels.at(i)->property("defaultVisible").toBool());
     });
     // Follow the workspace when a large saved zoom is opened on a small
     // screen. A dialog remains scrollable even below its preferred height.
-    UiScale::onChanged(this, [this, editor, body, buttons, layout, scroll] {
+    const auto fitDialog = [this, editor, body, buttons, layout, scroll, group] {
         const auto available = UiScale::windowSize(this, QSize(2400, 1600));
         const int scale = UiScale::workspacePercent(available.boundedTo(editor->window()->size()));
         setFont(UiScale::uiFont(scale));
@@ -145,7 +212,9 @@ PreferencesDialog::PreferencesDialog(MainWindow *editor, const QList<QAction *> 
         const auto margins = layout->contentsMargins();
         const int content = body->sizeHint().height() + 2 * scroll->frameWidth()
                           + buttons->sizeHint().height() + layout->spacing() + margins.top() + margins.bottom();
-        const int height = qMax(UiScale::px(476, scale), content);
+        const int height = qMax(UiScale::px(group->isHidden() ? 320 : 476, scale), content);
         resize(QSize(UiScale::px(520, scale), height).boundedTo(available));
-    });
+    };
+    UiScale::onChanged(this, fitDialog);
+    UiScale::onLanguageChanged(this, fitDialog);
 }

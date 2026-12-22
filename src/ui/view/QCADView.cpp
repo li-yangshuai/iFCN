@@ -67,12 +67,27 @@ void QCADView::setCellGridVisible(bool visible)
     viewport()->update();
 }
 
-void QCADView::setClockPainting(bool active)
+void QCADView::setZonePreview(bool active)
 {
-    clockPainting = active;
+    placedHere = false;
+    if (zonePreview == active) {
+        if (active && !clockHighlight.isEmpty())
+            viewport()->update(mapFromScene(clockHighlight).boundingRect().adjusted(-3, -3, 3, 3));
+        return;
+    }
+    zonePreview = active;
     clockPointer = active && viewport()->underMouse()
         ? viewport()->mapFromGlobal(QCursor::pos()) : QPoint(-1, -1);
     updateClockHighlight();
+}
+
+void QCADView::tilePlaced(const QPoint &center)
+{
+    // A successful click fills the zone. Avoid immediately painting the
+    // collision warning over the cells that the user just placed.
+    if (!clockHighlight.contains(center)) return;
+    placedHere = true;
+    viewport()->update(mapFromScene(clockHighlight).boundingRect().adjusted(-3, -3, 3, 3));
 }
 
 void QCADView::setClockMenuTarget(const QRectF &region)
@@ -86,11 +101,12 @@ void QCADView::setClockMenuTarget(const QRectF &region)
 void QCADView::updateClockHighlight()
 {
     QRectF next = clockMenuTarget;
-    if (next.isEmpty() && clockPainting && viewport()->rect().contains(clockPointer)) {
+    if (next.isEmpty() && zonePreview && viewport()->rect().contains(clockPointer)) {
         if (auto *canvas = qobject_cast<QCADScene *>(scene()))
             next = canvas->clockZoneRectAt(mapToScene(clockPointer));
     }
     if (next == clockHighlight) return;
+    placedHere = false;
     for (const auto &zone : {clockHighlight, next}) {
         if (!zone.isEmpty())
             viewport()->update(mapFromScene(zone).boundingRect().adjusted(-3, -3, 3, 3));
@@ -100,7 +116,7 @@ void QCADView::updateClockHighlight()
 
 bool QCADView::viewportEvent(QEvent *event)
 {
-    if (clockPainting && (event->type() == QEvent::Leave || event->type() == QEvent::Enter)) {
+    if (zonePreview && (event->type() == QEvent::Leave || event->type() == QEvent::Enter)) {
         clockPointer = event->type() == QEvent::Enter
             ? viewport()->mapFromGlobal(QCursor::pos()) : QPoint(-1, -1);
         updateClockHighlight();
@@ -111,13 +127,16 @@ bool QCADView::viewportEvent(QEvent *event)
 void QCADView::scrollContentsBy(int dx, int dy)
 {
     QGraphicsView::scrollContentsBy(dx, dy);
-    if (clockPainting) updateClockHighlight();
+    if (zonePreview) updateClockHighlight();
 }
 
 void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
 {
     QGraphicsView::drawForeground(painter, rect);
-    if (!clockHighlight.isEmpty()) {
+    auto *canvas = qobject_cast<QCADScene *>(scene());
+    if (canvas && !canvas->tileSites().isEmpty() && clockMenuTarget.isEmpty() && !clockHighlight.isEmpty()) {
+        if (!placedHere) canvas->drawTilePreview(painter, clockHighlight);
+    } else if (!clockHighlight.isEmpty()) {
         painter->save();
         painter->setBrush(Qt::NoBrush);
         QPen pen(Qt::white, 4);
@@ -236,7 +255,7 @@ void QCADView::resizeEvent(QResizeEvent *event)
         fittedBounds = {};
     QGraphicsView::resizeEvent(event);
     if (fittedBounds.isValid()) fitLayout(fittedBounds);
-    if (clockPainting) updateClockHighlight();
+    if (zonePreview) updateClockHighlight();
     updateStartPanel();
 }
 
@@ -284,7 +303,7 @@ void QCADView::mousePressEvent(QMouseEvent *event)
 
 void QCADView::mouseMoveEvent(QMouseEvent *event)
 {
-    if (clockPainting) {
+    if (zonePreview) {
         clockPointer = event->pos();
         updateClockHighlight();
     }

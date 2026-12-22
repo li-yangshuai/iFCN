@@ -37,6 +37,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Packaged Graphviz cannot render a graph' }
 & "$package\runtime\python\bin\python.exe" -c 'import numpy, scipy, scipy.optimize, matplotlib.pyplot, networkx; from lib import iFCN_Lab; print("Bundled Python and native extension imported")'
 if ($LASTEXITCODE -ne 0) { throw 'Bundled classical backend import failed' }
 
+$env:IFCN_PULSE_DLL_DIR = "$package\bin"
+Push-Location "$package\src\molecular\pulse"
+try {
+    & "$package\runtime\python\bin\python.exe" -B -c 'import solve, screen; assert screen.load_backend(screen.HERE).monitored'
+    if ($LASTEXITCODE -ne 0) { throw 'Bundled PULSE solver import failed' }
+} finally { Pop-Location }
+
 @'
 module release_and(a,b,y);
 input a,b;

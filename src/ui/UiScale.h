@@ -33,4 +33,7 @@ QColor color(QColor original);
 void setAppearance(const QString &theme, int percent);
 QString language();
 void setLanguage(const QString &language);
+// Formatted text and custom views need to regenerate their content on a switch.
+void onLanguageChanged(QObject *context, std::function<void()> apply);
+QString bilingual(const char *english, const char *chinese);
 }

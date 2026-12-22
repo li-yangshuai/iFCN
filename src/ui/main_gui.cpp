@@ -20,8 +20,10 @@
 #include <stdexcept>
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/mainwindow/DesignFile.h"
 #include "ui/widgets/CircuitSchematicView.h"
 #include "ui/widgets/LayeredStructure3DView.h"
+#include "ui/widgets/UpdateDialog.h"
 
 namespace {
 QIcon windowIcon()
@@ -383,7 +385,8 @@ int main(int argc,char *argv[])
         const QFileInfo input(commandLine[index]);
         const QString suffix = input.suffix().toLower();
         if (input.isFile()
-            && (suffix == QStringLiteral("ifcn") || suffix == QStringLiteral("qca"))) {
+            && (suffix == QStringLiteral("ifcn") || suffix == QStringLiteral("qca")
+                || DesignFile::isMolecular(input.absoluteFilePath()))) {
             inputPaths.append(input.absoluteFilePath());
         }
     }
@@ -598,6 +601,13 @@ int main(int argc,char *argv[])
                 }
                 app.exit(0);
             });
+    }
+
+    if (screenshotPath.isEmpty() && !qEnvironmentVariableIsSet("IFCN_NONINTERACTIVE") &&
+        app.platformName() != "offscreen" && app.platformName() != "minimal") {
+        QTimer::singleShot(2000, &mainWindow, [&mainWindow] {
+            UpdateDialog::checkOnStartup(&mainWindow);
+        });
     }
 
     // Opt-in visual smoke hook for offscreen CI and local theme review.

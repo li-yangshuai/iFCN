@@ -150,13 +150,15 @@ void checkAdaptiveOptions(MolecularEditor *doc, const QTemporaryDir &work)
           "PULSE must open on the current design without extra comparisons.");
     check(mode->findData("scerpa") == 1 && mode->findData("internal") >= 0 && mode->findData("runtime") >= 0,
           "Comparison and diagnostic modes must remain available.");
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     check(device->isVisible() && device->isEnabled() && device->currentData() == "auto" &&
-              device->findData("cpu") >= 0 && device->findData("gpu") >= 0,
+              device->findData("cpu") >= 0 && device->findData("gpu") >= 0 &&
+              device->toolTip().contains("CUDA") && device->toolTip().contains("CPU"),
           "Missing Auto, CPU or GPU selector.");
     device->setCurrentIndex(device->findData("gpu"));
 #else
-    check(device->count() == 1 && device->currentData() == "cpu", "Only CPU is supported on this platform.");
+    check(!device->isVisible() && device->count() == 1 && device->currentData() == "cpu",
+          "Only CPU is supported on this platform.");
 #endif
     const auto selected = device->currentData();
     source->setCurrentIndex(source->findData("adder8"));
@@ -176,6 +178,12 @@ void checkAdaptiveOptions(MolecularEditor *doc, const QTemporaryDir &work)
                   !cache->isVisible() && run->isVisible() && run->text() == runText,
               "Switching modes changed the preset, device or shared run button.");
     }
+    auto *rerun = dialog->findChild<QCheckBox *>("rerunScerpa");
+#ifdef Q_OS_LINUX
+    check(rerun && rerun->isVisible() && !rerun->isChecked(), "Live SCERPA should be opt-in on Linux.");
+#else
+    check(rerun && !rerun->isVisible() && !rerun->isChecked(), "Live SCERPA requires Linux.");
+#endif
     checkModelPrompt(dialog, run, work);
     check(mode->currentData() == "scerpa" && source->currentData() == "and2",
           "Model setup discarded the selected comparison.");
@@ -226,6 +234,13 @@ void checkAdaptiveReplay(MolecularEditor *doc, const QTemporaryDir &work)
         check(expectedAlgorithm.isEmpty() ? !text.contains("CUDA") && !text.contains("FMA")
                                           : text.endsWith(expectedAlgorithm),
               "The displayed GPU algorithm must match the recorded solve.");
+        auto *status = dialog->findChild<QLabel *>("comparisonStatus");
+        const auto reason = method.value("device_reason").toString();
+        check(status && status->isVisible() && status->text().contains(method["device"].toString().toUpper()) &&
+                  status->toolTip() == reason && (reason.isEmpty() || status->text().contains("GPU")),
+              "The result must show the actual device and explain fallback to CPU.");
+        auto *device = dialog->findChild<QComboBox *>("comparisonDevice");
+        check(device && device->currentIndex() == 0, "Replaying a result changed the next run's device.");
         auto *valid = dialog->findChild<QPushButton *>("validOutputs");
         if (report["steps"].toInt() == 2) {
             check(!valid || !valid->isVisible() || !valid->isEnabled(),
@@ -234,8 +249,7 @@ void checkAdaptiveReplay(MolecularEditor *doc, const QTemporaryDir &work)
             auto *full = dialog->findChild<QPushButton *>("fullTrace");
             auto *step = dialog->findChild<QSpinBox *>("comparisonStep");
             auto *lane = dialog->findChild<QComboBox *>("comparisonRow");
-            auto *device = dialog->findChild<QComboBox *>("comparisonDevice");
-            check(step && lane && device, "Missing probe selectors");
+            check(step && lane, "Missing probe selectors");
             check(full && valid && full->isVisible() && valid->isVisible() &&
                       full->isEnabled() && valid->isEnabled() && !full->isChecked() && valid->isChecked(),
                   "PULSE should open on the valid output cycles.");
@@ -308,6 +322,9 @@ void checkAdaptiveReplay(MolecularEditor *doc, const QTemporaryDir &work)
     method["gpu_solver"] = "cuda_graph_fma";
     method["device"] = "cpu";
     replay();
+    method["device_reason"] = "CUDA driver unavailable";
+    replay();
+    method.remove("device_reason");
 
     // Twelve startup cycles followed by three output cycles, sampled at step 8 of each.
     report["steps"] = 420;

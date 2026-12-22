@@ -53,13 +53,13 @@ Open **FCN → QCA Canvas** from the start page. Choose a gate or wire in **Tile
 
 | Platform | PULSE runtime |
 | --- | --- |
-| Windows | The installer includes Python and NumPy. |
-| Ubuntu 24.04 | Installing the DEB with the `apt install` command above pulls in Python, NumPy and the FFTW runtime. |
-| macOS | Install Python 3.10 or newer with NumPy. Set `IFCN_MOLECULAR_PYTHON` to the absolute path of that interpreter before launching the app. |
+| Windows x64 | The installer and portable ZIP include Python, NumPy, the prebuilt PULSE GPU backend and cuFFT. GPU runs require an NVIDIA GPU with compute capability 8.0 or higher, cooperative launch support and a compatible driver. No CUDA Toolkit or compiler installation is needed. |
+| Ubuntu 24.04 | Installing the DEB with the `apt install` command above pulls in Python, NumPy and the FFTW runtime. GPU runs also require a compatible NVIDIA GPU and driver, `nvcc`, cuFFT and a host C++ compiler. |
+| macOS | CPU only. Install Python 3.10 or newer with NumPy. Set `IFCN_MOLECULAR_PYTHON` to the absolute path of that interpreter before launching the app. |
 
 In the MolFCN editor, choose **Simulation → PULSE Simulation…** or click **PULSE** on the toolbar. The mode dropdown defaults to **PULSE only**. Select the current design or a preset and click **Run simulation**. Custom designs require a planar layout, binary vectors, equal output latencies and four load sites per output lane. `F5` continues to use the native iFCN DB17 solver.
 
-Windows and macOS use the CPU. Linux selects the device automatically by default. Optional CUDA acceleration requires a compatible NVIDIA driver, `nvcc`, cuFFT and a host C++ compiler. If the GPU is unavailable, the status bar reports the switch to CPU.
+On Windows and Linux, set **PULSE device** to **Auto**, **CPU** or **GPU**. The default **Auto** mode tries the GPU for circuits with at least 3,000 molecules. Select **GPU** to try a smaller circuit such as NAND2. If CUDA is unavailable, iFCN switches to the CPU and reports the change in the status bar. The device setting affects only PULSE modeling and solving. SCERPA runs on the CPU.
 
 For PULSE-only runs with a distinct output interval, **Valid Outputs** opens on the cycles containing the valid samples. Select a sample in the table to inspect three cycles around it in the lower plot. Choose **Full Trace** to inspect pipeline filling. Both views use the original step numbers and export the complete trace to CSV.
 

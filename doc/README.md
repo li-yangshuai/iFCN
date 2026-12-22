@@ -46,13 +46,17 @@ PULSE and the native DB17 solver use charge tables from [SCERPA](https://github.
 
 To start offline, extract [SCERPA 4](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip) in advance. Under **File → Molecular Models…**, select its root, `Database` or `17.ideal_zwitterionic` folder. You can also set `IFCN_SCERPA_ROOT` before the first launch. If the download or verification fails, select a local copy in the dialog.
 
-Desktop packages include the `ifcn_pulse` CPU library linked against double-precision FFTW 3. Windows includes Python and NumPy. Ubuntu installs the dependencies through `apt`. On macOS, install Python 3.10 or newer with NumPy and set `IFCN_MOLECULAR_PYTHON` to that interpreter’s absolute path. Windows and macOS use the CPU. Linux supports [optional CUDA acceleration](../README.en.md#run-pulse) with automatic CPU fallback.
+Desktop packages include the `ifcn_pulse` CPU library linked against double-precision FFTW 3. The Windows x64 installer and portable ZIP also include Python, NumPy, the prebuilt PULSE GPU backend and cuFFT. GPU runs require a compatible NVIDIA driver and a GPU supporting cooperative launch with compute capability 8.0 or higher. Windows users can run PULSE without installing a compiler or the CUDA Toolkit.
+
+Ubuntu installs CPU dependencies through `apt`. See the [Linux CUDA requirements](../README.en.md#run-pulse) for GPU support. On macOS, PULSE uses the CPU. Install Python 3.10 or newer with NumPy and set `IFCN_MOLECULAR_PYTHON` to that interpreter’s absolute path.
 
 ### Run and compare
 
 **Simulation → Molecular Simulation…** (`F5`) opens the native DB17 solver. Set the inputs, output load and hold step. One cycle contains 28 quasi-static steps.
 
-For PULSE, choose **Simulation → PULSE Simulation…** or click **PULSE** on the toolbar. Choose a mode from the dropdown, select a circuit and click **Run simulation**.
+For PULSE, choose **Simulation → PULSE Simulation…** or click **PULSE** on the toolbar. On Windows and Linux, **PULSE device** defaults to **Auto**, which tries the GPU at 3,000 molecules or more. Choose **GPU** to try smaller circuits or **CPU** to use the processor throughout. If CUDA is unavailable, the status bar reports the switch to CPU. This setting applies only to PULSE. SCERPA uses the CPU.
+
+Choose a mode, select a circuit and click **Run simulation**.
 
 - **PULSE only** (default) runs the current design or a preset. Try AND2 first. Inspect **Valid Outputs** to see decoded samples or **Full Trace** for the entire run.
 - **PULSE vs. SCERPA 4** compares the new PULSE run with stored SCERPA 4 traces for Wire, INV, AND2 or NAND2 using the same inputs. To use **Rerun SCERPA 4**, install GNU Octave 8.4.0 on Linux and configure the full SCERPA 4 folder containing `SCERPA.m`. Use `IFCN_OCTAVE` if `octave-cli` is outside `PATH`. Export the traces and differences to CSV for analysis.

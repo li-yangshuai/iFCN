@@ -233,7 +233,7 @@ struct Result {
 
 // Every lane reads the same charge iterate. A grid barrier precedes each
 // decision and each new iterate. No intermediate voltage vector goes to host.
-__global__ void relax(State a, Clock wt, Stencil near, const double *tails,
+__global__ void relax(State a, Clock wt, Stencil stencil, const double *tails,
                       Scratch *scratch, Result *answer) {
     auto group=cooperative_groups::this_grid();
     int rank=int(group.thread_rank()), stride=int(group.size());
@@ -242,7 +242,7 @@ __global__ void relax(State a, Clock wt, Stencil near, const double *tails,
     for (;;) {
         double worst=0.;
         for (int i=rank;i<a.n;i+=stride) {
-            double z=near.row(i,a.q);
+            double z=stencil.row(i,a.q);
             if (iter==0) {
                 a.q0[i]=a.q[i];
                 a.fixed[i]=a.target[i]-z;
@@ -342,11 +342,11 @@ extern "C" int monitored_range(int mode, int audit, int full_prefix, int n, int 
         auto spectrum=m.reserve(nf,spec);
         auto location=m.reserve(n,idx);
         auto c=m.reserve(4*n,clock);
-        auto far=m.reserve(12*n,tails);
+        auto deviceTails=m.reserve(12*n,tails);
         auto maxerr=m.reserve<U64>(1);
         auto scratch=m.reserve<Scratch>(1);
         auto answer=m.reserve<Result>(1);
-        auto near=pack(m,n,rows,cols,values);
+        auto stencil=pack(m,n,rows,cols,values);
         auto array=[&](){return m.reserve<double>(n);};
         State a{n,m.reserve(n,phase),m.reserve(100,lut),
                 array(),array(),array(),array(),array(),array(),array(),array()};
@@ -417,7 +417,7 @@ extern "C" int monitored_range(int mode, int audit, int full_prefix, int n, int 
                     continue;
                 }
                 CHECK(cudaMemsetAsync(scratch,0,sizeof(Scratch)));
-                void *args[]={&a,&weight,&near,&far,&scratch,&answer};
+                void *args[]={&a,&weight,&stencil,&deviceTails,&scratch,&answer};
                 CHECK(cudaLaunchCooperativeKernel((const void*)relax,dim3(groups),
                                                   dim3(threads),args,0,nullptr));
                 Result result;

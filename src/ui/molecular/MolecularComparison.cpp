@@ -290,14 +290,14 @@ public:
         device = new QComboBox;
         device->setObjectName("comparisonDevice");
         device->setAccessibleName(t("PULSE device", "PULSE 计算设备"));
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
         device->addItem(t("Auto", "自动"), "auto");
         device->addItem("CPU", "cpu");
         device->addItem("GPU", "gpu");
-        device->setToolTip(t("Auto prefers CUDA for 3,000 or more molecules. Both Auto and GPU switch to CPU "
-                             "if CUDA is unavailable. This setting applies to PULSE modeling and solving only.",
-                             "自动模式下，分子数达到 3,000 时优先使用 GPU。自动和 GPU 模式在 CUDA 不可用时"
-                             "都会切换到 CPU，并在状态栏提示。此设置仅影响 PULSE 的建模与求解。"));
+        device->setToolTip(t("Auto prefers GPU for 3,000 or more molecules. If CUDA is unavailable, "
+                             "Auto and GPU switch to CPU and show a notice. Applies only to PULSE.",
+                             "分子数达到 3,000 时，自动模式优先使用 GPU。CUDA 不可用时，自动和 GPU 模式"
+                             "会切换到 CPU 并提示。此设置仅适用于 PULSE。"));
 #else
         device->addItem("CPU", "cpu");
         device->hide();

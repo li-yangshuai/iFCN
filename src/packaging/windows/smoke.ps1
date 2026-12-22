@@ -42,6 +42,10 @@ Push-Location "$package\src\molecular\pulse"
 try {
     & "$package\runtime\python\bin\python.exe" -B -c 'import solve, screen; assert screen.load_backend(screen.HERE).monitored'
     if ($LASTEXITCODE -ne 0) { throw 'Bundled PULSE solver import failed' }
+    # Check exports and dependency resolution without requiring hardware on the runner.
+    & "$package\runtime\python\bin\python.exe" -B -c 'import adaptive_device as a; m=a._library(None, modeling=True); assert m.db17_inputs and m.db17_near and m.db17_fields and a.cuda_backend(None).graph_used'
+    if ($LASTEXITCODE -ne 0) { throw 'Bundled PULSE GPU plugins failed to load' }
+    if (!(Test-Path "$package\LICENSES\NVIDIA-CUDA.txt")) { throw 'CUDA license missing' }
 } finally { Pop-Location }
 
 @'

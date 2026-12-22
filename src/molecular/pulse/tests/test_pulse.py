@@ -6,10 +6,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import adaptive_device
 import db17
 import solve
 import stock
@@ -45,6 +47,12 @@ class ReferenceTests(unittest.TestCase):
                 self.assertGreater(method['samples'], 0)
                 self.assertEqual(data['steps'], len(method['probes']))
 
+    def test_device_policy(self):
+        self.assertFalse(adaptive_device._wants_gpu('cpu', 3000))
+        self.assertFalse(adaptive_device._wants_gpu('auto', 2999))
+        self.assertTrue(adaptive_device._wants_gpu('auto', 3000))
+        self.assertTrue(adaptive_device._wants_gpu('gpu', 160))
+
     def test_model_validation(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'info.txt'
@@ -55,13 +63,24 @@ class ReferenceTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('IFCN_SCERPA_ROOT'), 'Set IFCN_SCERPA_ROOT for DB17 solves')
 class LiveTests(unittest.TestCase):
-    def run_cli(self, script, source, *flags):
+    def run_cli(self, script, source, *flags, device='cpu'):
         with TemporaryDirectory(prefix='PULSE run ') as tmp:
             command = [sys.executable, '-B', str(ROOT / script), str(source), tmp,
-                       '--device', 'cpu', *flags]
+                       '--device', device, *flags]
             run = subprocess.run(command, cwd=tmp, capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             return json.loads((Path(tmp) / 'result.json').read_text(encoding='utf-8'))
+
+    def test_hidden_gpu_reports_cpu_fallback(self):
+        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES='-1'):
+            result = self.run_cli('solve.py', 'nand2', '--vs-scerpa', device='gpu')
+        reference, current = result['methods']
+        self.assertTrue(reference['archived'])
+        self.assertEqual(current['device_requested'], 'gpu')
+        self.assertEqual(current['device'], 'cpu')
+        self.assertEqual(current['model_device'], 'cpu')
+        self.assertTrue(current['device_reason'])
+        self.assertEqual(current['pair_matches'], 8)
 
     def test_pulse_against_scerpa(self):
         samples = 0

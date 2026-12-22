@@ -15,6 +15,8 @@ If no model is configured, iFCN downloads the three [SCERPA DB17 data files](htt
 
 Choose **Simulation → PULSE Simulation…**. Leave the mode set to **PULSE only**, select AND2 and click **Run simulation**. For a comparison, switch the mode dropdown to **PULSE vs. SCERPA 4** and click **Run simulation** again. iFCN computes PULSE voltages and compares them with a stored SCERPA 4 trace. The expected bits are `0 0 0 1` for `00`, `01`, `10`, `11`.
 
+To try AND2 on an NVIDIA GPU, set **PULSE device** to **GPU** on Windows x64 or Linux. **Auto** uses the CPU for this small gate and tries the GPU from 3,000 molecules upward. If CUDA is unavailable, iFCN reports the switch to CPU. On macOS, PULSE uses the CPU. The device setting leaves SCERPA calculations unchanged.
+
 The GUI includes four SCERPA comparison presets (Wire, INV, AND2 and NAND2). **Rerun SCERPA 4** requires Linux, GNU Octave 8.4.0 and the full SCERPA 4 folder containing `SCERPA.m`. The eight-circuit table below records the paper’s experiments separately.
 
 ## Table I

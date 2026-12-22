@@ -1,6 +1,7 @@
 // Layout expansion, clock-domain windows and the fixed input potentials
 // for the adaptive SIM(7) / DB17 solver. The QLL is validated by the host.
 #include "db17.cuh"
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 
@@ -96,7 +97,7 @@ extern "C" int db17_inputs(int n, int w, int pads, int words, const int3 *layout
         check(cudaGetLastError());
         windows<<<(sites+block-1)/block,block>>>(n,w,ix.p,ph.p,ranges.p);
         check(cudaGetLastError());
-        dim3 groups((n+block-1)/block,min(65535,1+(words-1)/batch));
+        dim3 groups((n+block-1)/block,std::min(65535,1+(words-1)/batch));
         drive<<<groups,block>>>(n,w,pads,words,ix.p,pins.p,q.p,v.p);
         check(cudaGetLastError());
         ix.save(idx,n);

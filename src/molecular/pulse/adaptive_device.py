@@ -22,12 +22,22 @@ AUTO_GPU_MIN = 3000
 
 def cuda_name():
     # Use the same visible device order as the CUDA runtime, including on WSL.
-    if not sys.platform.startswith('linux'):
-        raise Unavailable('CUDA backend requires Linux')
-    driver = C.CDLL('libcuda.so.1')
+    if sys.platform == 'win32':
+        # Load the installed NVIDIA driver only from Windows System32.
+        driver = C.WinDLL('nvcuda.dll', winmode=0x800)
+    elif sys.platform.startswith('linux'):
+        driver = C.CDLL('libcuda.so.1')
+    else:
+        raise Unavailable('CUDA backend requires Windows or Linux')
     count = C.c_int()
     if driver.cuInit(0) or driver.cuDeviceGetCount(C.byref(count)) or not count.value:
         raise Unavailable('No visible CUDA device')
+    if sys.platform == 'win32':
+        # The Windows release embeds compute_80 PTX for driver JIT.
+        value = C.c_int()
+        for attribute, minimum, requirement in [(75, 8, 'compute capability 8.0'), (95, 1, 'cooperative launch')]:
+            if driver.cuDeviceGetAttribute(C.byref(value), attribute, 0) or value.value < minimum:
+                raise Unavailable('Windows PULSE requires ' + requirement)
     name = C.create_string_buffer(256)
     if driver.cuDeviceGetName(name, len(name), 0):
         raise Unavailable('Cannot identify CUDA device 0')
@@ -35,6 +45,11 @@ def cuda_name():
 
 
 def _library(tmp, *, modeling=False):
+    if sys.platform == 'win32':
+        # Search the plugin's own directory (cuFFT) and System32 only.
+        # No compiler, user PATH entries or writes to the installation.
+        path = GPU / ('prepare.dll' if modeling else 'gpu.dll')
+        return C.CDLL(str(path), winmode=0x100 | 0x800)
     makefile = 'prepare.mk' if modeling else 'Makefile'
     sources = (['inputs.cu', 'fields.cu', 'near.cu', 'db17.cuh'] if modeling else
                ['adaptive.cu', '../monitor.hpp'])

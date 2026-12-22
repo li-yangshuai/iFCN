@@ -140,6 +140,15 @@ Molecular Electrostatics on Field-Coupled Nanocomputing and Quantum-Dot
 Cellular Automata Circuits,” Electronics, vol. 11, no. 2, article 276,
 Jan. 2022. DB17 charge model https://doi.org/10.3390/electronics11020276
 
+NVIDIA CUDA components for Windows x64
+---------------------------------------
+The iFCN Windows x64 installer and portable ZIP include a precompiled
+PULSE backend built with CUDA 12.8.1. It links the NVIDIA CUDA runtime
+statically and uses the bundled NVIDIA cuFFT 11.3.3.83 DLL. These NVIDIA
+components are provided under NVIDIA's license terms. See the copy in
+LICENSES/NVIDIA-CUDA.txt in the Windows package or the online agreement.
+https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html
+
 FFTW 3
 ------
 The ifcn_pulse CPU shared library links to double-precision FFTW 3.

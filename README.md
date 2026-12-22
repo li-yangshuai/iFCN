@@ -53,13 +53,13 @@ macOS 版未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python 后端。应用未�
 
 | 平台 | PULSE 运行环境 |
 | --- | --- |
-| Windows | 安装包自带 Python 和 NumPy。 |
-| Ubuntu 24.04 | 使用上面的 `apt install` 命令安装 DEB，系统会一并安装 Python、NumPy 和 FFTW 运行库。 |
-| macOS | 自行安装 Python 3.10 或更高版本及 NumPy。启动程序前将 `IFCN_MOLECULAR_PYTHON` 设为该解释器的绝对路径。 |
+| Windows x64 | 安装包和便携 ZIP 均自带 Python、NumPy、预编译的 PULSE GPU 动态库和 cuFFT。使用 GPU 需要支持协作启动、计算能力达到 8.0 或更高的 NVIDIA 显卡和兼容驱动，无需另装 CUDA Toolkit 或编译器。 |
+| Ubuntu 24.04 | 使用上面的 `apt install` 命令安装 DEB，系统会一并安装 Python、NumPy 和 FFTW 运行库。启用 GPU 还需兼容的 NVIDIA 显卡和驱动、`nvcc`、cuFFT 和主机 C++ 编译器。 |
+| macOS | 仅支持 CPU。自行安装 Python 3.10 或更高版本及 NumPy。启动程序前将 `IFCN_MOLECULAR_PYTHON` 设为该解释器的绝对路径。 |
 
 在 MolFCN 编辑器中选择 **仿真 → PULSE 仿真…**，或点击工具栏的 **PULSE**。模式下拉框默认为 **仅运行 PULSE**。选择当前设计或预设电路，点击 **运行仿真**。当前设计需为平面版图，输入向量为二进制，各输出延迟相同，每条输出通道设置 4 个负载位点。`F5` 仍运行原生 DB17 求解器。
 
-Windows 和 macOS 使用 CPU。Linux 默认自动选择设备，可选 CUDA 加速，需要兼容的 NVIDIA 驱动、`nvcc`、cuFFT 和主机 C++ 编译器。GPU 不可用时会自动切换至 CPU 并提示。
+在 Windows 和 Linux 上，**PULSE 计算设备** 可选 **自动**、**CPU** 或 **GPU**。默认的 **自动** 模式在分子数达到 3,000 时优先使用 GPU。想用 GPU 测试 NAND2 等小电路，请手动选择 **GPU**。若 CUDA 不可用，iFCN 会切换到 CPU 并在状态栏提示。设备选择仅影响 PULSE 的建模与求解，SCERPA 仍使用 CPU。
 
 若有效输出仅占部分周期，单独运行 PULSE 后会优先显示 **有效输出**。在表格中选择一个采样点，可在下图查看附近三个周期的波形。点击 **完整波形** 可查看流水线填充过程。两种视图均保留原始步号，导出 CSV 时包含完整波形。
 

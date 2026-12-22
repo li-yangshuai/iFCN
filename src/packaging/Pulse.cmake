@@ -18,6 +18,16 @@ else()
     message(WARNING "PULSE CPU simulations require FFTW3. The prebuilt solver will be unavailable.")
 endif()
 
+if(WIN32)
+    set(IFCN_PULSE_CUDA_DIR "" CACHE PATH "Prebuilt Windows CUDA plugins and cuFFT runtime")
+    if(IFCN_PULSE_CUDA_DIR)
+        foreach(name IN ITEMS prepare.dll gpu.dll cufft64_11.dll)
+            install(FILES "${IFCN_PULSE_CUDA_DIR}/${name}" DESTINATION "${pulse_dir}/gpu")
+        endforeach()
+        install(FILES "${IFCN_PULSE_CUDA_DIR}/NVIDIA-CUDA.txt" DESTINATION LICENSES)
+    endif()
+endif()
+
 # Keep development builds and the shipped desktop application on the same paths.
 file(GLOB_RECURSE molecular_runtime CONFIGURE_DEPENDS RELATIVE "${PROJECT_SOURCE_DIR}"
     "src/molecular/nand/*" "src/molecular/pulse/*")

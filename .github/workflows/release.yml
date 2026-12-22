@@ -167,13 +167,28 @@ jobs:
     if: needs.version.outputs.verified_run == ''
     env:
       IFCN_RELEASE_VERSION: ${{ needs.version.outputs.number }}
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 90
     steps:
       - name: Preserve source line endings
         run: git config --global core.autocrlf input
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/molecular-router
+      - name: Compile the Windows PULSE GPU plugins
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          python src\packaging\windows\build_cuda.py || exit /b 1
+      # Small CI artifact for hardware verification on a Windows GPU host.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-pulse-plugins
+          path: |
+            build/pulse-cuda/prepare.dll
+            build/pulse-cuda/gpu.dll
+            build/pulse-cuda/NVIDIA-CUDA.txt
+          if-no-files-found: error
+          retention-days: 3
       - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
         with:
           msystem: UCRT64
@@ -199,7 +214,7 @@ jobs:
         shell: msys2 {0}
         run: |
           cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DIFCN_BUILD_TESTS=OFF -DIFCN_BUILD_ANALYSIS_OUTPUT_TEST=ON -DIFCN_BUILD_TOOLS=ON -DIFCN_BUILD_LAYOUT_BINDINGS=ON -DIFCN_BUNDLE_WINDOWS_RUNTIME=ON \
-            -DIFCN_REQUIRE_PULSE_LIBRARY=ON -DIFCN_MOLECULAR_ROUTER_DIR="$(cygpath -m "$PWD/build/mol-router")"
+            -DIFCN_PULSE_CUDA_DIR="$(cygpath -m "$PWD/build/pulse-cuda")" -DIFCN_REQUIRE_PULSE_LIBRARY=ON -DIFCN_MOLECULAR_ROUTER_DIR="$(cygpath -m "$PWD/build/mol-router")"
           cmake --build build-release --parallel 4
           ctest --test-dir build-release --no-tests=error --output-on-failure -R '^analysis_output_regression$' || exit 1
           cmake --install build-release --prefix "$PWD/stage/iFCN-windows-x86_64"

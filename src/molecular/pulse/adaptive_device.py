@@ -49,7 +49,9 @@ def _library(tmp, *, modeling=False):
         # Search the plugin's own directory (cuFFT) and System32 only.
         # No compiler, user PATH entries or writes to the installation.
         path = GPU / ('prepare.dll' if modeling else 'gpu.dll')
-        return C.CDLL(str(path), winmode=0x100 | 0x800)
+        # Some MSYS2 Python builds use '/' for absolute paths. Win32 needs
+        # native separators to locate dependencies beside the loaded DLL.
+        return C.CDLL(str(path).replace('/', '\\'), winmode=0x100 | 0x800)
     makefile = 'prepare.mk' if modeling else 'Makefile'
     sources = (['inputs.cu', 'fields.cu', 'near.cu', 'db17.cuh'] if modeling else
                ['adaptive.cu', '../monitor.hpp'])

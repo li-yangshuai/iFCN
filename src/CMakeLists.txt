@@ -53,6 +53,7 @@ add_library(ifcn_ui OBJECT
     ui/molecular/MolecularCanvas.cpp
     ui/molecular/MolecularEditor.cpp
     ui/molecular/ComparisonJob.cpp
+    ui/molecular/Db17Model.cpp
     ui/molecular/ComparisonPlot.cpp
     ui/molecular/MolecularComparison.cpp
     ui/molecular/FabricVoltageDialog.cpp
@@ -63,6 +64,7 @@ add_library(ifcn_ui OBJECT
     ui/mainwindow/MainWindow.Appearance.cpp
     ui/mainwindow/MainWindow.Workspace.cpp
     ui/widgets/PreferencesDialog.cpp
+    ui/widgets/DesktopTray.cpp
     ui/widgets/VerilogSourceEditor.cpp
     ui/mainwindow/MainWindow.h
     ui/mainwindow/DesignHome.cpp

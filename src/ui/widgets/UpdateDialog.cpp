@@ -1,5 +1,6 @@
 #include "UpdateDialog.h"
 #include "ui/UiScale.h"
+#include "ui/widgets/DesktopTray.h"
 
 #include <QApplication>
 #include <QCryptographicHash>
@@ -271,11 +272,8 @@ private:
 // Use the normal close path so every modified tab gets its save prompt.
 bool closeAndLaunch(QWidget *window, const QString &program, const QStringList &args)
 {
-    const bool quitOnClose = QApplication::quitOnLastWindowClosed();
-    QApplication::setQuitOnLastWindowClosed(false);
-    const bool closed = window->close();
-    QApplication::setQuitOnLastWindowClosed(quitOnClose);
-    if (!closed) return false;
+    window = window->window();
+    if (!DesktopTray::closeForExit(window)) return false;
     if (!QProcess::startDetached(program, args)) {
         window->show();
         QMessageBox::warning(window, "iFCN", QObject::tr("Could not start the update. Please use View Releases."));

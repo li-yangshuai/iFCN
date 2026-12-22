@@ -20,6 +20,17 @@ QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
     setBackgroundBrush(QBrush(Qt::white, Qt::NoBrush));
     setMouseTracking(true);
     connect(this, &QCADView::canvasScaleChanged, this, &QCADView::updateClockHighlight);
+    connect(this, &QCADView::canvasScaleChanged, this, [this] {
+        if (!scene()) return;
+        const bool cache = useCellCache(scene());
+        if (cache == cacheCells) return;
+        cacheCells = cache;
+        // Only cross this boundary when the cell drawing changes detail.
+        for (auto *item : scene()->items()) {
+            if (item->type() == QCADCellItem::Type)
+                item->setCacheMode(cache ? QGraphicsItem::DeviceCoordinateCache : QGraphicsItem::NoCache);
+        }
+    });
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -33,6 +44,14 @@ QCADView::QCADView(QWidget *parent) : QGraphicsView(parent)
     setHighQualityMode(false);
 
     createStartPanel();
+}
+
+bool QCADView::useCellCache(const QGraphicsScene *canvas)
+{
+    // Tiny rectangles cost less to draw directly than to rasterize and cache
+    // per cell at every zoom step. Keep pixmaps for detailed dots and panning.
+    const auto views = canvas->views();
+    return views.size() != 1 || views.first()->transform().m11() >= 0.8;
 }
 
 void QCADView::setDocumentTabHeight(int height)

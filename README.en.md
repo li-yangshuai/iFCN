@@ -14,6 +14,8 @@ iFCN is a Qt desktop application for field-coupled nanocircuit design. Choose **
 
 On macOS, the Python backend for 2DDWave-LGD and LGD Max is separate. Apple has not notarized the app, so macOS may ask for approval on first launch.
 
+**Background tasks**  On desktops with a system tray, closing the main window or a running PULSE window keeps your designs open and calculations running. Click the tray icon to restore iFCN. Finish or cancel active tasks before choosing **Quit iFCN** in the tray menu. To disable this behavior, open **Edit → Preferences… → Window behavior**. Without a tray, the main window closes normally.
+
 **Updates**  By default, iFCN checks GitHub for a newer stable release in the background at startup, at most once every 24 hours. A new version opens a notification. Failed checks are silent. Turn off automatic checks under **Edit → Preferences… → Updates** or check manually anytime with **Help → Check for Updates…**.
 
 Save your work before clicking **Download and Install**. The installed app downloads the package, verifies its SHA-256 checksum and installs it. Ubuntu requires system authorization. On macOS, you need write access to the installation folder. Portable builds require manual installation.
@@ -39,12 +41,15 @@ Open **FCN → QCA Canvas** from the start page. Choose a gate or wire in **Tile
 ## Molecular design and PULSE simulation
 
 1. Choose **New MolFCN Design**, select **AND** and place one gate. Save as `.molfcn` to keep the layout, vectors and simulation settings together. Use **File → Open** to import `.qll` geometry and **File → Export QLL Geometry…** to export it.
-2. Both solvers require DB17 charge data from a separate installation of [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip), an independent simulator from Politecnico di Torino. Extract the archive. In **File → Molecular Models…**, select the root containing `Database/17.ideal_zwitterionic`, or set the default path with `IFCN_SCERPA_ROOT`.
+2. If no local model is configured, the first PULSE or native DB17 simulation downloads just three files from the Politecnico di Torino team’s [SCERPA repository on GitHub](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c/Database/17.ideal_zwitterionic) over HTTPS. The desktop app checks the SHA-256 hashes of `info.txt`, `ck1.txt` and `ck3.txt` (about 7 KB total) and caches them for offline use. Your layout and input vectors stay on your computer.
+
+   To start offline, extract [SCERPA 4](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip) in advance. Select its root, `Database` or `17.ideal_zwitterionic` folder under **File → Molecular Models…** or set the default path with `IFCN_SCERPA_ROOT`. If the download or verification fails, iFCN prompts you to select a local folder.
+
 3. Open **Simulation → Molecular Simulation…** (`F5`) to edit vectors, output load and sampling step. All inputs update together once per cycle. For `00`, `01`, `10`, `11`, expect `0 0 0 1` after a one-cycle delay. DB17 uses 28 quasi-static steps per cycle. Steps do not measure physical time. Disagreement between the two probe lanes yields `X`.
 
 ### Run PULSE
 
-[PULSE](src/molecular/pulse/) is iFCN’s molecular circuit solver. Desktop packages include the `ifcn_pulse` CPU shared library, which uses double-precision [FFTW 3](https://www.fftw.org/download.html) ([GPL-2.0-or-later](https://www.fftw.org/doc/License-and-Copyright.html)). Configure the SCERPA data above and check your Python environment.
+[PULSE](src/molecular/pulse/) is iFCN’s molecular circuit solver. Desktop packages include the `ifcn_pulse` CPU shared library, which uses double-precision [FFTW 3](https://www.fftw.org/download.html) ([GPL-2.0-or-later](https://www.fftw.org/doc/License-and-Copyright.html)). Check your Python environment before running PULSE.
 
 | Platform | PULSE runtime |
 | --- | --- |
@@ -52,13 +57,15 @@ Open **FCN → QCA Canvas** from the start page. Choose a gate or wire in **Tile
 | Ubuntu 24.04 | Installing the DEB with the `apt install` command above pulls in Python, NumPy and the FFTW runtime. |
 | macOS | Install Python 3.10 or newer with NumPy. Set `IFCN_MOLECULAR_PYTHON` to the absolute path of that interpreter before launching the app. |
 
-In the MolFCN editor, choose **Simulation → PULSE Simulation (CPU/GPU)…** to run the current design or a preset. Custom designs require a planar layout, binary vectors, equal output latencies and four load sites per output lane. Device selection is automatic by default. Optional CUDA acceleration on Linux requires a compatible NVIDIA driver, `nvcc`, cuFFT and a host C++ compiler. If the GPU is unavailable, the status bar reports the switch to CPU. `F5` continues to use the native iFCN DB17 solver.
+In the MolFCN editor, choose **Simulation → PULSE Simulation…** or click **PULSE** on the toolbar. The mode dropdown defaults to **PULSE only**. Select the current design or a preset and click **Run simulation**. Custom designs require a planar layout, binary vectors, equal output latencies and four load sites per output lane. `F5` continues to use the native iFCN DB17 solver.
+
+Windows and macOS use the CPU. Linux selects the device automatically by default. Optional CUDA acceleration requires a compatible NVIDIA driver, `nvcc`, cuFFT and a host C++ compiler. If the GPU is unavailable, the status bar reports the switch to CPU.
 
 For PULSE-only runs with a distinct output interval, **Valid Outputs** opens on the cycles containing the valid samples. Select a sample in the table to inspect three cycles around it in the lower plot. Choose **Full Trace** to inspect pipeline filling. Both views use the original step numbers and export the complete trace to CSV.
 
 ### Compare with SCERPA or run internal diagnostics
 
-Choose **Simulation → PULSE vs. SCERPA 4…** and select Wire, INV, AND2 or NAND2. By default, iFCN runs PULSE and compares it with archived SCERPA 4 voltages included in the package. Export paired traces and per-step differences to CSV or save a screenshot. **Rerun SCERPA 4** requires Linux, the full SCERPA revision linked above and GNU Octave 8.4.0. Put `octave-cli` on `PATH` or set `IFCN_OCTAVE` to its path.
+In the same window, choose **PULSE vs. SCERPA 4** from the mode dropdown, select Wire, INV, AND2 or NAND2 and click **Run simulation**. By default, iFCN runs PULSE and compares it with archived SCERPA 4 voltages included in the package. Export paired traces and per-step differences to CSV or save a screenshot. To use **Rerun SCERPA 4**, install GNU Octave 8.4.0 on Linux and select the full extracted SCERPA 4 folder containing `SCERPA.m` under **File → Molecular Models…**. Put `octave-cli` on `PATH` or set `IFCN_OCTAVE` to its path.
 
 For larger designs such as the 8-bit adder, use **Internal FFT diagnostics** to compare PULSE with the full-field FFT reference. **Large-circuit runtimes** opens [saved reports](src/molecular/pulse/runs/large/) for C17 and the adders. When a run hit the time or memory limit, the report gives the elapsed time until it stopped.
 

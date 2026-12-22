@@ -31,6 +31,8 @@ public:
     const mol::Simulation &settings() const { return state.sim; }
     QString lastResult() const { return resultPath; }
     void place(const QString &id, QPoint origin, int replace = -1);
+    enum class ModelUse { Preferences, ChargeTables, LiveScerpa };
+    static bool configureModels(QWidget *parent, ModelUse use);
     void runSimulation();
     void runPlacement(const QString &source, bool verilog, int seconds);
 
@@ -52,7 +54,6 @@ private:
     void chooseFamily(int index);
     void showRules();
     void verifyLogic();
-    void modelPreferences();
     void simulationSetup();
     void placementDialog();
     void openWaveform(const QString &path);

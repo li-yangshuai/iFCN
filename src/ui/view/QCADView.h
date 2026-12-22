@@ -20,6 +20,7 @@ class QCADView : public QGraphicsView
         void setDocumentTabHeight(int height);
         void fitLayout(const QRectF &rect);
         void setCanvasScale(qreal scale, QPoint anchor);
+        static bool useCellCache(const QGraphicsScene *canvas);
         void setHighQualityMode(bool enabled);
         bool isHighQualityMode() const;
         void setCellGridVisible(bool visible);
@@ -64,6 +65,7 @@ class QCADView : public QGraphicsView
         QWidget *parentWindow;
         QRectF fittedBounds;
         QTransform fittedViewport;
+        bool cacheCells = true;
         bool highQualityMode = false;
         bool cellGridVisible = false;
         bool zonePreview = false;

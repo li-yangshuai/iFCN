@@ -6,6 +6,7 @@
 #include <QString>
 #include <QDebug>
 #include "ui/view/QCADScene.h"
+#include "ui/view/QCADView.h"
 #include "ui/mainwindow/MainWindow.h"
 
 namespace {
@@ -166,7 +167,6 @@ QCADCellItem::QCADCellItem(CellType _qcaCellType) : myCellType(_qcaCellType)
     setFlags(ItemIsSelectable | ItemIsFocusable);
     setFlag(ItemSendsGeometryChanges);
     setFlag(ItemUsesExtendedStyleOption);
-    setCacheMode(DeviceCoordinateCache);
 }
 
 
@@ -311,7 +311,6 @@ QCADCellItem::QCADCellItem(int mousePointX, int mousePointY, int layerIdx /*= 0*
     setFlags(ItemIsSelectable | ItemIsFocusable);
     setFlag(ItemSendsGeometryChanges);
     setFlag(ItemUsesExtendedStyleOption);
-    setCacheMode(DeviceCoordinateCache);
 }
 
 QCADCellItem::QCADCellItem(const QCACell &cell) 
@@ -350,7 +349,6 @@ QCADCellItem::QCADCellItem(const QCACell &cell)
     setFlags(ItemIsSelectable | ItemIsFocusable);
     setFlag(ItemSendsGeometryChanges);
     setFlag(ItemUsesExtendedStyleOption);
-    setCacheMode(DeviceCoordinateCache);
 
     myCellType = getCellType();
     const QString copiedName = QString::fromStdString(simon::name(*this));
@@ -556,6 +554,9 @@ void QCADCellItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
 
 QVariant QCADCellItem::itemChange(GraphicsItemChange change, const QVariant &value)
 {
+    // New items must also follow the current zoom after an import or undo.
+    if (change == ItemSceneHasChanged && scene())
+        setCacheMode(QCADView::useCellCache(scene()) ? DeviceCoordinateCache : NoCache);
     return QGraphicsItem::itemChange(change, value);
 }
 

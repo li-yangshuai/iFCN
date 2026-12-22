@@ -102,15 +102,26 @@ ifcn_molecular_pnr-LICENSES.txt contains the third-party notices.
 
 Molecular simulation
 --------------------
-PULSE and the native DB17 solver are part of iFCN. Both use external DB17
-charge tables. Users supply these data separately through File → Molecular
-Models… or IFCN_SCERPA_ROOT.
+PULSE and the native DB17 solver are part of iFCN. Both use charge data
+from SCERPA, an independent simulator developed at Politecnico di Torino
+by Giuliana Beretta and Yuri Ardesi. iFCN packages do not include the
+SCERPA simulator or DB17 charge tables.
 
-SCERPA is an independent simulator from Politecnico di Torino by Giuliana
-Beretta and Yuri Ardesi. iFCN does not distribute SCERPA or its DB17 tables.
+Users can supply a local copy through File → Molecular Models… or
+IFCN_SCERPA_ROOT. Otherwise, on the first PULSE or native DB17 simulation,
+the desktop app retrieves only info.txt, ck1.txt and ck3.txt (about 7 KB)
+over HTTPS from the authors’ GitHub revision below. It verifies SHA-256
+hashes and caches the files locally for offline use. The download sends
+no layouts or input vectors.
+
 The PULSE comparison includes archived SCERPA 4 voltages for Wire, INV,
-AND2 and NAND2. Live reference runs require the external SCERPA revision
-shown below and GNU Octave 8.4.0 on Linux.
+AND2 and NAND2. Live reference runs require the full SCERPA revision
+shown below and GNU Octave 8.4.0 on Linux. The PULSE gate comparison
+uses a verified, unmodified working copy of the external solver. The
+separate two-stage NAND experiment compares iFCN's vectorized and FFT
+adaptations of SCERPA. Its drivers apply these changes only to temporary
+working copies of the external solver and leave the user's installation
+unchanged.
 https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c
 
 Y. Ardesi, R. Wang, G. Turvani, G. Piccinini and M. Graziano,

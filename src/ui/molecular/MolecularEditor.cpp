@@ -272,7 +272,7 @@ void MolecularEditor::buildActions()
     file->addAction(tr("Save &As…"), this, [this] { save(true); }, QKeySequence::SaveAs);
     file->addAction(tr("Export QLL Geometry…"), this, &MolecularEditor::exportQll);
     file->addSeparator();
-    file->addAction(tr("Molecular Models…"), this, &MolecularEditor::modelPreferences);
+    file->addAction(tr("Molecular Models…"), this, [this] { configureModels(this, ModelUse::Preferences); });
     auto *edit = menuBar()->addMenu(tr("&Edit"));
     auto *undo = history.createUndoAction(this, tr("Undo"));
     auto *redo = history.createRedoAction(this, tr("Redo"));
@@ -304,21 +304,15 @@ void MolecularEditor::buildActions()
         ->setObjectName("molecularVerification");
     sim->addAction(tr("Molecular Simulation…"), this, &MolecularEditor::simulationSetup, Qt::Key_F5)
         ->setObjectName("molecularSimulation");
-    auto *adaptive = sim->addAction(UiScale::bilingual("PULSE Simulation (CPU/GPU)…", "PULSE 仿真（CPU/GPU）…"),
-                                    this, [this] { showAdaptiveSimulation(this); });
+    auto *adaptive = sim->addAction(UiScale::bilingual("PULSE Simulation…", "PULSE 仿真…"),
+                                    this, [this] { showMolecularComparison(this); });
     adaptive->setObjectName("molecularAdaptiveSimulation");
     adaptive->setIconText("PULSE");
-    adaptive->setToolTip(UiScale::bilingual("Run PULSE on this DB17 design using automatic, CPU or GPU execution.",
-                                  "使用 PULSE 仿真当前 DB17 电路，支持自动选择、CPU 和 GPU。"));
+    adaptive->setToolTip(UiScale::bilingual(
+        "Run PULSE on the current DB17 design or select a preset to compare with SCERPA 4.",
+        "使用 PULSE 仿真当前 DB17 电路，或选择预设电路与 SCERPA 4 对比。"));
     WorkbenchIcons::line(adaptive, "M5 5H19V19H5ZM9 2V5M15 2V5M9 19V22M15 19V22"
                                    "M2 9H5M2 15H5M19 9H22M19 15H22M10 9L15 12L10 15Z");
-    auto *fft = sim->addAction(UiScale::bilingual("PULSE vs. SCERPA 4…", "PULSE 与 SCERPA 4 对比…"), this,
-                               [this] { showMolecularComparison(this); });
-    fft->setObjectName("molecularFftComparison");
-    fft->setIconText(UiScale::bilingual("PULSE vs. SCERPA 4", "PULSE 与 SCERPA 4 对比"));
-    fft->setToolTip(UiScale::bilingual("Compare PULSE with original SCERPA 4.",
-                             "用相同版图和输入对比 PULSE 与原版 SCERPA 4。"));
-    WorkbenchIcons::line(fft, "M3 4V20H21M5 14H8L10 7L14 17L16 10L18 14H21");
     const auto fftReport = qEnvironmentVariable("IFCN_FFT_REPORT");
     if (!fftReport.isEmpty() && !qApp->property("fftReportShown").toBool()) {
         qApp->setProperty("fftReportShown", true);
@@ -363,9 +357,6 @@ void MolecularEditor::buildActions()
     bar->widgetForAction(route)->setObjectName("primaryAlgorithmButton");
     bar->addAction(adaptive);
     if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(adaptive)))
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    bar->addAction(fft);
-    if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(fft)))
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     bar->addSeparator();
     bar->addActions({smaller, fit, larger});

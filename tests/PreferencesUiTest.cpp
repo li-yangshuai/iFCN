@@ -784,6 +784,9 @@ void editPreferences(MainWindow *editor)
         auto *zoom = dialog->findChild<QSlider *>("interfaceScale");
         auto *source = dialog->findChild<QCheckBox *>("show_source");
         auto *library = dialog->findChild<QCheckBox *>("show_library");
+        auto *tray = dialog->findChild<QCheckBox *>("closeToTray");
+        assert(tray && tray->isChecked() && tray->text().contains("system tray"));
+        assert(tray->toolTip().contains("Without a system tray"));
         auto *updates = dialog->findChild<QCheckBox *>("automaticUpdates");
         assert(updates && updates->isChecked());
         auto *buttons = dialog->findChild<QDialogButtonBox *>();
@@ -798,6 +801,7 @@ void editPreferences(MainWindow *editor)
         zoom->setValue(7);
         source->setChecked(false);
         library->setChecked(false);
+        tray->setChecked(false);
         updates->setChecked(false);
         buttons->button(QDialogButtonBox::Apply)->click();
         assert(dialog->isVisible());
@@ -805,6 +809,9 @@ void editPreferences(MainWindow *editor)
         assert(dialog->windowTitle() == QStringLiteral("偏好设置"));
         assert(buttons->button(QDialogButtonBox::Apply)->text() == QStringLiteral("应用"));
         assert(theme->currentText() == QStringLiteral("浅色"));
+        assert(tray->text().contains(QStringLiteral("系统托盘")));
+        assert(tray->toolTip().contains(QStringLiteral("系统托盘不可用")));
+        assert(!UiScale::settings().value("general/closeToTray", true).toBool());
         assert(updates->text() == QStringLiteral("启动时在 GitHub 检查更新"));
         assert(!UiScale::settings().value("updates/automatic", true).toBool());
         assert(!UiScale::isDark() && UiScale::percent() == 70 && UiScale::language() == "zh_CN");
@@ -817,6 +824,7 @@ void editPreferences(MainWindow *editor)
         zoom->setValue(15);
         source->setChecked(true);
         library->setChecked(true);
+        tray->setChecked(true);
         updates->setChecked(true);
         buttons->button(QDialogButtonBox::Cancel)->click();
     });
@@ -946,7 +954,10 @@ int main(int argc, char **argv)
         assert(buttons && zoom && zoom->value() == 7);
         auto *updates = dialog->findChild<QCheckBox *>("automaticUpdates");
         assert(updates && !updates->isChecked());
+        auto *tray = dialog->findChild<QCheckBox *>("closeToTray");
+        assert(tray && !tray->isChecked());
         buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+        assert(tray->isChecked() && !UiScale::settings().value("general/closeToTray", true).toBool());
         assert(updates->isChecked());
         buttons->button(QDialogButtonBox::Ok)->click();
     });
@@ -962,6 +973,7 @@ int main(int argc, char **argv)
     assert(second->view->backgroundBrush().color() == Qt::white);
     assert(second->verilogSourceDock->isHidden() && second->toolBox->isVisible());
     assert(!UiScale::settings().contains("workspace/source"));
+    assert(UiScale::settings().value("general/closeToTray").toBool());
     assert(UiScale::settings().value("updates/automatic").toBool());
     tabs->setCurrentWidget(first);
     QApplication::processEvents();

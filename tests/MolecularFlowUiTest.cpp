@@ -12,6 +12,7 @@
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -70,44 +71,114 @@ void capture(QWidget *widget, const QString &file)
         widget->grab().save(dir + "/" + file + ".png");
 }
 
-void checkAdaptiveOptions(MolecularEditor *doc)
+void checkModelPrompt(QDialog *dialog, QPushButton *run, const QTemporaryDir &work)
+{
+    auto &prefs = UiScale::settings();
+    const auto key = QStringLiteral("molecular/scerpa");
+    const auto original = prefs.value(key);
+    prefs.setValue(key, work.path()); // An existing folder with no DB17 tables.
+    const QDir root(qEnvironmentVariable("IFCN_SCERPA_ROOT"));
+    auto choose = [&](bool accept) {
+        bool opened = false;
+        QTimer::singleShot(0, dialog, [&] {
+            auto *setup = QApplication::activeModalWidget();
+            check(setup && setup->objectName() == "molecularModels", "Run did not prompt for DB17.");
+            opened = true;
+            auto *path = setup->findChild<QLineEdit *>("scerpaFolder");
+            auto *buttons = setup->findChild<QDialogButtonBox *>();
+            check(path && buttons, "Missing model setup controls.");
+            auto *ok = buttons->button(QDialogButtonBox::Ok);
+            check(ok && !ok->isEnabled(), "An arbitrary folder must not pass DB17 validation.");
+            path->clear();
+            check(!ok->isEnabled(), "An empty DB17 folder must not start a solve.");
+            if (!accept) {
+                capture(setup, "mol-models");
+                buttons->button(QDialogButtonBox::Cancel)->click();
+                return;
+            }
+            path->setText(root.filePath("Database/17.ideal_zwitterionic"));
+            check(ok->isEnabled(), "DB17 folder rejected.");
+            path->setText(root.filePath("Database"));
+            check(ok->isEnabled(), "SCERPA Database folder rejected.");
+            ok->click();
+        });
+        run->click();
+        check(opened, "Model setup was skipped.");
+    };
+    choose(false);
+    check(prefs.value(key) == work.path() && dialog->property("jobState") == "idle" && run->isEnabled(),
+          "Canceling model setup saved a bad path or started a job.");
+    if (!qEnvironmentVariableIsEmpty("IFCN_SCERPA_ROOT") && root.exists("Database/17.ideal_zwitterionic")) {
+        // Verify submission without requiring a Python installation or performing a live solve.
+        const auto python = qgetenv("IFCN_MOLECULAR_PYTHON");
+        const auto results = qgetenv("IFCN_FFT_RESULTS");
+        qunsetenv("IFCN_MOLECULAR_PYTHON"); // Use the deliberately missing interpreter in test settings.
+        qputenv("IFCN_FFT_RESULTS", work.path().toUtf8());
+        choose(true);
+        if (!python.isNull()) qputenv("IFCN_MOLECULAR_PYTHON", python);
+        if (results.isNull()) qunsetenv("IFCN_FFT_RESULTS");
+        else qputenv("IFCN_FFT_RESULTS", results);
+        check(QDir(prefs.value(key).toString()) == root, "Database folder was not normalized to the SCERPA root.");
+        const auto jobs = QDir(work.filePath("scerpa")).entryList({"and2_*"}, QDir::Dirs);
+        check(jobs.size() == 1 && QFileInfo::exists(work.filePath("scerpa/" + jobs.first() + "/layout.qll")),
+              "Saving DB17 must submit the selected comparison once without another click.");
+    }
+    if (original.isValid()) prefs.setValue(key, original);
+    else prefs.remove(key);
+}
+
+void checkAdaptiveOptions(MolecularEditor *doc, const QTemporaryDir &work)
 {
     auto *action = doc->findChild<QAction *>("molecularAdaptiveSimulation");
-    check(action && action->isEnabled(), "Missing adaptive FFT simulation action.");
+    check(action && action->isEnabled() && !doc->findChild<QAction *>("molecularFftComparison"),
+          "PULSE and SCERPA comparison should share one action.");
     action->trigger();
     qApp->processEvents();
     auto *dialog = doc->findChild<QDialog *>("db17Comparison");
-    check(dialog && dialog->isVisible(), "Adaptive FFT dialog unavailable.");
+    check(dialog && dialog->isVisible(), "PULSE dialog unavailable.");
     auto *mode = dialog->findChild<QComboBox *>("comparisonMode");
     auto *source = dialog->findChild<QComboBox *>("comparisonCase");
     auto *device = dialog->findChild<QComboBox *>("comparisonDevice");
-    auto *single = dialog->findChild<QCheckBox *>("adaptiveOnly");
     auto *cache = dialog->findChild<QCheckBox *>("useSavedFull");
-    check(mode && source && device && single && cache, "Missing adaptive FFT options.");
-    check(action->text().contains("PULSE") && single->text().contains("PULSE"),
-          "The standalone solver and its checkbox must identify PULSE.");
-    check(mode->currentData().toString() == "internal" && source->currentData().toString() == "current" &&
-              single->isChecked() && single->isVisible() && !cache->isVisible(),
-          "Adaptive simulation must open on the current design without extra comparisons.");
-    check(device->isVisible() && device->isEnabled() && device->currentData().toString() == "auto" &&
+    auto *run = dialog->findChild<QPushButton *>("runComparison");
+    check(mode && source && device && cache && run && !dialog->findChild<QCheckBox *>("adaptiveOnly"),
+          "Simulation options should use one mode selector.");
+    const bool zh = UiScale::language() == "zh_CN";
+    const auto runText = zh ? "运行仿真" : "Run simulation";
+    check(mode->currentData() == "pulse" && mode->currentText() == (zh ? "仅运行 PULSE" : "PULSE only") &&
+              source->currentData() == "current" && !cache->isVisible() && run->text() == runText,
+          "PULSE must open on the current design without extra comparisons.");
+    check(mode->findData("scerpa") == 1 && mode->findData("internal") >= 0 && mode->findData("runtime") >= 0,
+          "Comparison and diagnostic modes must remain available.");
+#ifdef Q_OS_LINUX
+    check(device->isVisible() && device->isEnabled() && device->currentData() == "auto" &&
               device->findData("cpu") >= 0 && device->findData("gpu") >= 0,
           "Missing Auto, CPU or GPU selector.");
     device->setCurrentIndex(device->findData("gpu"));
+#else
+    check(device->count() == 1 && device->currentData() == "cpu", "Only CPU is supported on this platform.");
+#endif
+    const auto selected = device->currentData();
     source->setCurrentIndex(source->findData("adder8"));
-    check(source->currentData().toString() == "adder8" && single->isVisible() && single->isChecked() &&
-              !cache->isVisible() && device->currentData().toString() == "gpu",
-          "Selecting a preset discarded the GPU choice or enabled other solves.");
-    single->click();
+    check(source->currentData() == "adder8" && mode->currentData() == "pulse" &&
+              !cache->isVisible() && device->currentData() == selected,
+          "Selecting a preset discarded the device choice or enabled other solves.");
+    mode->setCurrentIndex(mode->findData("internal"));
     const bool cached = !qEnvironmentVariableIsEmpty("IFCN_PULSE_CACHE");
-    check(cache->isVisible() == cached && cache->isChecked() == cached,
+    check(source->currentData() == "adder8" && cache->isVisible() == cached && cache->isChecked() == cached,
           "Only offer saved FFT when a cache has been configured.");
     device->setCurrentIndex(device->findData("cpu"));
-    mode->setCurrentIndex(mode->findData("scerpa"));
-    check(mode->currentText().contains("PULSE") && dialog->windowTitle().contains("PULSE"),
-          "The SCERPA comparison mode and title must identify PULSE.");
-    check(device->currentData().toString() == "cpu" && device->isVisible() &&
-              !single->isVisible() && !cache->isVisible(),
-          "Unexpected device or solver options for SCERPA comparison.");
+    source->setCurrentIndex(source->findData("and2"));
+    for (const auto *key : {"pulse", "scerpa", "pulse", "scerpa"}) {
+        mode->setCurrentIndex(mode->findData(key));
+        check(mode->currentText().contains("PULSE") && dialog->windowTitle().contains("PULSE") &&
+                  source->currentData() == "and2" && device->currentData() == "cpu" &&
+                  !cache->isVisible() && run->isVisible() && run->text() == runText,
+              "Switching modes changed the preset, device or shared run button.");
+    }
+    checkModelPrompt(dialog, run, work);
+    check(mode->currentData() == "scerpa" && source->currentData() == "and2",
+          "Model setup discarded the selected comparison.");
     dialog->close();
     qApp->sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
@@ -136,7 +207,8 @@ void checkAdaptiveReplay(MolecularEditor *doc, const QTemporaryDir &work)
         auto checkSolverName = [dialog] {
             auto *mode = dialog->findChild<QComboBox *>("comparisonMode");
             const auto title = UiScale::language() == "zh_CN" ? "PULSE 与 SCERPA 4 对比" : "PULSE vs. SCERPA 4";
-            check(mode && mode->itemText(mode->findData("scerpa")) == title,
+            check(mode && mode->currentData() == "pulse", "Replaying a standalone result changed the mode.");
+            check(mode->itemText(mode->findData("scerpa")) == title,
                   "SCERPA comparison must name PULSE in the selected language.");
             auto *metrics = dialog->findChild<QTableWidget *>("comparisonMetrics");
             auto *holds = dialog->findChild<QTableWidget *>("comparisonHolds");
@@ -366,7 +438,7 @@ int main(int argc, char **argv)
     check(doc->layoutData().tiles.isEmpty() && !doc->isWindowModified(), "Undo failed.");
     trigger(QKeySequence::Redo);
     check(doc->layoutData().tiles.size() == 1, "Redo failed.");
-    checkAdaptiveOptions(doc);
+    checkAdaptiveOptions(doc, work);
     checkAdaptiveReplay(doc, work);
     tabs->setCurrentIndex(0);
     app.processEvents();

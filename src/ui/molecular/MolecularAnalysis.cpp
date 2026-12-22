@@ -1,7 +1,10 @@
 #include "ComparisonJob.h"
+#include "Db17Model.h"
+#include <QNetworkAccessManager>
 #include "MolecularEditor.h"
 #include "MolecularCanvas.h"
 #include "ui/UiScale.h"
+#include "ui/widgets/DesktopTray.h"
 #include "ui/mainwindow/DesignFile.h"
 #include "ui/widgets/VectorModel.h"
 #include "ui/widgets/waveformwindow.h"
@@ -212,21 +215,67 @@ bool extractRoutingData(const QString &dest, bool bundled)
 }
 } // namespace
 
-void MolecularEditor::modelPreferences()
+bool MolecularEditor::configureModels(QWidget *parent, ModelUse use)
 {
-    QDialog dlg(this);
+    const bool forRun = use != ModelUse::Preferences;
+    const bool live = use == ModelUse::LiveScerpa;
+    auto validSelection = [live](const QString &root) {
+        return mol::validDb17(root) && (!live || QFileInfo(QDir(root).filePath("SCERPA.m")).isFile());
+    };
+    const auto current = db17::Job::database();
+    if (forRun && validSelection(current)) return true;
+    const auto cache = db17::cacheRoot();
+    const bool fetch = use == ModelUse::ChargeTables && (current.isEmpty() || current == cache);
+    if (fetch) {
+        QNetworkAccessManager network;
+        const auto result = db17::fetchTables(parent, cache, network);
+        if (result == db17::FetchResult::Cancelled) return false;
+        if (result == db17::FetchResult::Ready) return true;
+    }
+
+    QDialog dlg(parent);
+    dlg.setObjectName("molecularModels");
     dlg.setWindowTitle(tr("Molecular Models"));
     auto *layout = new QVBoxLayout(&dlg);
-    layout->addWidget(hint(tr("DB17 uses the ideal zwitterionic charge tables from SCERPA. Choose the SCERPA "
-                              "folder or its Database/17.ideal_zwitterionic directory.")));
+    if (fetch)
+        layout->addWidget(hint(UiScale::bilingual(
+            "Could not download or verify DB17. Select a local copy or try again later.",
+            "无法下载或校验 DB17，请选择本地副本或稍后重试。")));
+    layout->addWidget(hint(live ? UiScale::bilingual(
+        "Running SCERPA requires the full extracted SCERPA 4 folder containing SCERPA.m.",
+        "现场重算需要包含 SCERPA.m 的完整 SCERPA 4 解压目录。") : UiScale::bilingual(
+        "Simulation needs the DB17 charge tables from SCERPA. Extract the archive and select the SCERPA folder, Database or 17.ideal_zwitterionic.",
+        "仿真需要 SCERPA 提供的 DB17 电荷数据。解压后，请选择 SCERPA 根目录、Database 或 17.ideal_zwitterionic 目录。")));
+    auto *link = new QLabel(QStringLiteral(
+        "<a href=\"https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip\">%1</a>")
+        .arg(UiScale::bilingual("Download SCERPA 4 from the authors (ZIP)", "从作者的仓库下载 SCERPA 4（ZIP）")));
+    link->setOpenExternalLinks(true);
+    layout->addWidget(link);
     auto *form = new QFormLayout;
     layout->addLayout(form);
-    auto *data = choosePath(dlg, form, tr("SCERPA folder"), db17::Job::database(), true);
-    dialogActions(dlg, layout, tr("Save"));
-    dlg.resize(UiScale::windowSize(&dlg, {560, 170}));
+    auto *data = choosePath(dlg, form, tr("SCERPA folder"), current, true);
+    data->setObjectName("scerpaFolder");
+    auto *status = hint({});
+    layout->addWidget(status);
+    auto *buttons = dialogActions(dlg, layout, forRun ? UiScale::bilingual("Save and run", "保存并运行") : tr("Save"));
+    auto validate = [=] {
+        const auto root = db17::Job::modelRoot(data->text());
+        const bool valid = validSelection(root);
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(valid || (!forRun && root.isEmpty()));
+        status->setText(root.isEmpty() ? QString() : valid
+            ? UiScale::bilingual("DB17 charge tables verified.", "DB17 电荷数据校验通过。")
+            : live ? UiScale::bilingual("Select the full SCERPA 4 folder.", "请选择完整的 SCERPA 4 目录。")
+            : UiScale::bilingual("Missing or invalid DB17 files. Check the extracted folder.",
+                                 "找不到完整且校验正确的 DB17 数据，请检查解压目录。"));
+    };
+    connect(data, &QLineEdit::textChanged, &dlg, validate);
+    validate();
+    dlg.resize(UiScale::windowSize(&dlg, {570, 200}));
     if (dlg.exec() != QDialog::Accepted)
-        return;
-    UiScale::settings().setValue(dbKey, data->text().trimmed());
+        return false;
+    const auto selectedRoot = db17::Job::modelRoot(data->text());
+    UiScale::settings().setValue(dbKey, selectedRoot == db17::cacheRoot() ? QString() : selectedRoot);
+    return true;
 }
 
 void MolecularEditor::simulationSetup()
@@ -358,7 +407,8 @@ void MolecularEditor::simulationSetup()
     if (sim.words != state.sim.words || sim.load != state.sim.load || sim.holdStep != state.sim.holdStep ||
         sim.latency != state.sim.latency)
         commit(next, tr("Simulation settings"));
-    UiScale::settings().setValue(dbKey, data->text().trimmed());
+    const auto selectedRoot = db17::Job::modelRoot(data->text());
+    UiScale::settings().setValue(dbKey, selectedRoot == db17::cacheRoot() ? QString() : selectedRoot);
     if (run)
         runSimulation();
 }
@@ -378,6 +428,7 @@ void MolecularEditor::beginOperation(const QString &title)
             QTimer::singleShot(3000, router, &QProcess::kill);
         }
     });
+    DesktopTray::beginTask(progress);
     progress->show();
     showStatus(title);
 }
@@ -385,13 +436,14 @@ void MolecularEditor::beginOperation(const QString &title)
 void MolecularEditor::endOperation(const QString &error)
 {
     const bool aborted = cancelled->load();
+    DesktopTray::endTask(progress, !aborted && error.isEmpty());
     progress->hide();
     progress->deleteLater();
     progress = nullptr;
     if (aborted)
         showStatus(tr("Canceled"));
     else if (!error.isEmpty())
-        reportError(error);
+        DesktopTray::whenVisible(this, [this, error] { reportError(error); });
     emit calculationFinished(!aborted && error.isEmpty());
 }
 
@@ -401,10 +453,10 @@ void MolecularEditor::runSimulation()
         return;
     if (!rules.errors.isEmpty())
         return showRules();
+    if (!configureModels(this, ModelUse::ChargeTables))
+        return;
     auto sim = state.sim;
     sim.database = db17::Job::database();
-    if (sim.database.isEmpty())
-        return reportError(tr("Choose a SCERPA folder under File → Molecular Models."));
     beginOperation(tr("DB17 · Solving molecular voltages"));
     auto run = std::make_shared<Run>();
     auto *thread = QThread::create([run, design = state.design, sim, stop = cancelled] {
@@ -446,9 +498,11 @@ void MolecularEditor::runSimulation()
             resultPath = run->path;
             lastWave->setEnabled(true);
             showStatus(resultPath);
-            openWaveform(resultPath);
-            if (!run->warning.isEmpty())
-                reportError(run->warning);
+            DesktopTray::whenVisible(this, [this, run] {
+                openWaveform(run->path);
+                if (!run->warning.isEmpty())
+                    reportError(run->warning);
+            });
         }
         endOperation(run->error);
     });

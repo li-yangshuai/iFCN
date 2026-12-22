@@ -1,4 +1,5 @@
 #include "ComparisonJob.h"
+#include "Db17Model.h"
 #include "ui/UiScale.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -69,10 +70,27 @@ QDir Job::backendRoot()
 #endif
 }
 
+QString Job::modelRoot(const QString &selection)
+{
+    const auto path = QDir::fromNativeSeparators(selection.trimmed());
+    if (path.isEmpty()) return {};
+    QDir dir(QDir::cleanPath(path));
+    // Share one root with the native solver, PULSE and live SCERPA.
+    if (dir.dirName() == "17.ideal_zwitterionic" && QFileInfo(dir.absolutePath()).dir().dirName() == "Database")
+        dir.cdUp();
+    if (dir.dirName() == "Database" && dir.exists("17.ideal_zwitterionic"))
+        dir.cdUp();
+    return dir.absolutePath();
+}
+
 QString Job::database()
 {
     const auto path = UiScale::settings().value("molecular/scerpa").toString().trimmed();
-    return path.isEmpty() ? qEnvironmentVariable("IFCN_SCERPA_ROOT") : path;
+    if (!path.isEmpty()) return modelRoot(path);
+    const auto env = qEnvironmentVariable("IFCN_SCERPA_ROOT").trimmed();
+    if (!env.isEmpty()) return modelRoot(env);
+    const auto cache = cacheRoot();
+    return !cache.isEmpty() && QDir(cache).exists() ? cache : QString();
 }
 
 QString Job::python()
@@ -150,8 +168,8 @@ void Job::start(const QString &name, const mol::Design &design, const mol::Simul
         return failed("Missing PULSE backend: " + script);
     const auto interpreter = python();
     if (interpreter.isEmpty()) return failed("Set IFCN_MOLECULAR_PYTHON to a Python 3 interpreter with NumPy.");
-    const QDir db(database());
-    if (database().isEmpty() || !db.exists())
+    const auto db = database();
+    if (db.isEmpty() || !QDir(db).exists())
         return failed(UiScale::bilingual("Choose a SCERPA folder under File → Molecular Models.",
                                         "请在「文件 → 分子模型」中选择 SCERPA 目录。"));
     const auto dir = qEnvironmentVariable("IFCN_FFT_RESULTS",
@@ -184,7 +202,7 @@ void Job::start(const QString &name, const mol::Design &design, const mol::Simul
         env.remove("PYTHONPATH");
     }
 #endif
-    env.insert("IFCN_SCERPA_ROOT", db.absolutePath());
+    env.insert("IFCN_SCERPA_ROOT", db);
     env.insert("IFCN_PULSE_DLL_DIR", QCoreApplication::applicationDirPath());
     env.insert("PYTHONUTF8", "1");
     process.setProcessEnvironment(env);

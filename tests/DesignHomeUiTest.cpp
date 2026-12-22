@@ -104,6 +104,8 @@ void checkPreferences(TabbedMainWindow &host, QMainWindow *editor, const QString
         auto checks = dialog->findChildren<QCheckBox *>();
         auto *updates = dialog->findChild<QCheckBox *>("automaticUpdates");
         check(updates && checks.removeOne(updates), "Missing automatic update preference");
+        auto *tray = dialog->findChild<QCheckBox *>("closeToTray");
+        check(tray && checks.removeOne(tray), "Missing close-to-tray preference");
         if (panel.isEmpty()) {
             check(checks.isEmpty(), "Start page offered editor panels");
         } else {
@@ -159,7 +161,7 @@ void checkLiveLanguage(TabbedMainWindow &host, QMainWindow *home, MolecularEdito
                   "Two different translations did not round-trip");
             check(tabs->tabText(1) == (zh ? "未命名 · FCN" : "Untitled · FCN"), "Stale FCN tab");
             check(adaptive->iconText() == "PULSE" &&
-                      adaptive->text() == (zh ? "PULSE 仿真（CPU/GPU）…" : "PULSE Simulation (CPU/GPU)…"),
+                      adaptive->text() == (zh ? "PULSE 仿真…" : "PULSE Simulation…"),
                   "Stale PULSE action");
             check(simulation->text() == (zh ? "分子仿真…" : "Molecular Simulation…"), "Stale MolFCN menu");
             check(status->toolTip().contains(zh ? "输入时序不平衡" : "Unbalanced input timing") &&

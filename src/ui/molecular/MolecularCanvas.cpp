@@ -5,6 +5,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPaintEvent>
 #include <QSet>
 #include <QHash>
 #include <QWheelEvent>
@@ -92,10 +93,10 @@ void MolecularCanvas::setDesign(const mol::Design &value)
     labels.clear();
     QHash<QPair<int, int>, int> phases;
     QSet<QString> seen;
-    for (const auto &site : design.sites)
+    for (const auto &site : value.sites)
         if (site.role == Role::Active)
             phases.insert({site.pos.x(), site.pos.y()}, site.phase);
-    for (const auto &s : design.sites) {
+    for (const auto &s : value.sites) {
         if ((s.role != Role::Input && s.role != Role::Output) || seen.contains(s.name))
             continue;
         seen.insert(s.name);
@@ -109,7 +110,7 @@ void MolecularCanvas::setDesign(const mol::Design &value)
         }
         labels.append(PinLabel{s.pos, outward, s.name, ink(s)});
     }
-    offset = design.tiles.isEmpty() ? QPoint() : design.tiles.first().origin;
+    offset = value.tiles.isEmpty() ? QPoint() : value.tiles.first().origin;
     select(-1);
     if (design.sites.isEmpty())
         fit();
@@ -122,7 +123,7 @@ void MolecularCanvas::setProbe(const QString &output, int row)
 {
     probeOutput.clear();
     QVector<QPoint> taps;
-    for (const auto &s : design.sites)
+    for (const auto &s : qAsConst(design.sites))
         if (s.role == Role::Output && s.name == output && (s.angle == 0 || s.angle == 180))
             taps.append(s.pos + QPoint(s.angle == 0 ? -1 : 1, 0));
     if (taps.size() == 2 && taps[0].x() == taps[1].x() && (row == 0 || row == 1)) {
@@ -140,9 +141,9 @@ void MolecularCanvas::fit()
         scale = normalZoom;
     } else {
         QRect bounds;
-        for (const auto &s : design.sites)
+        for (const auto &s : qAsConst(design.sites))
             bounds |= QRect(s.pos, QSize(1, 1));
-        for (const auto &t : design.tiles)
+        for (const auto &t : qAsConst(design.tiles))
             bounds |= QRect(t.origin, QSize(10, 10));
         center = QRectF(bounds).center();
         scale = qBound(.001, qMin(width() / (bounds.width() + 8.), height() / (bounds.height() + 7.)), 32.);
@@ -176,6 +177,8 @@ void MolecularCanvas::changeZoom(double factor, QPointF focus)
     fitted = false;
     const auto delta = focus - QPointF(width() / 2., height() / 2.);
     const auto next = qBound(.001, scale * factor, 84.);
+    if (next == scale)
+        return;
     center += delta * (1 / scale - 1 / next);
     scale = next;
     emit zoomChanged(qRound(scale * 100 / normalZoom));
@@ -202,10 +205,10 @@ int MolecularCanvas::hit(QPoint pos) const
     return -1;
 }
 
-void MolecularCanvas::paintEvent(QPaintEvent *)
+void MolecularCanvas::paintEvent(QPaintEvent *event)
 {
     QPainter p(this);
-    p.fillRect(rect(), QColor("#ffffff"));
+    p.fillRect(event->rect(), Qt::white);
     const QPointF origin = QPointF(width() / 2., height() / 2.) - center * scale;
     auto at = [&](QPoint pt) { return origin + QPointF(pt) * scale; };
     const double side = 10 * scale;
@@ -220,9 +223,16 @@ void MolecularCanvas::paintEvent(QPaintEvent *)
             p.drawLine(0, qRound(y), width(), qRound(y));
         if (scale >= 11 && double(width()) * height() / scale / scale < 28000) {
             p.setPen(QColor("#d9e1ec"));
-            for (double y = start.y(); y < height(); y += scale)
-                for (double x = start.x(); x < width(); x += scale)
-                    p.drawPoint(qRound(x), qRound(y));
+            QVector<QPoint> points;
+            const auto dirty = event->rect().adjusted(-1, -1, 1, 1);
+            for (double y = start.y(); y < height() && y <= dirty.bottom(); y += scale) {
+                if (y < dirty.top())
+                    continue;
+                for (double x = start.x(); x < width() && x <= dirty.right(); x += scale)
+                    if (x >= dirty.left())
+                        points.append(QPoint(qRound(x), qRound(y)));
+            }
+            p.drawPoints(points);
         }
     }
     auto outline = [&](QPoint pt, QColor color, bool active) {
@@ -232,10 +242,10 @@ void MolecularCanvas::paintEvent(QPaintEvent *)
         p.setBrush(Qt::NoBrush);
         p.drawRect(area.adjusted(1, 1, -1, -1));
     };
-    const auto viewport = QRectF(rect()).adjusted(-100, -100, 100, 100);
+    const auto dirty = QRectF(event->rect()).adjusted(-3, -3, 3, 3);
     for (int i = 0; i < design.tiles.size(); ++i) {
-        const auto &place = design.tiles[i];
-        if (!viewport.intersects(box(place.origin)))
+        const auto &place = design.tiles.at(i);
+        if (!dirty.intersects(box(place.origin)))
             continue;
         const bool selected = selection == i;
         if (side >= 10)
@@ -267,9 +277,10 @@ void MolecularCanvas::paintEvent(QPaintEvent *)
         }
     }
     p.setRenderHint(QPainter::Antialiasing, scale >= 11);
-    for (const auto &s : design.sites) {
+    const auto siteOrigins = dirty.adjusted(-scale, -scale, 0, 0);
+    for (const auto &s : qAsConst(design.sites)) {
         const auto pos = at(s.pos);
-        if (!viewport.contains(pos))
+        if (!siteOrigins.contains(pos))
             continue;
         if (scale >= 4 && scale < 11 && !design.tiles.isEmpty() && s.role == Role::Active) {
             const QPoint d = s.pos - offset;
@@ -280,6 +291,7 @@ void MolecularCanvas::paintEvent(QPaintEvent *)
         paintSite(p, s, pos, scale);
     }
     if (scale >= 4) {
+        const auto viewport = QRectF(rect()).adjusted(-100, -100, 100, 100);
         auto labelFont = original;
         labelFont.setBold(true);
         p.setFont(labelFont);
@@ -324,7 +336,7 @@ void MolecularCanvas::paintEvent(QPaintEvent *)
                 const auto area = tagAt(tip).adjusted(-3,-3,3,3);
                 if (!QRectF(rect()).contains(area)) continue;
                 bool clear = true;
-                for (const auto &tile : design.tiles) {
+                for (const auto &tile : qAsConst(design.tiles)) {
                     if (area.intersects(box(tile.origin))) { clear = false; break; }
                 }
                 if (clear) { edge = tip; break; }
@@ -340,7 +352,7 @@ void MolecularCanvas::paintEvent(QPaintEvent *)
     }
     if (hovering && (!tool.isEmpty() || dragging) && !panning) {
         const auto target = snap(pointer);
-        const auto *tile = mol::findTile(dragging && selection >= 0 ? design.tiles[selection].id : tool);
+        const auto *tile = mol::findTile(dragging && selection >= 0 ? design.tiles.at(selection).id : tool);
         if (tile) {
             const int occupied = hit(pointer);
             outline(target,
@@ -391,6 +403,8 @@ void MolecularCanvas::mousePressEvent(QMouseEvent *e)
 }
 void MolecularCanvas::mouseMoveEvent(QMouseEvent *e)
 {
+    const bool wasPreviewing = hovering && (dragging || !tool.isEmpty());
+    const QPoint previous = pointer;
     hovering = true;
     if (panning) {
         center -= QPointF(e->pos() - pointer) / scale;
@@ -400,13 +414,31 @@ void MolecularCanvas::mouseMoveEvent(QMouseEvent *e)
         dragging = true;
     }
     pointer = e->pos();
-    if (panning || dragging || !tool.isEmpty())
+    if (panning) {
         update();
+    } else if (dragging || !tool.isEmpty()) {
+        // The preview only changes when it crosses a tile boundary.
+        const auto from = snap(previous), to = snap(pointer);
+        if (wasPreviewing && from == to)
+            return;
+        if (!wasPreviewing && design.sites.isEmpty()) {
+            update(); // Hide the empty-canvas hint.
+            return;
+        }
+        const QPointF origin = QPointF(width() / 2., height() / 2.) - center * scale;
+        auto previewRect = [&](QPoint tile) {
+            return QRectF(origin + QPointF(tile) * scale, QSizeF(10 * scale, 10 * scale))
+                .toAlignedRect().adjusted(-3, -3, 3, 3);
+        };
+        if (wasPreviewing)
+            update(previewRect(from));
+        update(previewRect(to));
+    }
 }
 void MolecularCanvas::mouseReleaseEvent(QMouseEvent *e)
 {
     if (dragging && selection >= 0 && e->button() == Qt::LeftButton && rect().contains(e->pos()))
-        emit placed(design.tiles[selection].id, snap(e->pos()), selection);
+        emit placed(design.tiles.at(selection).id, snap(e->pos()), selection);
     panning = dragging = false;
     setCursor(tool.isEmpty() ? Qt::ArrowCursor : Qt::CrossCursor);
     update();

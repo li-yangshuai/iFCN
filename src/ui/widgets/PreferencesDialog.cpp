@@ -144,6 +144,18 @@ PreferencesDialog::PreferencesDialog(QWidget *editor, const QList<QAction *> &pa
     group->setVisible(!panels.isEmpty());
     stack->addWidget(group);
 
+    auto *window = new QGroupBox(UiScale::bilingual("Window behavior", "窗口行为"));
+    auto *windowLayout = new QVBoxLayout(window);
+    auto *closeToTray = new QCheckBox(UiScale::bilingual(
+        "Keep iFCN in the system tray when the main window closes", "关闭主窗口后，iFCN 继续在系统托盘中运行"));
+    closeToTray->setObjectName("closeToTray");
+    closeToTray->setChecked(UiScale::settings().value("general/closeToTray", true).toBool());
+    closeToTray->setToolTip(UiScale::bilingual(
+        "Without a system tray, closing the main window exits iFCN as usual.",
+        "如果系统托盘不可用，关闭主窗口将照常退出 iFCN。"));
+    windowLayout->addWidget(closeToTray);
+    stack->addWidget(window);
+
     auto *updates = new QGroupBox(tr("Updates"));
     auto *updateLayout = new QVBoxLayout(updates);
     auto *automatic = new QCheckBox(tr("Check GitHub for updates at startup"));
@@ -157,11 +169,13 @@ PreferencesDialog::PreferencesDialog(QWidget *editor, const QList<QAction *> &pa
     layout->addWidget(scroll);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::RestoreDefaults | QDialogButtonBox::Ok |
                                           QDialogButtonBox::Cancel | QDialogButtonBox::Apply);
-    buttons->button(QDialogButtonBox::RestoreDefaults)->setToolTip(
-        tr("Reset appearance, language, panels and update checks when you apply these settings."));
+    buttons->button(QDialogButtonBox::RestoreDefaults)->setToolTip(UiScale::bilingual(
+        "Restore the default preferences and panel layout when you apply.",
+        "点击应用后，偏好设置和面板布局将恢复为默认值。"));
     buttons->button(QDialogButtonBox::Apply)->setToolTip(tr("Save changes and keep Preferences open."));
     layout->addWidget(buttons);
     auto apply = [=] {
+        UiScale::settings().setValue("general/closeToTray", closeToTray->isChecked());
         UiScale::settings().setValue("updates/automatic", automatic->isChecked());
         UiScale::setLanguage(language->currentData().toString());
         UiScale::setAppearance(theme->currentData().toString(), slider->value() * 10);
@@ -193,6 +207,7 @@ PreferencesDialog::PreferencesDialog(QWidget *editor, const QList<QAction *> &pa
         slider->setValue(10);
         theme->setCurrentIndex(0);
         language->setCurrentIndex(0);
+        closeToTray->setChecked(true);
         automatic->setChecked(true);
         for (int i = 0; i < checks.size(); ++i)
             checks.at(i)->setChecked(panels.at(i)->property("defaultVisible").toBool());

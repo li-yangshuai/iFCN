@@ -816,6 +816,18 @@ target_include_directories(random_clock_progress_ui_tests PRIVATE "${PROJECT_SOU
 add_test(NAME random_clock_progress_ui_regression COMMAND random_clock_progress_ui_tests)
 set_tests_properties(random_clock_progress_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 35)
 
+add_executable(db17_model_tests Db17ModelTest.cpp)
+target_link_libraries(db17_model_tests PRIVATE ifcn_ui)
+target_include_directories(db17_model_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME db17_model_regression COMMAND db17_model_tests)
+set_tests_properties(db17_model_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+
+add_executable(desktop_tray_ui_tests DesktopTrayUiTest.cpp)
+target_link_libraries(desktop_tray_ui_tests PRIVATE ifcn_ui)
+target_include_directories(desktop_tray_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME desktop_tray_ui_regression COMMAND desktop_tray_ui_tests)
+set_tests_properties(desktop_tray_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 15)
+
 add_executable(update_dialog_tests UpdateDialogUnitTest.cpp)
 target_link_libraries(update_dialog_tests PRIVATE ifcn_ui)
 target_include_directories(update_dialog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")

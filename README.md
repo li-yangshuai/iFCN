@@ -14,6 +14,8 @@ iFCN 是基于 Qt 的场耦合纳米电路设计工具。在首页选择 **FCN**
 
 macOS 版未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python 后端。应用未经 Apple 公证，首次打开时系统可能要求确认。
 
+**后台运行**　在支持系统托盘的桌面上，关闭主窗口或运行中的 PULSE 仿真窗口，iFCN 会保留当前设计并在后台继续计算。点击托盘图标恢复窗口，右键选择“退出 iFCN”可退出程序。退出前请先完成或取消正在运行的任务。在 **编辑 → 偏好设置… → 窗口行为** 中可以关闭此功能。无系统托盘时，关闭主窗口仍会按正常流程退出。
+
 **版本提醒**　iFCN 默认在启动后通过 GitHub 后台检查稳定版，每 24 小时最多自动检查一次。发现新版本时弹出提醒，检查失败时保持静默。在 **Edit → Preferences… → Updates** 中可关闭自动检查，或随时从 **Help → Check for Updates…** 手动检查。
 
 升级前请保存电路。点击 **Download and Install** 后，安装版会下载更新、校验 SHA-256 并安装。Ubuntu 需要系统授权，macOS 需要安装目录的写入权限。便携版需手动安装。
@@ -39,12 +41,15 @@ macOS 版未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python 后端。应用未�
 ## 分子电路设计与 PULSE 仿真
 
 1. 用 **New MolFCN Design** 新建版图，选择 **AND**，在画布上放置一个门。保存为 `.molfcn` 可保留版图、输入向量和仿真设置。用 **File → Open** 导入 `.qll`，用 **File → Export QLL Geometry…** 导出版图。
-2. 两种求解器都需要单独配置 DB17 电荷数据。请下载并解压都灵理工大学团队开发的独立仿真平台 [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip)。在 **File → Molecular Models…** 中选择包含 `Database/17.ideal_zwitterionic` 的根目录，或用 `IFCN_SCERPA_ROOT` 设置默认路径。
+2. 若未配置本地模型，桌面版首次运行 PULSE 或原生 DB17 仿真时会通过 HTTPS 从都灵理工大学团队在 GitHub 上的 [SCERPA 仓库](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c/Database/17.ideal_zwitterionic)下载 `info.txt`、`ck1.txt` 和 `ck3.txt`（共约 7 KB）。iFCN 校验各文件的 SHA-256 值后在本地缓存，后续可离线仿真。下载时不会上传版图或输入向量。
+
+   首次仿真需离线运行时，请提前解压 [SCERPA 4](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip)，在 **File → Molecular Models…** 中选择根目录、`Database` 或 `17.ideal_zwitterionic`，或用 `IFCN_SCERPA_ROOT` 设置默认路径。自动下载或校验失败时，也可在弹出的对话框中选择本地目录。
+
 3. 打开 **Simulation → Molecular Simulation…**（`F5`），编辑向量、输出负载和采样步。所有输入每周期同步更新一次。按顺序输入 `00`、`01`、`10`、`11`，单个 AND 门延迟一拍，预期读数为 `0 0 0 1`。DB17 采用准静态模型，每周期 28 步，步数不代表物理时间。两路探针判值不一致时显示 `X`。
 
 ### 运行 PULSE
 
-[PULSE](src/molecular/pulse/) 是 iFCN 的分子电路求解器。发行包内置 CPU 动态库 `ifcn_pulse`，使用双精度 [FFTW 3](https://www.fftw.org/download.html)（[GPL-2.0-or-later](https://www.fftw.org/doc/License-and-Copyright.html)）。按上面的步骤配置 SCERPA 数据后，确认 Python 环境可用。
+[PULSE](src/molecular/pulse/) 是 iFCN 的分子电路求解器。发行包内置 CPU 动态库 `ifcn_pulse`，使用双精度 [FFTW 3](https://www.fftw.org/download.html)（[GPL-2.0-or-later](https://www.fftw.org/doc/License-and-Copyright.html)）。请先确认 Python 环境可用。
 
 | 平台 | PULSE 运行环境 |
 | --- | --- |
@@ -52,13 +57,15 @@ macOS 版未捆绑 2DDWave-LGD 和 LGD Max 所需的 Python 后端。应用未�
 | Ubuntu 24.04 | 使用上面的 `apt install` 命令安装 DEB，系统会一并安装 Python、NumPy 和 FFTW 运行库。 |
 | macOS | 自行安装 Python 3.10 或更高版本及 NumPy。启动程序前将 `IFCN_MOLECULAR_PYTHON` 设为该解释器的绝对路径。 |
 
-在 MolFCN 编辑器中选择 **仿真 → PULSE 仿真（CPU/GPU）…**，可仿真当前设计或预设电路。当前设计需为平面版图，输入向量为二进制，各输出延迟相同，每条输出通道设置 4 个负载位点。设备默认自动选择。Linux 可选 CUDA 加速，需要兼容的 NVIDIA 驱动、`nvcc`、cuFFT 和主机 C++ 编译器。GPU 不可用时会切换至 CPU 并提示。`F5` 仍运行原生 DB17 求解器。
+在 MolFCN 编辑器中选择 **仿真 → PULSE 仿真…**，或点击工具栏的 **PULSE**。模式下拉框默认为 **仅运行 PULSE**。选择当前设计或预设电路，点击 **运行仿真**。当前设计需为平面版图，输入向量为二进制，各输出延迟相同，每条输出通道设置 4 个负载位点。`F5` 仍运行原生 DB17 求解器。
+
+Windows 和 macOS 使用 CPU。Linux 默认自动选择设备，可选 CUDA 加速，需要兼容的 NVIDIA 驱动、`nvcc`、cuFFT 和主机 C++ 编译器。GPU 不可用时会自动切换至 CPU 并提示。
 
 若有效输出仅占部分周期，单独运行 PULSE 后会优先显示 **有效输出**。在表格中选择一个采样点，可在下图查看附近三个周期的波形。点击 **完整波形** 可查看流水线填充过程。两种视图均保留原始步号，导出 CSV 时包含完整波形。
 
 ### 对照 SCERPA 与内部诊断
 
-在 **仿真 → PULSE 与 SCERPA 4 对比…** 中选择 Wire、INV、AND2 或 NAND2。默认现场计算 PULSE，并与随包保存的 SCERPA 4 参考电压对照。可导出两排探针的电压、逐步差值和截图。勾选 **现场重算 SCERPA 4** 仅适用于 Linux，需要上述完整 SCERPA 版本和 GNU Octave 8.4.0。将 `octave-cli` 加入 `PATH`，或用 `IFCN_OCTAVE` 指定其路径。
+在同一窗口的模式下拉框中选择 **PULSE 与 SCERPA 4 对比**，选定 Wire、INV、AND2 或 NAND2，点击 **运行仿真**。默认现场计算 PULSE，并与随包保存的 SCERPA 4 参考电压对照。可导出两排探针的电压、逐步差值和截图。如需 **现场重算 SCERPA 4**，请在 Linux 上安装 GNU Octave 8.4.0，并在 **File → Molecular Models…** 中选择上述完整 SCERPA 4 解压目录（含 `SCERPA.m`）。将 `octave-cli` 加入 `PATH`，或用 `IFCN_OCTAVE` 指定其路径。
 
 对于 8 位加法器等大电路，选择 **FFT 内部算法诊断** 可将 PULSE 与全场 FFT 对照。在 **大电路耗时对比** 中可查看 C17 和各加法器的[预存报告](src/molecular/pulse/runs/large/)。超时或超出内存上限时，报告记录的是停止时间。
 

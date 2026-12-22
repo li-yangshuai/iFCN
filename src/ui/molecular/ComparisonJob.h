@@ -18,6 +18,7 @@ public:
     ~Job() override;
     static QDir backendRoot();
     static QString python();
+    static QString modelRoot(const QString &selection);
     static QString database();
     static QString geometryPath(const QString &name);
     void start(const QString &name, const mol::Design &design, const mol::Simulation &sim,

@@ -7,15 +7,15 @@ Yangshuai Li and Guangjun Xie
 Start with the [eight layouts in Table I](table_I/) for the direct comparison with SCERPA.
 The [full index](layouts.tsv) lists 52 QLL files across the paper, including the load and array size variants. Search by circuit, table or figure. Each link below opens the corresponding source file.
 
-To inspect a layout, download the raw `.qll` file and choose **File → Open** in the MolFCN workspace of [*iFCN* 0.12.0](../../README.en.md). The QLL stores geometry and clock phases. The [input sequences and readout steps](stimuli.json) are separate experimental settings. Opening the file alone does not run the experiment.
+To inspect a layout, download the raw `.qll` file and choose **File → Open** in the MolFCN workspace of [*iFCN*](../../README.en.md). The QLL stores geometry and clock phases. The [input sequences and readout steps](stimuli.json) are separate experimental settings. Opening the file alone does not run the experiment.
 
 ## Run an example in iFCN
 
-PULSE is iFCN’s molecular circuit solver. Configure the external [SCERPA distribution](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip) for its DB17 charge data. Extract the archive and select the folder containing `Database/17.ideal_zwitterionic` in **File → Molecular Models…** or set `IFCN_SCERPA_ROOT`. See the [runtime requirements](../../README.en.md#run-pulse) for each operating system.
+If no model is configured, iFCN downloads the three [SCERPA DB17 data files](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c/Database/17.ideal_zwitterionic) (about 7 KB) on first use, verifies their hashes and caches them for offline runs. No layouts are uploaded. To start offline or recover from a failed download, select the extracted [SCERPA 4](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip) folder in **File → Molecular Models…** or set `IFCN_SCERPA_ROOT` before the first run. See the [runtime requirements](../../README.en.md#run-pulse) for each operating system.
 
-Choose **Simulation → PULSE Simulation (CPU/GPU)…** for a new PULSE run on a preset or the current design. For an initial comparison, open **Simulation → PULSE vs. SCERPA 4…** and select AND2. iFCN computes PULSE voltages and compares them with a stored SCERPA 4 trace. The expected bits are `0 0 0 1` for `00`, `01`, `10`, `11`.
+Choose **Simulation → PULSE Simulation…**. Leave the mode set to **PULSE only**, select AND2 and click **Run simulation**. For a comparison, switch the mode dropdown to **PULSE vs. SCERPA 4** and click **Run simulation** again. iFCN computes PULSE voltages and compares them with a stored SCERPA 4 trace. The expected bits are `0 0 0 1` for `00`, `01`, `10`, `11`.
 
-The GUI includes four SCERPA comparison presets (Wire, INV, AND2 and NAND2). **Rerun SCERPA 4** requires Linux, GNU Octave 8.4.0 and the full external SCERPA revision linked above. The eight-circuit table below records the paper’s experiments separately.
+The GUI includes four SCERPA comparison presets (Wire, INV, AND2 and NAND2). **Rerun SCERPA 4** requires Linux, GNU Octave 8.4.0 and the full SCERPA 4 folder containing `SCERPA.m`. The eight-circuit table below records the paper’s experiments separately.
 
 ## Table I
 
@@ -87,4 +87,4 @@ Validation of this dataset included repeat PULSE runs on 42 distinct layouts. Th
 
 The [SIM(7) library](https://github.com/vlsi-nanocomputing/SIM7/tree/34922c36757c0a9378739553f9f71ed7ba7adc72) is from QNANO, Politecnico di Torino. See the [publication](https://doi.org/10.1109/LANANO68466.2025.11512469) and [MIT license](LICENSE-SIM7).
 
-[SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c) by Giuliana Beretta and Yuri Ardesi at Politecnico di Torino provided the independent reference simulations. Please cite Ardesi et al. for the [SCERPA algorithm (TCAD, 2020)](https://doi.org/10.1109/TCAD.2019.2960360), [clocked simulation (TVLSI, 2021)](https://doi.org/10.1109/TVLSI.2020.3045198) and the [DB17 charge model (Electronics, 2022)](https://doi.org/10.3390/electronics11020276). Users obtain the simulator and DB17 charge data separately. See the [iFCN notices](../../NOTICE) for full references and library credits.
+[SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c) by Giuliana Beretta and Yuri Ardesi at Politecnico di Torino provided the independent reference simulations. Please cite Ardesi et al. for the [SCERPA algorithm (TCAD, 2020)](https://doi.org/10.1109/TCAD.2019.2960360), [clocked simulation (TVLSI, 2021)](https://doi.org/10.1109/TVLSI.2020.3045198) and the [DB17 charge model (Electronics, 2022)](https://doi.org/10.3390/electronics11020276). See the [iFCN notices](../../NOTICE) for full references and library credits.

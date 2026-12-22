@@ -20,6 +20,8 @@ struct Result {
     int molecules = 0;
     double maxResidual = 0;
 };
+// Verify the external charge tables using the same checks as the solver.
+bool validDb17(const QString &path);
 using Progress = std::function<bool(int, int)>; // false cancels
 Result simulate(const Design &design, const Simulation &config,
                 Progress progress = {}); // throws std::runtime_error on error

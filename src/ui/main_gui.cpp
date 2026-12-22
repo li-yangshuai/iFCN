@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QIcon>
 #include "ui/UiScale.h"
+#include "ui/widgets/DesktopTray.h"
 #include <QMenu>
 #include <QMenuBar>
 #include <QPlainTextEdit>
@@ -605,6 +606,7 @@ int main(int argc,char *argv[])
 
     if (screenshotPath.isEmpty() && !qEnvironmentVariableIsSet("IFCN_NONINTERACTIVE") &&
         app.platformName() != "offscreen" && app.platformName() != "minimal") {
+        new DesktopTray(&mainWindow);
         QTimer::singleShot(2000, &mainWindow, [&mainWindow] {
             UpdateDialog::checkOnStartup(&mainWindow);
         });

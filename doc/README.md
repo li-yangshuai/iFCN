@@ -42,16 +42,27 @@ Use **File → Open** to load a [PULSE example](../results/PULSE/) or place a ga
 
 ### Set up the model
 
-PULSE is iFCN’s molecular circuit solver. Both PULSE and the native DB17 solver read charge tables from [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip), a separate simulator developed at Politecnico di Torino. Extract the archive and choose its root directory containing `Database/17.ideal_zwitterionic` under **File → Molecular Models…**. You can also set `IFCN_SCERPA_ROOT` before launching iFCN.
+PULSE and the native DB17 solver use charge tables from [SCERPA](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c/Database/17.ideal_zwitterionic), an independent simulator from Politecnico di Torino. If no local model is configured, the desktop app downloads only `info.txt`, `ck1.txt` and `ck3.txt` (about 7 KB total) from the authors’ GitHub repository over HTTPS on the first run. It verifies the SHA-256 hashes and caches the files for offline use. Your layout and input vectors stay on your computer.
 
-Desktop packages include the `ifcn_pulse` CPU library linked against double-precision FFTW 3. Windows includes Python and NumPy. Ubuntu installs the dependencies through `apt`. On macOS, install Python 3.10 or newer with NumPy and set `IFCN_MOLECULAR_PYTHON` to that interpreter’s absolute path. See the [installation guide](../README.en.md#run-pulse) for optional CUDA support on Linux.
+To start offline, extract [SCERPA 4](https://github.com/vlsi-nanocomputing/SCERPA/archive/f2e21800bc2ea3571901d20fae467e22d909a36c.zip) in advance. Under **File → Molecular Models…**, select its root, `Database` or `17.ideal_zwitterionic` folder. You can also set `IFCN_SCERPA_ROOT` before the first launch. If the download or verification fails, select a local copy in the dialog.
+
+Desktop packages include the `ifcn_pulse` CPU library linked against double-precision FFTW 3. Windows includes Python and NumPy. Ubuntu installs the dependencies through `apt`. On macOS, install Python 3.10 or newer with NumPy and set `IFCN_MOLECULAR_PYTHON` to that interpreter’s absolute path. Windows and macOS use the CPU. Linux supports [optional CUDA acceleration](../README.en.md#run-pulse) with automatic CPU fallback.
 
 ### Run and compare
 
-- **Simulation → Molecular Simulation…** (`F5`) opens the native DB17 solver. Set the inputs, output load and hold step. One cycle contains 28 quasi-static steps.
-- **Simulation → PULSE Simulation (CPU/GPU)…** runs PULSE on the current design or a preset. Try AND2 with the CPU first. Inspect **Valid Outputs** to see decoded samples or **Full Trace** for the entire run.
-- **Simulation → PULSE vs. SCERPA 4…** runs PULSE with the same preset inputs as the stored SCERPA 4 traces for Wire, INV, AND2 and NAND2. Choose **Rerun SCERPA 4** on Linux to recompute the reference with GNU Octave 8.4.0 and the full SCERPA revision linked above. Use `IFCN_OCTAVE` if `octave-cli` is outside `PATH`. Export the traces and differences to CSV for analysis.
-- For C17 or an adder, select **Internal FFT diagnostics** to use the full-field FFT calculation as the reference.
+**Simulation → Molecular Simulation…** (`F5`) opens the native DB17 solver. Set the inputs, output load and hold step. One cycle contains 28 quasi-static steps.
+
+For PULSE, choose **Simulation → PULSE Simulation…** or click **PULSE** on the toolbar. Choose a mode from the dropdown, select a circuit and click **Run simulation**.
+
+- **PULSE only** (default) runs the current design or a preset. Try AND2 first. Inspect **Valid Outputs** to see decoded samples or **Full Trace** for the entire run.
+- **PULSE vs. SCERPA 4** compares the new PULSE run with stored SCERPA 4 traces for Wire, INV, AND2 or NAND2 using the same inputs. To use **Rerun SCERPA 4**, install GNU Octave 8.4.0 on Linux and configure the full SCERPA 4 folder containing `SCERPA.m`. Use `IFCN_OCTAVE` if `octave-cli` is outside `PATH`. Export the traces and differences to CSV for analysis.
+- **Internal FFT diagnostics** uses the full-field FFT calculation as the reference for C17 or an adder.
+
+## Background tasks
+
+Closing the main window moves iFCN to the system tray by default. While PULSE, native DB17 simulation or molecular routing is running, closing the task window also hides the workspace and leaves the calculation running. Use **Cancel** to stop the calculation. Click the tray icon or choose **Open iFCN** to return to the same session. Task notifications depend on your desktop settings.
+
+After the task finishes, choose **Quit iFCN** from the tray menu to exit. iFCN prompts you to save modified designs. To restore normal close behavior, turn the option off in **Edit → Preferences… → Window behavior**. Desktops without a system tray use normal close behavior automatically.
 
 ## Help and updates
 

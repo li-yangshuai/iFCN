@@ -93,8 +93,18 @@ void checkWheelZoom()
     assert(qFuzzyCompare(scroll(canvas, 1200), 1.25 * 1.25 * 1.25));
     canvas.setCanvasScale(47.0, cursor);
     assert(qFuzzyCompare(scroll(canvas, 120), 48.0));
+    auto *cell = new QCADCellItem(CellType::NormalCell);
+    scene.addItem(cell);
+    assert(cell->cacheMode() == QGraphicsItem::DeviceCoordinateCache);
     canvas.setCanvasScale(0.055, cursor);
     assert(qFuzzyCompare(scroll(canvas, -120), 0.05));
+    assert(cell->cacheMode() == QGraphicsItem::NoCache);
+    auto *added = new QCADCellItem(CellType::NormalCell);
+    scene.addItem(added);
+    assert(added->cacheMode() == QGraphicsItem::NoCache);
+    canvas.setCanvasScale(2.0, cursor);
+    assert(cell->cacheMode() == QGraphicsItem::DeviceCoordinateCache &&
+           added->cacheMode() == QGraphicsItem::DeviceCoordinateCache);
 
     CircuitSchematicView schematic;
     LayeredStructure3DView structure;

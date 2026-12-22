@@ -399,6 +399,17 @@ public:
 
 } // namespace
 
+bool validDb17(const QString &path)
+{
+    if (path.isEmpty()) return false;
+    try {
+        const Transfer table(path);
+        return true;
+    } catch (const std::runtime_error &) {
+        return false;
+    }
+}
+
 Result simulate(const Design &design, const Simulation &config, Progress progress)
 try {
     const Plan plan = validate(design, config);

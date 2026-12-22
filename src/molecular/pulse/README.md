@@ -1,12 +1,14 @@
 # PULSE molecular simulation
 
-PULSE solves four-phase molecular layouts using a full-field FFT, local self-consistency iterations and a monitor for switching regions. The CPU implementation is in [screen.cpp](screen.cpp) and [monitor.hpp](monitor.hpp). The optional [CUDA backend](gpu/) accelerates model construction and PULSE solves. The Python entry points also drive the iFCN comparison window.
+PULSE solves four-phase molecular layouts using a full-field FFT, local self-consistency iterations and a monitor for switching regions. The CPU implementation is in [screen.cpp](screen.cpp) and [monitor.hpp](monitor.hpp). The optional [CUDA backend](gpu/) accelerates model construction and PULSE solves. The Python entry points also drive the iFCN PULSE simulation window.
 
 ## Run a gate
 
-Select the extracted [SCERPA 4 reference revision](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c) in **File → Molecular Models**. Command-line runs use `IFCN_SCERPA_ROOT` for the same directory. It must contain `Database/17.ideal_zwitterionic`. The simulator verifies the DB17 transfer tables before solving.
+In iFCN, open **Simulation → PULSE Simulation…**, select **PULSE only** (default) or **PULSE vs. SCERPA 4** in the mode dropdown, choose NAND2 and click **Run simulation**.
 
-Run these commands in the directory containing `solve.py`, with Python 3 and NumPy installed.
+If no model is configured, the first PULSE or native DB17 simulation in the desktop app downloads `info.txt`, `ck1.txt` and `ck3.txt` (about 7 KB) via HTTPS from the authors’ [SCERPA 4 reference revision](https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c), verifies their SHA-256 hashes and caches them for offline use. No layouts or vectors are uploaded. To start offline, select the extracted SCERPA root in **File → Molecular Models…** or set `IFCN_SCERPA_ROOT` before the first run. If the download or verification fails, iFCN prompts for a local folder.
+
+Command-line runs require a local model. Set `IFCN_SCERPA_ROOT` to the extracted SCERPA directory containing `Database/17.ideal_zwitterionic`. Run these commands in the directory containing `solve.py`, with Python 3 and NumPy installed.
 
 ```sh
 export IFCN_SCERPA_ROOT="/path/to/SCERPA"
@@ -23,7 +25,7 @@ The first command runs PULSE and compares all 160 molecular voltages at each sim
 | `c17`, `fa`, `adder2`, `adder4`, `adder8` | Dedicated logic circuits with fixed launch patterns and known outputs |
 | `project.py` with an iFCN version 1 DB17 document | Current planar design with four load sites per output lane, binary vectors and equal output latencies |
 
-Use `--adaptive-only` for PULSE alone. Omit that flag to run the full-field FFT, the unguarded variant and PULSE. The gate presets also load the SCERPA record in this mode. For a project without expected output words, the full-field FFT provides a numerical reference. The PULSE-only run reports the decoded outputs with zero independent checks.
+Use `--adaptive-only` for **PULSE only** or `--vs-scerpa` for **PULSE vs. SCERPA 4**. With neither flag, the CLI runs the full-field FFT, the unguarded variant and PULSE. The gate presets also load the SCERPA record in this mode. For a project without expected output words, the full-field FFT provides a numerical reference. The PULSE-only run reports the decoded outputs with zero independent checks.
 
 ## Platforms and dependencies
 
@@ -42,6 +44,6 @@ Run `python3 -B tests/test_pulse.py` to check the archived traces, circuit metad
 
 ## Attribution
 
-The [SCERPA simulator](https://github.com/vlsi-nanocomputing/SCERPA) is the work of Giuliana Beretta and Yuri Ardesi at Politecnico di Torino. Cite the SCERPA [TCAD paper](https://doi.org/10.1109/TCAD.2019.2960360), [TVLSI paper](https://doi.org/10.1109/TVLSI.2020.3045198) and [DB17 model](https://doi.org/10.3390/electronics11020276) when using these references. The `scerpa` folder contains the iFCN experiment drivers, checksums and recorded outputs. Obtain the external simulator and charge data from their authors.
+The [SCERPA simulator](https://github.com/vlsi-nanocomputing/SCERPA) is the work of Giuliana Beretta and Yuri Ardesi at Politecnico di Torino. Cite the SCERPA [TCAD paper](https://doi.org/10.1109/TCAD.2019.2960360), [TVLSI paper](https://doi.org/10.1109/TVLSI.2020.3045198) and [DB17 model](https://doi.org/10.3390/electronics11020276) when using these references. The `scerpa` folder contains the iFCN experiment drivers, checksums and recorded outputs.
 
 The layouts use [SIM(7)](https://github.com/vlsi-nanocomputing/SIM7) by QNANO, Politecnico di Torino. See the [SIM(7) publication](https://doi.org/10.1109/LANANO68466.2025.11512469) and [MIT license](../sim7/LICENSE).

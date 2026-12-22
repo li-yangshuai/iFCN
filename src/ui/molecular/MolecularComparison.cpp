@@ -4,6 +4,7 @@
 #include "MolecularCanvas.h"
 #include "MolecularEditor.h"
 #include "ui/UiScale.h"
+#include "ui/widgets/DesktopTray.h"
 #include "ui/widgets/PreferencesDialog.h"
 
 #include <QCheckBox>
@@ -244,7 +245,7 @@ class Comparison final : public QDialog
     MolecularCanvas *canvas;
     ComparisonPlot *plot;
     QComboBox *mode, *source, *device, *port, *lane;
-    QCheckBox *archived, *single, *rerun;
+    QCheckBox *archived, *rerun;
     QPushButton *run, *stop, *load, *csv, *timesCsv, *png, *location, *peak;
     QPushButton *fullTrace, *validOutputs;
     QSpinBox *cursor;
@@ -257,12 +258,11 @@ class Comparison final : public QDialog
     bool replay = false, switchedToCpu = false;
 
 public:
-    explicit Comparison(MolecularEditor *owner, bool adaptiveOnly = false)
+    explicit Comparison(MolecularEditor *owner)
         : QDialog(owner), editor(owner), job(new db17::Job(this))
     {
         setWindowFlags(windowFlags() | Qt::WindowMinMaxButtonsHint);
         setObjectName("db17Comparison");
-        setWindowTitle(t("iFCN  ·  DB17 FFT solver comparison", "iFCN  ·  DB17 分子电路 FFT 仿真对比"));
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowModality(Qt::WindowModal);
         PreferencesDialog::installShortcut(this);
@@ -276,10 +276,11 @@ public:
         top->addWidget(title);
         mode = new QComboBox;
         mode->setObjectName("comparisonMode");
+        mode->setAccessibleName(t("Simulation mode", "仿真模式"));
+        mode->addItem(t("PULSE only", "仅运行 PULSE"), "pulse");
         mode->addItem(t("PULSE vs. SCERPA 4", "PULSE 与 SCERPA 4 对比"), "scerpa");
         mode->addItem(t("Internal FFT diagnostics", "FFT 内部算法诊断"), "internal");
         mode->addItem(t("Large-circuit runtimes", "大电路耗时对比"), "runtime");
-        if (adaptiveOnly) mode->setCurrentIndex(mode->findData("internal"));
         top->addWidget(mode);
         source = new QComboBox;
         source->setObjectName("comparisonCase");
@@ -289,6 +290,7 @@ public:
         device = new QComboBox;
         device->setObjectName("comparisonDevice");
         device->setAccessibleName(t("PULSE device", "PULSE 计算设备"));
+#ifdef Q_OS_LINUX
         device->addItem(t("Auto", "自动"), "auto");
         device->addItem("CPU", "cpu");
         device->addItem("GPU", "gpu");
@@ -296,6 +298,11 @@ public:
                              "if CUDA is unavailable. This setting applies to PULSE modeling and solving only.",
                              "自动模式下，分子数达到 3,000 时优先使用 GPU。自动和 GPU 模式在 CUDA 不可用时"
                              "都会切换到 CPU，并在状态栏提示。此设置仅影响 PULSE 的建模与求解。"));
+#else
+        device->addItem("CPU", "cpu");
+        device->hide();
+        deviceLabel->setText("PULSE · CPU");
+#endif
         deviceLabel->setBuddy(device);
         top->addWidget(deviceLabel);
         top->addWidget(device);
@@ -308,12 +315,6 @@ public:
         archived->setObjectName("useSavedFull");
         archived->setToolTip(t("Reuse the audited reference only. Rerun unguarded and PULSE solvers.",
                                 "仅复用已核验的全场参考解。无预警和 PULSE 求解器仍会重新运行。"));
-        single = new QCheckBox(t("PULSE only", "仅运行 PULSE"));
-        single->setObjectName("adaptiveOnly");
-        single->setChecked(adaptiveOnly);
-        single->setToolTip(t("Skip the full FFT and unguarded comparisons.",
-                             "跳过全场 FFT 和无预警算法对比，只计算 PULSE 波形。"));
-        top->addWidget(single);
         top->addWidget(archived);
         auto button = [](const QString &txt, const QString &id) {
             auto *b = new QPushButton(txt);
@@ -469,20 +470,21 @@ public:
         outer->addLayout(bottom);
         connect(fit, &QPushButton::clicked, canvas, &MolecularCanvas::fit);
         connect(mode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]{
+            const auto previous = name();
             populateCases();
+            const int same = source->findData(previous);
+            if (same >= 0) {
+                const QSignalBlocker guard(source);
+                source->setCurrentIndex(same);
+            }
             reset();
         });
         connect(rerun, &QCheckBox::toggled, this,[this](bool live){
             if (!direct()) return;
-            run->setText(live ? t("Run both (slow)", "重算双方（耗时长）") : t("Run comparison", "运行对比"));
+            run->setText(live ? t("Run both (slow)", "重算双方（耗时长）") : t("Run simulation", "运行仿真"));
             if (data.isEmpty()) showReferenceInfo();
         });
         connect(source, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]{reset();});
-        connect(single, &QCheckBox::toggled, this, [this] {
-            if (direct() || runtimeMode()) return;
-            if (data.isEmpty()) showInternalInfo();
-            else updateSolverOptions();
-        });
         connect(runtimes,&QTableWidget::cellClicked,this,[this](int r,int) {
             const int index = source->findData(runtimes->item(r,0)->data(Qt::UserRole));
             if (index>=0) source->setCurrentIndex(index);
@@ -528,7 +530,13 @@ public:
                 state->setText(msg);
             }
         };
-        job->failed = [this](const QString &why){busy(false); state->setText(why); setProperty("jobState","failed");};
+        job->failed = [this](const QString &why) {
+            busy(false);
+            if (data.isEmpty()) summary->setText(why.section('\n', 0, 0));
+            state->setText(why);
+            setProperty("jobState", "failed");
+            DesktopTray::endTask(this, false);
+        };
         job->finished = [this](const QString &dir,const QJsonObject &result){display(dir, result, false);};
         resize(UiScale::windowSize(this, {1520,865}));
         populateCases();
@@ -563,6 +571,7 @@ public:
     }
 
 private:
+    bool pulseOnly() const {return mode->currentData().toString() == "pulse";}
     bool direct() const {return mode->currentData().toString() == "scerpa";}
     bool runtimeMode() const {return mode->currentData().toString()=="runtime";}
     static bool hasCache() { return !qEnvironmentVariableIsEmpty("IFCN_PULSE_CACHE"); }
@@ -606,8 +615,8 @@ private:
             for (int bits : {2,4,8})
                 source->addItem(t("%1-bit adder", "%1 位加法器").arg(bits), "adder" + QString::number(bits));
         }
-        setWindowTitle(direct() ? t("iFCN  ·  PULSE vs. SCERPA 4",
-                                    "iFCN  ·  PULSE 与 SCERPA 4 对比") :
+        setWindowTitle(pulseOnly() ? t("iFCN  ·  PULSE simulation", "iFCN  ·  PULSE 仿真") :
+                       direct() ? t("iFCN  ·  PULSE vs. SCERPA 4", "iFCN  ·  PULSE 与 SCERPA 4 对比") :
                                   t("iFCN  ·  Internal FFT diagnostics", "iFCN  ·  FFT 内部算法诊断"));
         run->setEnabled(true);
 #ifdef Q_OS_LINUX
@@ -617,7 +626,7 @@ private:
 #endif
         rerun->setChecked(false);
         run->setToolTip({});
-        run->setText(direct() ? t("Run comparison", "运行对比") : t("Run simulation", "运行仿真"));
+        run->setText(t("Run simulation", "运行仿真"));
     }
 
     void showReferenceInfo()
@@ -635,29 +644,20 @@ private:
     int column() const {return 2*port->currentIndex()+lane->currentIndex();}
     bool largePreset() const {return name().startsWith("adder") || name()=="c17" || name()=="fa";}
 
-    void updateSolverOptions()
+    bool canUseCache() const
     {
-        const bool internal = !direct() && !runtimeMode();
-        mode->setItemText(mode->findData("internal"), single->isChecked()
-            ? t("PULSE simulation", "PULSE 仿真")
-            : t("Internal FFT diagnostics", "FFT 内部算法诊断"));
-        single->setVisible(internal);
-        archived->setVisible(hasCache() && internal && largePreset() && !single->isChecked());
-        if (internal)
-            setWindowTitle(single->isChecked() ? t("iFCN  ·  PULSE simulation", "iFCN  ·  PULSE 仿真")
-                                                : t("iFCN  ·  Internal FFT diagnostics", "iFCN  ·  FFT 内部算法诊断"));
+        return hasCache() && mode->currentData().toString() == "internal" && largePreset();
     }
 
     void showInternalInfo()
     {
-        updateSolverOptions();
-        summary->setText(single->isChecked()
+        summary->setText(pulseOnly()
             ? t("PULSE simulation", "PULSE 仿真")
             : t("Full FFT, unguarded FFT and PULSE","全场 FFT、无预警 FFT 与 PULSE"));
         if (name()=="current")
-            flags->setText(t("Uses the editor’s input vectors and output delays. DB17 requires four load sites per row and equal output delays for this comparison.",
+            flags->setText(t("Uses the editor’s input vectors and output delays. DB17 requires four load sites per row and equal output delays.",
                              "读取当前设计的输入向量和输出延迟。该模型要求各输出延迟一致，每排 4 个负载位点。"));
-        else if (single->isChecked())
+        else if (pulseOnly())
             flags->setText(t("Runs only PULSE and checks both probe rows against the expected logic.",
                              "仅运行 PULSE，并对照逻辑真值核验两排探针。"));
         else if (largePreset())
@@ -697,7 +697,6 @@ private:
         source->setEnabled(!on);
         device->setEnabled(!on);
         archived->setEnabled(!on);
-        single->setEnabled(!on);
         load->setEnabled(!on);
         for (auto *w : {location,png,csv}) w->setEnabled(ready);
         controls->setEnabled(ready);
@@ -729,7 +728,7 @@ private:
         busy(false);
         const bool current = name() == "current";
         archived->setChecked(hasCache() && largePreset() && name()!="fa");
-        updateSolverOptions();
+        archived->setVisible(canUseCache());
         circuit->setText(t("SIM(7) layout", "SIM(7) 版图"));
         canvas->setDesign({});
         if (runtimeMode()) {
@@ -762,12 +761,20 @@ private:
     }
     void start()
     {
-        const bool adaptiveOnly = !direct() && !runtimeMode() && single->isChecked();
-        const bool cache = hasCache() && !runtimeMode() && largePreset() && !adaptiveOnly && archived->isChecked();
+        if (name() == "current" && editor->layoutData().sites.isEmpty())
+            return job->failed(t("Choose a circuit preset or open a SIM(7) design.",
+                                 "请选择一个预设电路，或打开 SIM(7) 版图。"));
+        using ModelUse = MolecularEditor::ModelUse;
+        const auto use = runtimeMode() || (direct() && rerun->isChecked()) ? ModelUse::LiveScerpa : ModelUse::ChargeTables;
+        if (!MolecularEditor::configureModels(this, use))
+            return;
+        const bool adaptiveOnly = pulseOnly();
+        const bool cache = canUseCache() && archived->isChecked();
         reset(false);
         if (!adaptiveOnly) archived->setChecked(cache);
         busy(true);
         setProperty("jobState","running");
+        DesktopTray::beginTask(this);
         state->setText(t("Preparing the solver…", "正在准备求解器…"));
         using db17::Reference;
         const auto reference = runtimeMode() ? Reference::CircuitRun : !direct() ? Reference::FullFFT :
@@ -790,7 +797,9 @@ private:
         }
         const QSignalBlocker blockMode(mode), blockCase(source), blockPort(port), blockLane(lane), blockStep(cursor);
         const bool runtime = d["reference"].toString()=="runtime";
-        mode->setCurrentIndex(mode->findData(runtime ? "runtime" : pair ? "scerpa" : "internal"));
+        const auto methods = d["methods"].toArray();
+        mode->setCurrentIndex(mode->findData(runtime ? "runtime" : pair ? "scerpa" :
+                                             methods.size() == 1 ? "pulse" : "internal"));
         if (fromFile) populateCases();
         if (runtime && fromFile && d["runtime"].toArray().size()==5 && QDir(dir).dirName()==key)
             largeRoot = QFileInfo(dir).absolutePath();
@@ -798,18 +807,15 @@ private:
         replay = fromFile;
         path = dir;
         data = d;
-        const auto methods = d["methods"].toArray(), holds = d["holds"].toArray();
+        const auto holds = d["holds"].toArray();
         const auto outputs = strings(d["outputs"].toArray());
         port->clear();
         port->addItems(outputs);
         lane->setCurrentIndex(0);
         cursor->setRange(1,d["steps"].toInt());
-        if (!runtime && !pair) {
-            single->setChecked(methods.size()==1);
-            archived->setChecked(methods.size()==1 ? largePreset() && key!="fa"
-                                                   : methods.first().toObject()["archived"].toBool());
-        }
-        updateSolverOptions();
+        if (!runtime && !pair)
+            archived->setChecked(hasCache() && methods.first().toObject()["archived"].toBool());
+        archived->setVisible(canUseCache());
         busy(false);
         renderReport(!replay);
         int initial = runtime ? 0 : holds.size()-1;
@@ -830,6 +836,7 @@ private:
         canvas->fit();
         setProperty("resultPath",dir);
         setProperty("jobState","complete");
+        DesktopTray::endTask(this, true);
     }
 
     void renderReport(bool announceFallback)
@@ -1224,10 +1231,4 @@ void showMolecularComparison(MolecularEditor *editor,const QString &report)
     auto *dlg = new Comparison(editor);
     dlg->show();
     if (!report.isEmpty()) QTimer::singleShot(0,dlg,[dlg,report]{dlg->open(report);});
-}
-
-void showAdaptiveSimulation(MolecularEditor *editor)
-{
-    auto *dlg = new Comparison(editor, true);
-    dlg->show();
 }

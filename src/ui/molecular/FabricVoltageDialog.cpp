@@ -524,7 +524,8 @@ static void rerunNand(QWidget *parent)
     const auto script = db17::Job::backendRoot().absoluteFilePath("../nand/compare.py");
     const auto python = db17::Job::python();
     const auto database = db17::Job::database();
-    if (python.isEmpty() || database.isEmpty() || !QFileInfo::exists(script))
+    if (python.isEmpty() || database.isEmpty() || !QFileInfo(QDir(database).filePath("SCERPA.m")).isFile() ||
+        !QFileInfo::exists(script))
     {
         QMessageBox::warning(parent, "SCERPA",
             t("This comparison needs the iFCN NAND example, Python 3.9+ and GNU Octave. "

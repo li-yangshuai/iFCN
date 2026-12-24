@@ -6,8 +6,6 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <cassert>
@@ -34,18 +32,45 @@ int main(int argc, char **argv)
     const auto source = dir.filePath("xor2_demo.v");
     assert(argc == 3 && QFile::copy(QString::fromLocal8Bit(argv[1]), source));
 
-    // A prior fixed-clock run of the same circuit must survive compaction.
-    const QDir normal(dir.filePath("xor2_demo_normal_graph_draw"));
-    assert(normal.mkpath("."));
-    QFile prior(normal.filePath("xor2_demo_normal_graph_draw.ifcn"));
-    const QByteArray original("existing fixed-clock layout");
-    assert(prior.open(QIODevice::WriteOnly));
-    assert(prior.write(original) == original.size());
+    // Archived Max layouts remain readable, including geometry-only previews.
+    const QDir archive(QString::fromLocal8Bit(argv[2]));
+    const auto fixture = [&](const QString &name) {
+        return archive.filePath(QStringLiteral("%1/Fixed-2DDWave-Max-Compaction__TOY__%1.ifcn").arg(name));
+    };
+    const QDir output(dir.filePath("xor2_demo_max_compaction"));
+    assert(output.mkpath("."));
+    const auto mapped = output.filePath("xor2_demo_max_compaction.ifcn");
+    assert(QFile::copy(fixture("xor2_demo"), mapped));
+    QFile prior(mapped);
+    assert(prior.open(QIODevice::ReadOnly));
+    const auto original = prior.readAll();
     prior.close();
 
     MainWindow window;
     window.disableStartupRestore();
     window.show();
+    assert(window.mapIfcnFile(mapped, false));
+    assert(QFileInfo(mapped) == QFileInfo(window.currentFilePath()));
+    // Opening a standalone .ifcn supplies the routed view without a Verilog buffer.
+    assert(window.schematicTabs->isTabEnabled(1));
+    assert(window.scene->isClockGridVisible() && !window.scene->clockRegions().isEmpty());
+    assert(window.layoutInfoTable);
+    const auto &table = *window.layoutInfoTable;
+    assert(layoutInfo(table, "Algorithm") == "2DDWave-LGD Max");
+    assert(layoutInfo(table, "Clock scheme") == "2DDWave");
+    assert(layoutInfo(table, "Input sync") == "Aligned");
+    assert(layoutInfo(table, "Area reduction").endsWith('%'));
+    assert(layoutInfo(table, "Physical check") == "Not run");
+
+    const auto adder = dir.filePath("1bitAdderAOIG.ifcn");
+    assert(QFile::copy(fixture("1bitAdderAOIG"), adder));
+    assert(window.mapIfcnFile(adder, false));
+    assert(window.schematicTabs->isTabEnabled(1));
+    assert(layoutInfo(table, "Algorithm") == "2DDWave-LGD Max");
+    assert(layoutInfo(table, "Input sync") == "Misaligned");
+    assert(layoutInfo(table, "Physical check") == "Not run");
+
+    // A new LGD run must preserve the old Max layout for the same source.
     auto *handler = window.layoutHandler();
     bool finished = false;
     QObject::connect(handler, &VerilogHandler::operationFinished, &window, [&] { finished = true; });
@@ -53,56 +78,19 @@ int main(int argc, char **argv)
         qFatal("2DDWave-LGD failed: %s", qPrintable(reason));
     });
     LayoutOptions options;
-    options.method = LayoutMethod::MaxCompaction2DDWave;
-    handler->runLayout(source, options);
-    assert(finished);
-    assert(window.schematicTabs->isTabEnabled(0) && window.schematicTabs->isTabEnabled(1));
-
-    const QDir output(dir.filePath("xor2_demo_max_compaction"));
-    const QFileInfo mapped(output.filePath("xor2_demo_max_compaction.ifcn"));
-    assert(mapped.isFile() && mapped == QFileInfo(window.currentFilePath()));
-    assert(QFileInfo(output.filePath("xor2_demo_max_compaction_summary.json")).isFile());
-    assert(normal.entryList(QDir::Files).size() == 1);
-    assert(prior.open(QIODevice::ReadOnly) && prior.readAll() == original);
-    assert(window.scene->isClockGridVisible() && !window.scene->clockRegions().isEmpty());
-    assert(window.layoutInfoTable);
-    const auto &table = *window.layoutInfoTable;
-    assert(layoutInfo(table, "Algorithm") == "2DDWave-LGD Max");
-    assert(layoutInfo(table, "Clock scheme") == "2DDWave");
-    const auto sync = layoutInfo(table, "Input sync");
-    assert(sync == "Aligned");
-    assert(layoutInfo(table, "Area reduction").endsWith('%'));
-    assert(layoutInfo(table, "Physical check") == "Not run");
-
-    // FA can compact across an input cycle boundary. Even then the geometry
-    // should open, and a timing failure must remain visible after mapping.
-    const auto adder = dir.filePath("FA.v");
-    assert(QFile::copy(QString::fromLocal8Bit(argv[2]), adder));
-    finished = false;
-    handler->runLayout(adder, options);
-    assert(finished);
-    QFile summary(dir.filePath("FA_max_compaction/FA_max_compaction_summary.json"));
-    assert(summary.open(QIODevice::ReadOnly));
-    const auto result = QJsonDocument::fromJson(summary.readAll()).object();
-    assert(result.value("geometry_legal").toBool());
-    assert(result.value("input_sync_ok").isBool());
-    const bool aligned = result.value("input_sync_ok").toBool();
-    assert(result.value("layout_legal").toBool() == aligned);
-    assert(layoutInfo(table, "Input sync") == (aligned ? "Aligned" : "Misaligned"));
-    assert(layoutInfo(table, "Physical check") == "Not run");
-    // The standard flow uses the same clock, with a distinct algorithm ID.
-    const auto standard = dir.filePath("standard.v");
-    assert(QFile::copy(QString::fromLocal8Bit(argv[1]), standard));
     options.method = LayoutMethod::Fixed2DDWave;
-    finished = false;
-    handler->runLayout(standard, options);
+    handler->runLayout(source, options);
     assert(finished);
     assert(window.schematicTabs->isTabEnabled(0) && window.schematicTabs->isTabEnabled(1));
     assert(layoutInfo(table, "Algorithm") == "2DDWave-LGD");
     assert(layoutInfo(table, "Clock scheme") == "2DDWave");
+    assert(layoutInfo(table, "Input sync") == "Aligned");
+    assert(layoutInfo(table, "Physical check") == "Not run");
     QFile exported(window.currentFilePath());
+    assert(QFileInfo(exported).dir().dirName() == "xor2_demo_normal_graph_draw");
     assert(exported.open(QIODevice::ReadOnly));
     assert(exported.readAll().contains("#algorithm: normal_2ddwave\n"));
+    assert(prior.open(QIODevice::ReadOnly) && prior.readAll() == original);
     QDirIterator waveforms(dir.path(), {"*.rst"}, QDir::Files, QDirIterator::Subdirectories);
     assert(!waveforms.hasNext());
 }

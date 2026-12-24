@@ -1,7 +1,7 @@
 #include <layout/algorithms/astar.h>
 #include <layout/algorithms/individual.h>
 #include <mapping/mapping.h>
-#include <layout/algorithms/phase_codec.h>
+#include <layout/algorithms/fixedPhaseCodec.h>
 #include <parsing/circuitGraph.h>
 #include <parsing/parse.h>
 #include <layout/grid/grid.h>
@@ -3748,12 +3748,27 @@ void writeLayout(const std::string &path,
     output << "#paths info\n\n#phase map\n"
            << "### authoritative clock tile (x,y) : zero-based phase ###\n"
            << "### every mapped QCA cell in this tile inherits the same phase ###\n";
-    output << "#phase codec: phase_count=4, block_size=4, "
-              "encoding=packed_hex_2bit_row_major\n";
-    for (const auto &tile : fcngraph::phase_codec::encodePhaseMapToTiles(phases, 4, 4))
+    // The global solution has already been checked for coverage of every
+    // routed tile. Only the fixed USE mode assigns a repeating background.
+    std::optional<std::string> periodic;
+    if (clockingMode == ClockingMode::UseFixed)
     {
-        output << "tile(" << tile.tileX << ',' << tile.tileY << "):0x"
-               << tile.hex << ";\n";
+        periodic = fcngraph::phase_codec::encodeFixedClockTemplate(
+            phases, fcngraph::CLOCK_SCHEME::USE, 4, {useOffsetX, useOffsetY});
+    }
+    if (periodic)
+    {
+        output << *periodic;
+    }
+    else
+    {
+        output << "#phase codec: phase_count=4, block_size=4, "
+                  "encoding=packed_hex_2bit_row_major\n";
+        for (const auto &tile : fcngraph::phase_codec::encodePhaseMapToTiles(phases, 4, 4))
+        {
+            output << "tile(" << tile.tileX << ',' << tile.tileY << "):0x"
+                   << tile.hex << ";\n";
+        }
     }
     output << "#phase map\n";
     if (!output)

@@ -1,5 +1,5 @@
 #include "ui/mainwindow/MainWindow.h"
-#include "ui/UiScale.h"
+#include "ui/items/QCAPalette.h"
 #include "ui/widgets/LibraryPage.h"
 
 #include <QIconEngine>
@@ -30,41 +30,32 @@ public:
 
     void paint(QPainter *p, const QRect &rect, QIcon::Mode, QIcon::State) override
     {
-        static const QColor phases[] = {PARSE_0, PARSE_1, PARSE_2, PARSE_3};
-        const bool dark = UiScale::isDark();
-        const QColor guide = dark ? QColor("#586171") : QColor("#b4bfcc");
         const QColor ink("#192637");
         const qreal step = qMin(rect.width(), rect.height()) / 5.0;
         p->save();
         p->setRenderHint(QPainter::Antialiasing);
         p->translate(QRectF(rect).center());
         p->scale(step, step);
-        p->setPen(Qt::NoPen);
-        p->setBrush(guide);
-        for (int y = -2; y <= 2; ++y)
-            for (int x = -2; x <= 2; ++x)
-                p->drawEllipse(QPointF(x, y), 0.09, 0.09);
         for (const auto &site : sites) {
-            const bool high = site.type == CellType::FixedCell_1;
-            const bool fixed = high || site.type == CellType::FixedCell_0;
-            QColor fill = phases[qBound(0, phase, 3)];
+            const QPointF center = site.offset;
+            const QRectF body(center - QPointF(0.44, 0.44), QSizeF(0.88, 0.88));
+            if (site.type == CellType::FixedCell_0 || site.type == CellType::FixedCell_1) {
+                QCADCellItem::drawFixedCell(p, body, site.type);
+                continue;
+            }
+            QColor fill = qca_palette::cell(phase);
             if (site.type == CellType::InputCell)
                 fill = INPUT_COLOR;
             else if (site.type == CellType::OutputCell)
                 fill = OUTPUT_COLOR;
-            else if (fixed)
-                fill = Qt::black;
-            const QPointF center = site.offset;
             p->setBrush(fill);
-            p->setPen(QPen(dark && fixed ? QColor("#c2c9d5") : ink, 0.11));
-            p->drawRect(QRectF(center - QPointF(0.44, 0.44), QSizeF(0.88, 0.88)));
+            p->setPen(QPen(ink, 0.11));
+            p->drawRect(body);
             p->setPen(Qt::NoPen);
-            p->setBrush(fixed ? QColor(Qt::white) : QColor(16, 33, 46, 155));
-            const qreal radius = fixed ? 0.15 : 0.085;
+            p->setBrush(QColor(16, 33, 46, 155));
             for (int dy : {-1, 1})
                 for (int dx : {-1, 1})
-                    if (!fixed || (dx != dy) == high)
-                        p->drawEllipse(center + QPointF(dx * 0.19, dy * 0.19), radius, radius);
+                    p->drawEllipse(center + QPointF(dx * 0.19, dy * 0.19), 0.085, 0.085);
         }
         p->restore();
     }
@@ -181,13 +172,13 @@ void MainWindow::updateTileTool()
 {
     const bool tileDesign = tilePage && toolBox->currentWidget() == tilePage;
     const bool active = tileDesign && currentMode == EditMode::Insert;
-    view->setTileDesignActive(tileDesign);
     if (active)
         scene->previewTile = {Kind(tileGroup->checkedId()), tileTurns, tileMirror->isChecked(), tilePins->isChecked()};
     scene->setPlacementTile(active ? qca_tile::sites(Kind(tileGroup->checkedId()), tileTurns,
                                                      tileMirror->isChecked(), tilePins->isChecked())
                                    : QVector<qca_tile::Site>{});
-    view->setZonePreview(active || currentMode == EditMode::ClockScheme);
+    view->setZonePreview(active || currentMode == EditMode::ClockScheme,
+                         !tileDesign && currentMode == EditMode::Insert);
 }
 
 void MainWindow::insertTile(QPoint center, int phase)

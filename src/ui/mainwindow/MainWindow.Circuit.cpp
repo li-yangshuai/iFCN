@@ -109,7 +109,7 @@ void MainWindow::updateCircuitSchematicFromRawData(const QString &circuitName,
         CircuitSchematicView::EdgeRecord edge;
         edge.source = source;
         edge.sink = sink;
-        edge.routePath = it.value();
+        edge.routePath = isGatePreview() ? GateLevelMapping::previewPath(it.value()) : it.value();
         schematicEdges.push_back(edge);
     }
 

@@ -18,19 +18,16 @@ def _mapping_metrics_executable():
     env_path = os.environ.get("IFCN_MAPPING_METRICS_EXE")
     if env_path:
         candidates.append(Path(env_path))
-    candidates.extend(
-        [
-            root / "build" / "ifcn_mapping_metrics",
-            root / "build" / "src" / "ifcn_mapping_metrics",
-        ]
-    )
+    binary = "ifcn_mapping_metrics.exe" if os.name == "nt" else "ifcn_mapping_metrics"
+    candidates.extend(directory / binary for directory in
+                      (root / "build", root / "build" / "src", root / "bin"))
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
 
 
-def _compute_mapping_metrics_from_file(filename):
+def _compute_mapping_metrics_from_file(filename, timeout=120):
     executable = _mapping_metrics_executable()
     if executable is None:
         return None
@@ -42,7 +39,7 @@ def _compute_mapping_metrics_from_file(filename):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=120,
+            timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -61,8 +58,8 @@ def _compute_mapping_metrics_from_file(filename):
     return cells, crossings
 
 
-def _insert_or_update_mapping_metrics(filename, verbose=False):
-    metrics = _compute_mapping_metrics_from_file(filename)
+def _insert_or_update_mapping_metrics(filename, verbose=False, timeout=120):
+    metrics = _compute_mapping_metrics_from_file(filename, timeout=timeout)
     if metrics is None:
         if verbose:
             print("[IFCN] Mapping metrics skipped: ifcn_mapping_metrics is not available.")
@@ -103,7 +100,7 @@ def _insert_or_update_mapping_metrics(filename, verbose=False):
 def _phase_at(graphDraw, coord):
     phase_cycle = int(getattr(graphDraw, "phase_cycle", 4) or 4)
     if _is_2ddwave_scheme(getattr(graphDraw, "clock_scheme_name", "")):
-        return (int(coord[0]) + int(coord[1])) % phase_cycle
+        return _wave_phase(coord, phase_cycle)
     if not hasattr(graphDraw, "mapChessboard"):
         return -1
     try:
@@ -343,8 +340,8 @@ def _estimate_layout_clocks(graphDraw, phase_cycle):
 
 
 def _pack_phase_block(block, phase_count=4):
-    if phase_count not in (3, 4) or len(block) != 4 or any(len(row) != 4 for row in block):
-        raise ValueError("IFCN phase codec requires 3/4 phases and a 4x4 block")
+    if phase_count not in (3, 4) or len(block) not in (3, 4) or any(len(row) != len(block) for row in block):
+        raise ValueError("IFCN phase codec requires 3/4 phases and a 3x3 or 4x4 block")
     packed_rows = []
     for row in block:
         row_byte = 0
@@ -361,11 +358,8 @@ def _is_2ddwave_scheme(clock_scheme_name):
     return scheme in {"2ddwave", "tddwave"}
 
 
-def _template_phase_for_coord(graphDraw, coord, phase_cycle):
-    scheme = getattr(graphDraw, "clock_scheme_name", "")
-    if _is_2ddwave_scheme(scheme):
-        return (int(coord[0]) + int(coord[1])) % int(phase_cycle)
-    return 0
+def _wave_phase(coord, phase_cycle):
+    return (int(coord[0]) + int(coord[1])) % phase_cycle
 
 
 def generate_gate_level_mapping_file(
@@ -410,14 +404,20 @@ def generate_gate_level_mapping_file(
     if phase_cycle not in (3, 4):
         raise ValueError("IFCN phase_count must be 3 or 4")
     routes = getattr(graphDraw.mapChessboard, "nodePairRoutes", {})
-    used = {tuple(point) for path in routes.values() for point in path}
+    # Large's independently validated monotone paths cannot extend beyond
+    # their endpoints. Leave its route generators untouched until serialization.
+    aligned_cp = getattr(graphDraw, "aligned_wave_cp", None)
+    used = set() if aligned_cp is not None else {tuple(point) for path in routes.values() for point in path}
     used.update(tuple(graphDraw.get_node_coord(node)) for node in graphDraw.parse.effective_nodes)
     if not used:
         raise ValueError("Cannot export an empty IFCN layout")
     min_x, min_y = min(x for x, _ in used), min(y for _, y in used)
     width = max(x for x, _ in used) - min_x + 1
     height = max(y for _, y in used) - min_y + 1
-    critical_path, critical_phase_cycle = _estimate_critical_path_metrics(graphDraw, phase_cycle)
+    if aligned_cp is not None:
+        critical_path, critical_phase_cycle = aligned_cp, aligned_cp / phase_cycle
+    else:
+        critical_path, critical_phase_cycle = _estimate_critical_path_metrics(graphDraw, phase_cycle)
 
     # ----------------------------------------
     # 2️⃣ 打开文件写入
@@ -446,11 +446,15 @@ def generate_gate_level_mapping_file(
             outputs = sorted(getattr(graphDraw.parse, "getOutputNodesIndex", ()))
             if outputs:
                 f.write("#primary output nodes: " + ",".join(map(str, outputs)) + "\n")
-        if max_compaction:
+        if aligned_cp is not None:
+            f.write("#input sync: Aligned\n#input cycle conflicts: 0\n")
+            f.write("#repeat crossings: 0\n#physical output check: not_run\n")
+        elif algorithm_id == "normal_2ddwave" or max_compaction:
             input_conflicts = graphDraw._primary_launch_conflicts()
             f.write(f"#input sync: {'Misaligned' if input_conflicts else 'Aligned'}\n")
             f.write(f"#input cycle conflicts: {len(input_conflicts)}\n")
             f.write("#physical output check: not_run\n")
+        if max_compaction:
             history = graphDraw.contraction_history
             initial_area = history[0]["old_width"] * history[0]["old_height"] if history else width * height
             if initial_area:
@@ -485,6 +489,19 @@ def generate_gate_level_mapping_file(
             )
         )
         clock_scheme_name = str(getattr(graphDraw, "clock_scheme_name", "random phase"))
+        wave = _is_2ddwave_scheme(clock_scheme_name)
+        # Implicit 2DDWave boards need no stored phases. Preserve any explicit
+        # exceptions on occupied sites instead of overwriting them with a template.
+        overrides = {}
+        get_phase = getattr(graphDraw.mapChessboard, "getPhase", None)
+        if phase_enabled and wave and get_phase is not None:
+            for coord in used:
+                phase = get_phase(coord)
+                if phase != -1 and phase != _wave_phase(coord, phase_cycle):
+                    overrides[coord] = phase
+            if overrides:
+                template_ok = False
+                template_conflicts = max(template_conflicts, len(overrides))
         if input_conflicts:
             template_ok = False
             template_conflicts += len(input_conflicts)
@@ -534,24 +551,27 @@ def generate_gate_level_mapping_file(
         else:
             f.write("#paths info\n### empty ###\n#paths info\n")
 
-        # The primary IFCN artifact always stores 4x4 packed phase tiles.
-        # All coordinates translate together; phases retain their original
-        # absolute-clock assignment. Padding beyond the layout is zero.
+        # The full period starts at the normalized origin, including when the
+        # layout is narrower or shorter than the period. Only tiled maps pad.
+        periodic = phase_enabled and wave and template_ok and not template_conflicts
+        size = phase_cycle if periodic else 4
+        encoding = "periodic_hex_2bit_row_major" if periodic else "packed_hex_2bit_row_major"
+        tiles_x = 1 if periodic else (width + size - 1) // size
+        tiles_y = 1 if periodic else (height + size - 1) // size
         f.write("#phase map\n")
-        f.write(f"#phase codec: phase_count={phase_cycle}, block_size=4, "
-                "encoding=packed_hex_2bit_row_major\n")
-        for tile_y in range((height + 3) // 4):
-            for tile_x in range((width + 3) // 4):
+        f.write(f"#phase codec: phase_count={phase_cycle}, block_size={size}, encoding={encoding}\n")
+        for tile_y in range(tiles_y):
+            for tile_x in range(tiles_x):
                 block = []
-                for local_y in range(4):
+                for local_y in range(size):
                     row = []
-                    for local_x in range(4):
-                        x = min_x + 4 * tile_x + local_x
-                        y = min_y + 4 * tile_y + local_y
-                        if not phase_enabled or x >= min_x + width or y >= min_y + height:
+                    for local_x in range(size):
+                        x = min_x + size * tile_x + local_x
+                        y = min_y + size * tile_y + local_y
+                        if not phase_enabled or (not periodic and (x >= min_x + width or y >= min_y + height)):
                             phase = 0
-                        elif _is_2ddwave_scheme(clock_scheme_name):
-                            phase = _template_phase_for_coord(graphDraw, (x, y), phase_cycle)
+                        elif wave:
+                            phase = overrides.get((x, y), _wave_phase((x, y), phase_cycle))
                         else:
                             phase = graphDraw.mapChessboard.getPhase((x, y))
                             if phase < 0 and (x, y) not in used:
@@ -569,7 +589,10 @@ def generate_gate_level_mapping_file(
     with tempfile.TemporaryDirectory(dir=output_dir, prefix=".ifcn-") as work:
         staged = Path(work) / "layout.ifcn"
         staged.write_text(content, encoding="utf-8")
-        _insert_or_update_mapping_metrics(staged.resolve(), verbose=verbose)
+        metrics = _insert_or_update_mapping_metrics(
+            staged.resolve(), verbose=verbose, timeout=1200 if aligned_cp is not None else 120)
+        if aligned_cp is not None and metrics is None:
+            raise RuntimeError("2DDWave-LGD Large requires the native device mapping check")
         staged.replace(filename)
     if verbose:
         print(f"[IFCN] Gate-level mapping file generated -> {filename}")

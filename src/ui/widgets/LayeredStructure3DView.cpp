@@ -3,22 +3,25 @@
 
 #include <QBrush>
 #include <QFont>
-#include <QGraphicsEllipseItem>
+#include <QHash>
 #include <QGraphicsPolygonItem>
 #include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
 #include <QPageLayout>
 #include <QPageSize>
+#include <QPaintEngine>
 #include <QPainter>
 #include <QPen>
 #include <QPdfWriter>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QStyleOptionGraphicsItem>
 #include <QSvgGenerator>
 #include <QWheelEvent>
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 constexpr qreal kXYScale = 0.62;
@@ -33,6 +36,30 @@ constexpr qreal kCellLayerStepZ = 7.0;
 constexpr int kVisibleCellLayers = 3;
 constexpr qreal kDetailScale = 0.7;
 constexpr qreal kBottomPadding = 100.0;
+
+// The tilted base can be tens of thousands of pixels wide. Clip its faces
+// before rasterization, leaving the artificial edges outside the viewport.
+class PlateItem final : public QGraphicsPolygonItem
+{
+public:
+    explicit PlateItem(const QPolygonF &poly) : QGraphicsPolygonItem(poly)
+    {
+        setFlag(ItemUsesExtendedStyleOption);
+    }
+
+    void paint(QPainter *p, const QStyleOptionGraphicsItem *option, QWidget *widget) override
+    {
+        const qreal pad = 2 + 2 / qMax(0.001, p->worldTransform().m11());
+        const QRectF clip = option->exposedRect.adjusted(-pad, -pad, pad, pad);
+        if (!widget || clip.contains(boundingRect())) {
+            QGraphicsPolygonItem::paint(p, option, widget);
+            return;
+        }
+        p->setPen(pen());
+        p->setBrush(brush());
+        p->drawPolygon(polygon().intersected(QPolygonF(clip)));
+    }
+};
 
 class StructureLabel final : public QGraphicsSimpleTextItem
 {
@@ -77,16 +104,31 @@ void LayeredStructure3DView::setStructure(int phaseCount,
                                           const QVector<QVector<CellRecord>> &cellsByLayer,
                                           const QVector<EncodedTileRecord> &encodedTiles)
 {
-    activePhaseCount = qBound(2, phaseCount, 8);
+    const int count = qBound(2, phaseCount, 8);
+    auto layers = cellsByLayer;
+    layers.resize(kVisibleCellLayers);
+    // Re-showing the dock, resizing or exporting must not discard a user's
+    // zoom or recreate the overview when the displayed geometry is unchanged.
+    const auto same = [](const auto &a, const auto &b, auto equal) {
+        return std::equal(a.cbegin(), a.cend(), b.cbegin(), b.cend(), equal);
+    };
+    if (activePhaseCount == count && cachedBounds.isValid() &&
+        same(clockRegions, clockRegionRecords, [](const auto &a, const auto &b) {
+            return a.x == b.x && a.y == b.y && a.phase == b.phase;
+        }) &&
+        same(encodedTiles, encodedTileRecords, [](const auto &a, const auto &b) {
+            return a.startGridX == b.startGridX && a.startGridY == b.startGridY &&
+                   a.blockSize == b.blockSize && a.hex == b.hex;
+        }) &&
+        same(layers, layerCells, [&](const auto &a, const auto &b) {
+            return same(a, b, [](const auto &l, const auto &r) {
+                return l.x == r.x && l.y == r.y && l.type == r.type && l.phase == r.phase;
+            });
+        })) return;
+    activePhaseCount = count;
     clockRegionRecords = clockRegions;
     encodedTileRecords = encodedTiles;
-    layerCells = cellsByLayer;
-    while (layerCells.size() < kVisibleCellLayers) {
-        layerCells.push_back({});
-    }
-    if (layerCells.size() > kVisibleCellLayers) {
-        layerCells.resize(kVisibleCellLayers);
-    }
+    layerCells = std::move(layers);
 
     rebuildScene();
     fitToStructure();
@@ -226,22 +268,17 @@ void LayeredStructure3DView::addPlate(const QRectF &rect,
     QPen edgePen(edge, 1.2);
     edgePen.setJoinStyle(Qt::RoundJoin);
 
-    QPolygonF rightFace;
-    rightFace << top[1] << top[2] << lower[2] << lower[1];
-    auto *right = structureScene->addPolygon(rightFace,
-                                             QPen(withAlpha(edge, 130), 0.8),
-                                             QBrush(withAlpha(fill.darker(118), 170)));
-    right->setOpacity(opacity);
-
-    QPolygonF frontFace;
-    frontFace << top[2] << top[3] << lower[3] << lower[2];
-    auto *front = structureScene->addPolygon(frontFace,
-                                             QPen(withAlpha(edge, 130), 0.8),
-                                             QBrush(withAlpha(fill.darker(108), 160)));
-    front->setOpacity(opacity);
-
-    auto *plate = structureScene->addPolygon(top, edgePen, QBrush(fill));
-    plate->setOpacity(opacity);
+    const auto face = [&](const QPolygonF &polygon, const QPen &pen, const QColor &color) {
+        auto *item = new PlateItem(polygon);
+        item->setPen(pen);
+        item->setBrush(color);
+        item->setOpacity(opacity);
+        structureScene->addItem(item);
+    };
+    const QPen sidePen(withAlpha(edge, 130), 0.8);
+    face(QPolygonF() << top[1] << top[2] << lower[2] << lower[1], sidePen, withAlpha(fill.darker(118), 170));
+    face(QPolygonF() << top[2] << top[3] << lower[3] << lower[2], sidePen, withAlpha(fill.darker(108), 160));
+    face(top, edgePen, fill);
 }
 
 void LayeredStructure3DView::addLabel(const QString &text,
@@ -416,70 +453,6 @@ void LayeredStructure3DView::addClockPattern(qreal z)
              QColor(79, 92, 111),
              10,
              false);
-
-    for (const ClockRegionRecord &clock : clockRegionRecords) {
-        if (clock.phase < 0) {
-            continue;
-        }
-        const QRectF rect(clock.x - kClockRegionSize / 2.0,
-                          clock.y - kClockRegionSize / 2.0,
-                          kClockRegionSize,
-                          kClockRegionSize);
-        auto *tile = structureScene->addPolygon(isoRect(rect, z + 4.0),
-                                                QPen(clockPhaseColor(clock.phase).darker(160), 0.9),
-                                                QBrush(withAlpha(clockPhaseColor(clock.phase), 210)));
-        tile->setZValue(z);
-    }
-}
-
-void LayeredStructure3DView::addEncodedPattern(qreal z)
-{
-    if (encodedTileRecords.isEmpty()) {
-        return;
-    }
-
-    for (const EncodedTileRecord &tile : encodedTileRecords) {
-        const QRectF rect = encodedTileRect(tile).adjusted(5.0, 5.0, -5.0, -5.0);
-        const qreal tileZ = z + 22.0;
-        const QColor codecBlue(0, 103, 192);
-        addPlate(rect,
-                 tileZ,
-                 8.0,
-                 QColor(218, 237, 255, 82),
-                 codecBlue,
-                 0.86);
-
-        QPen outlinePen(codecBlue, 2.2);
-        outlinePen.setJoinStyle(Qt::RoundJoin);
-        auto *outline = structureScene->addPolygon(isoRect(rect, tileZ + 4.0),
-                                                   outlinePen,
-                                                   Qt::NoBrush);
-        outline->setZValue(tileZ + 8.0);
-
-        QPen gridPen(QColor(0, 103, 192, 115), 0.85);
-        gridPen.setStyle(Qt::DashLine);
-        const int blockSize = qMax(1, tile.blockSize);
-        for (int column = 1; column < blockSize; ++column) {
-            const qreal x = rect.left() + column * CLOCK_SCHEME_SIZE_5;
-            auto *line = structureScene->addLine(QLineF(project(x, rect.top(), tileZ + 5.0),
-                                                        project(x, rect.bottom(), tileZ + 5.0)),
-                                                 gridPen);
-            line->setZValue(tileZ + 9.0);
-        }
-        for (int row = 1; row < blockSize; ++row) {
-            const qreal y = rect.top() + row * CLOCK_SCHEME_SIZE_5;
-            auto *line = structureScene->addLine(QLineF(project(rect.left(), y, tileZ + 5.0),
-                                                        project(rect.right(), y, tileZ + 5.0)),
-                                                 gridPen);
-            line->setZValue(tileZ + 9.0);
-        }
-
-        addLabel(QStringLiteral("0x%1").arg(tile.hex),
-                 project(rect.left() + 14.0, rect.top() + 14.0, tileZ + 13.0),
-                 QColor(0, 63, 120),
-                 12,
-                 true);
-    }
 }
 
 void LayeredStructure3DView::addCellLayer(int layerIndex, qreal z)
@@ -492,87 +465,256 @@ void LayeredStructure3DView::addCellLayer(int layerIndex, qreal z)
                    QColor(58, 70, 90),
                    12,
                    true);
-
-    QVector<CellRecord> cells = layerIndex < layerCells.size()
-        ? layerCells[layerIndex]
-        : QVector<CellRecord>();
-    std::sort(cells.begin(), cells.end(), [](const CellRecord &left, const CellRecord &right) {
-        if (left.y != right.y) {
-            return left.y < right.y;
-        }
-        return left.x < right.x;
-    });
-
-    for (const CellRecord &cell : cells) {
-        addCellBridge(cell, z);
-    }
 }
 
-void LayeredStructure3DView::addCellBridge(const CellRecord &cell, qreal z)
+// Keep the dense data in a single scene item. Group projected centres into
+// blocks so a close-up only visits the records next to the exposed rectangle.
+class LayeredStructure3DView::PatternItem final : public QGraphicsItem
 {
-    const qreal half = kCellSize / 2.0;
-    const qreal cellZ = z + 8.0;
-
-    QPen pen(cellColor(cell), 1.35);
-    pen.setCapStyle(Qt::RoundCap);
-    pen.setJoinStyle(Qt::RoundJoin);
-
-    auto addBridgeLine = [&](const QPointF &a, const QPointF &b, qreal itemZ) {
-        auto *line = structureScene->addLine(QLineF(a, b), pen);
-        line->setZValue(itemZ);
+    struct Mark {
+        QPointF center;
+        QColor color;
+        CellType type = CellType::NormalCell;
     };
 
-    static const QPointF dotOffsets[] = {
-        QPointF(-4.5, -4.5),
-        QPointF(4.5, -4.5),
-        QPointF(4.5, 4.5),
-        QPointF(-4.5, 4.5)
-    };
-
-    auto drawCellShell = [&](qreal cx, qreal cy, qreal shellZ, qreal itemZ) {
-        const QPointF topLeft = project(cx - half, cy - half, shellZ);
-        const QPointF topRight = project(cx + half, cy - half, shellZ);
-        const QPointF bottomRight = project(cx + half, cy + half, shellZ);
-        const QPointF bottomLeft = project(cx - half, cy + half, shellZ);
-        const QPointF center = project(cx, cy, shellZ);
-
-        addBridgeLine(topLeft, topRight, itemZ);
-        addBridgeLine(topRight, bottomRight, itemZ);
-        addBridgeLine(bottomRight, bottomLeft, itemZ);
-        addBridgeLine(bottomLeft, topLeft, itemZ);
-
-        if (cell.type != CellType::CrossoverCell && cell.type != CellType::VerticalCell) {
-            addBridgeLine(topLeft, center, itemZ + 0.5);
-            addBridgeLine(topRight, center, itemZ + 0.5);
-            addBridgeLine(bottomRight, center, itemZ + 0.5);
-            addBridgeLine(bottomLeft, center, itemZ + 0.5);
+    class Plane {
+        static constexpr int blockSize = 512;
+        QHash<quint64, QVector<Mark>> blocks;
+    public:
+        void add(const Mark &mark)
+        {
+            const auto x = quint32(qFloor(mark.center.x() / blockSize));
+            const auto y = quint32(qFloor(mark.center.y() / blockSize));
+            blocks[(quint64(x) << 32) | y].append(mark);
         }
 
-        QPen dotPen(cellColor(cell), 0.8);
-        const QBrush dotBrush(QColor(255, 255, 255, 235));
-        for (const QPointF &offset : dotOffsets) {
-            const QPointF dotCenter = project(cx + offset.x(), cy + offset.y(), shellZ + 0.1);
-            auto *dot = structureScene->addEllipse(QRectF(dotCenter - QPointF(1.7, 1.7),
-                                                          QSizeF(3.4, 3.4)),
-                                                   dotPen,
-                                                   dotBrush);
-            dot->setZValue(itemZ + 4.0);
+        template<class Draw>
+        void visit(const QRectF &clip, qreal margin, Draw draw) const
+        {
+            const auto area = clip.adjusted(-margin, -margin, margin, margin);
+            const int x0 = qFloor(area.left() / blockSize);
+            const int y0 = qFloor(area.top() / blockSize);
+            const int x1 = qFloor(area.right() / blockSize);
+            const int y1 = qFloor(area.bottom() / blockSize);
+            // A sparse floorplan can have many more empty blocks than marks.
+            if (qint64(x1 - x0 + 1) * (y1 - y0 + 1) > 2 * blocks.size()) {
+                for (const auto &block : blocks)
+                    for (const Mark &mark : block)
+                        if (area.contains(mark.center)) draw(mark);
+                return;
+            }
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    const auto it = blocks.constFind((quint64(quint32(x)) << 32) | quint32(y));
+                    if (it == blocks.cend()) continue;
+                    for (const Mark &mark : it.value()) {
+                        if (area.contains(mark.center)) draw(mark);
+                    }
+                }
+            }
         }
     };
 
-    drawCellShell(cell.x, cell.y, cellZ, cellZ + 10.0);
+    const LayeredStructure3DView &view;
+    const QRectF bounds;
+    Plane clocks;
+    Plane cells[kVisibleCellLayers];
+    QVector<QImage> overviews;
 
-    if (cell.type == CellType::CrossoverCell) {
-        drawCellShell(cell.x + 6.0, cell.y - 6.0, cellZ + 0.2, cellZ + 10.8);
-    } else if (cell.type == CellType::VerticalCell) {
-        const QPointF lower = project(cell.x, cell.y, cellZ - kCellLayerStepZ * 0.16);
-        const QPointF upper = project(cell.x, cell.y, cellZ + kCellLayerStepZ * 0.16);
-        QPen pillarPen(cellColor(cell), 1.8);
-        pillarPen.setCapStyle(Qt::RoundCap);
-        auto *pillar = structureScene->addLine(QLineF(lower, upper), pillarPen);
-        pillar->setZValue(cellZ + 12.0);
+public:
+    explicit PatternItem(const LayeredStructure3DView &v)
+        : view(v), bounds(v.isoRect(v.cachedBounds, kPatternZ).boundingRect().adjusted(0, -90, 0, 0))
+    {
+        setFlag(ItemUsesExtendedStyleOption);
+        setAcceptedMouseButtons(Qt::NoButton);
+        setZValue(kPatternZ);
+        for (const auto &clock : v.clockRegionRecords) {
+            if (clock.phase < 0) continue;
+            clocks.add({v.project(clock.x, clock.y, kPatternZ + 4), v.clockPhaseColor(clock.phase)});
+        }
+        for (int i = 0; i < kVisibleCellLayers; ++i) {
+            const qreal z = kFirstCellLayerZ + i * kCellLayerStepZ + 8;
+            for (const auto &cell : v.layerCells[i]) {
+                cells[i].add({v.project(cell.x, cell.y, z), v.cellColor(cell), cell.type});
+            }
+        }
     }
-}
+
+    QRectF boundingRect() const override { return bounds; }
+
+    void paint(QPainter *p, const QStyleOptionGraphicsItem *option, QWidget *) override
+    {
+        const auto engine = p->paintEngine()->type();
+        const bool exporting = engine == QPaintEngine::SVG || engine == QPaintEngine::Pdf;
+        const qreal scale = QStyleOptionGraphicsItem::levelOfDetailFromTransform(p->deviceTransform());
+        const qreal extent = qMax(bounds.width(), bounds.height());
+        // Bound the raster cache independently of circuit size and display DPI.
+        // It belongs to this snapshot only. PDF/SVG always draw the full geometry.
+        const qreal cacheScale = qMin(0.16, 2560.0 / extent);
+        if (!exporting && extent > 2500 && scale < qMin(0.16, 1.6 * cacheScale)) {
+            if (overviews.isEmpty()) {
+                QImage overview(qCeil(bounds.width() * cacheScale), qCeil(bounds.height() * cacheScale),
+                                QImage::Format_ARGB32_Premultiplied);
+                overview.fill(Qt::transparent);
+                QPainter raster(&overview);
+                raster.scale(overview.width() / bounds.width(), overview.height() / bounds.height());
+                raster.translate(-bounds.topLeft());
+                drawPattern(raster, bounds, cacheScale);
+                raster.end();
+                overviews.append(overview);
+            }
+            // Prefilter dense clock patterns instead of subsampling single
+            // pixels from the full overview as the user scrolls out.
+            int level = 0;
+            while (overviews[level].width() > 2 * bounds.width() * scale &&
+                   qMin(overviews[level].width(), overviews[level].height()) > 64) {
+                if (level + 1 == overviews.size()) {
+                    const QImage &last = overviews.last();
+                    overviews.append(last.scaled(last.size() / 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+                }
+                ++level;
+            }
+            p->setRenderHint(QPainter::SmoothPixmapTransform);
+            p->drawImage(bounds, overviews[level]);
+            return;
+        }
+
+        drawPattern(*p, exporting ? bounds : option->exposedRect.intersected(bounds),
+                    exporting ? 1.0 : scale);
+    }
+
+private:
+    static void diamond(QPainter &p, QPointF center, qreal side)
+    {
+        const QPointF dx(side * kXYScale * kIsoX, 0);
+        const QPointF dy(0, side * kXYScale * kIsoY);
+        const QPointF corners[] = {center - dy, center + dx, center + dy, center - dx};
+        p.drawConvexPolygon(corners, 4);
+    }
+
+    static void drawCell(QPainter &p, const Mark &cell, bool detailed)
+    {
+        auto shell = [&](QPointF center) {
+            if (!detailed) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(cell.color);
+                diamond(p, center, kCellSize);
+                return;
+            }
+            p.setPen(QPen(cell.color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            diamond(p, center, kCellSize);
+            const QPointF dx(kCellSize * kXYScale * kIsoX, 0);
+            const QPointF dy(0, kCellSize * kXYScale * kIsoY);
+            if (cell.type != CellType::CrossoverCell && cell.type != CellType::VerticalCell) {
+                p.drawLine(center - dx, center + dx);
+                p.drawLine(center - dy, center + dy);
+            }
+            p.setPen(QPen(cell.color, 0.8));
+            p.setBrush(QColor(255, 255, 255, 235));
+            center.ry() -= 0.1;
+            for (auto offset : {dx, -dx, dy, -dy}) p.drawEllipse(center + offset / 2, 1.7, 1.7);
+        };
+        shell(cell.center);
+        if (cell.type == CellType::CrossoverCell) {
+            shell(cell.center + QPointF(12 * kXYScale * kIsoX, -0.2));
+        } else if (detailed && cell.type == CellType::VerticalCell) {
+            p.setPen(QPen(cell.color, 1.8, Qt::SolidLine, Qt::RoundCap));
+            const QPointF step(0, kCellLayerStepZ * 0.16);
+            p.drawLine(cell.center - step, cell.center + step);
+        }
+    }
+
+    void drawPattern(QPainter &p, const QRectF &clip, qreal scale) const
+    {
+        if (clip.isEmpty()) return;
+        const bool detailed = scale >= 0.4;
+        p.setRenderHint(QPainter::Antialiasing, scale >= 0.16);
+        constexpr qreal tileZ = kPatternZ + 22;
+        const QColor blue(0, 103, 192);
+        struct Tile { QRectF rect; QString hex; };
+        QVector<Tile> tiles;
+        for (const auto &record : view.encodedTileRecords) {
+            const auto rect = view.encodedTileRect(record).adjusted(5, 5, -5, -5);
+            const auto top = view.isoRect(rect, tileZ);
+            if (!clip.intersects(top.boundingRect().adjusted(-2, -16, 2, 24))) continue;
+            tiles.append({rect, record.hex});
+            if (!detailed) continue;
+            p.setPen(QPen(withAlpha(blue, 112), 0.8));
+            const QPointF down(0, 8);
+            for (int i : {1, 2}) {
+                const QPointF side[] = {top[i], top[i+1], top[i+1] + down, top[i] + down};
+                p.setBrush(withAlpha(QColor(218, 237, 255).darker(i == 1 ? 118 : 108), 142));
+                p.drawConvexPolygon(side, 4);
+            }
+            p.setBrush(QColor(218, 237, 255, 71));
+            p.setPen(QPen(withAlpha(blue, 219), 1.2));
+            p.drawPolygon(top);
+        }
+        clocks.visit(clip, 55, [&](const Mark &clock) {
+            p.setPen(detailed ? QPen(clock.color.darker(160), 0.9) : QPen(Qt::NoPen));
+            p.setBrush(withAlpha(clock.color, scale < 0.16 ? 105 : 210));
+            diamond(p, clock.center, kClockRegionSize);
+        });
+        p.setBrush(Qt::NoBrush);
+        const QPen outline(blue, 2.2, Qt::SolidLine, Qt::SquareCap, Qt::RoundJoin);
+        const QPen grid(withAlpha(blue, 115), 0.85, Qt::DashLine);
+        for (const auto &tile : std::as_const(tiles)) {
+            const auto &r = tile.rect;
+            p.setPen(outline);
+            p.drawPolygon(view.isoRect(r, tileZ + 4));
+            if (!detailed) continue;
+            p.setPen(grid);
+            for (int d = CLOCK_SCHEME_SIZE_5; d < r.width(); d += CLOCK_SCHEME_SIZE_5) {
+                const auto x = r.left() + d, y = r.top() + d;
+                p.drawLine(view.project(x, r.top(), tileZ + 5), view.project(x, r.bottom(), tileZ + 5));
+                p.drawLine(view.project(r.left(), y, tileZ + 5), view.project(r.right(), y, tileZ + 5));
+            }
+        }
+        // Cache one antialiased glyph per cell style at this scale, not one
+        // image per cell. The painter still emits vector paths when exporting.
+        QHash<quint64, QImage> glyphs;
+        const bool stamp = p.paintEngine()->type() == QPaintEngine::Raster && scale >= 0.16 && scale <= 6.0;
+        if (stamp) p.setRenderHint(QPainter::SmoothPixmapTransform);
+        for (const Plane &layer : cells) {
+            layer.visit(clip, 18, [&](const Mark &cell) {
+                if (scale < 0.16) {
+                    // Keep subpixel routes legible against the clock grid.
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(cell.color.darker(112));
+                    diamond(p, cell.center, kCellSize * 1.25);
+                    return;
+                }
+                if (!stamp) return drawCell(p, cell, detailed);
+                const auto key = (quint64(cell.color.rgba()) << 32) | quint32(cell.type);
+                auto &glyph = glyphs[key];
+                if (glyph.isNull()) {
+                    const qreal oversample = scale * 2;
+                    glyph = QImage(qCeil(36 * oversample), qCeil(14 * oversample),
+                                   QImage::Format_ARGB32_Premultiplied);
+                    glyph.fill(Qt::transparent);
+                    QPainter pen(&glyph);
+                    pen.setRenderHint(QPainter::Antialiasing);
+                    pen.scale(glyph.width() / 36., glyph.height() / 14.);
+                    drawCell(pen, {{18, 7}, cell.color, cell.type}, detailed);
+                }
+                p.drawImage(QRectF(cell.center - QPointF(18, 7), QSizeF(36, 14)), glyph);
+            });
+        }
+
+        if (scale < kDetailScale) return;
+        QFont font = p.font();
+        font.setPointSize(12);
+        font.setBold(true);
+        p.setFont(font);
+        p.setPen(QColor(0, 63, 120));
+        const QPointF baseline(0, p.fontMetrics().ascent());
+        for (const auto &tile : std::as_const(tiles)) {
+            const QPointF pos = view.project(tile.rect.left() + 14, tile.rect.top() + 14, tileZ + 13);
+            p.drawText(pos + baseline, QStringLiteral("0x%1").arg(tile.hex));
+        }
+    }
+};
 
 void LayeredStructure3DView::rebuildScene()
 {
@@ -581,7 +723,7 @@ void LayeredStructure3DView::rebuildScene()
 
     addClockGenerator(cachedBounds);
     addClockPattern(kPatternZ);
-    addEncodedPattern(kPatternZ);
+    structureScene->addItem(new PatternItem(*this));
     for (int layer = 0; layer < kVisibleCellLayers; ++layer) {
         addCellLayer(layer, kFirstCellLayerZ + layer * kCellLayerStepZ);
     }
@@ -651,7 +793,8 @@ void LayeredStructure3DView::drawForeground(QPainter *painter, const QRectF &rec
 
     // Show one readable caption below the plate when there is room for it.
     const auto bounds = painter->worldTransform().mapRect(structureScene->sceneRect());
-    const QString key = tr("%1-phase clock · %2 cell layers").arg(activePhaseCount).arg(kVisibleCellLayers);
+    QString key = tr("%1-phase clock · %2 cell layers").arg(activePhaseCount).arg(kVisibleCellLayers);
+    if (encodedTileRecords.size() == 1) key += QStringLiteral(" · 0x") + encodedTileRecords.first().hex;
     const QFontMetrics metrics(font());
     const qreal y = bounds.bottom() - kBottomPadding * transform().m11() + 2;
     const QRectF caption(bounds.left(), y, bounds.width(), metrics.height());

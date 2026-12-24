@@ -1,5 +1,6 @@
 #include "MolecularCanvas.h"
 #include "ui/UiScale.h"
+#include "ui/view/WheelZoom.h"
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
@@ -16,16 +17,21 @@ namespace
 {
 using mol::Role;
 constexpr double normalZoom = 14.0;
-QColor ink(const mol::Site &s)
+QColor phaseInk(int phase)
 {
     static const QColor phases[]{"#187c76", "#3261b6", "#8958bc", "#c47324"};
+    return phases[phase & 3];
+}
+
+QColor ink(const mol::Site &s)
+{
     if (s.role == Role::Input)
         return QColor("#0677c2");
     if (s.role == Role::Output)
         return QColor("#c74059");
     if (s.role == Role::Constant)
         return QColor("#28374e");
-    return phases[s.phase & 3];
+    return phaseInk(s.phase);
 }
 
 void paintSite(QPainter &p, const mol::Site &s, QPointF at, double unit)
@@ -64,6 +70,52 @@ QString gateName(const mol::Tile &t)
     if (t.kind != "WIRE")
         return t.kind;
     return t.id.contains("Lwire", Qt::CaseInsensitive) ? "TURN" : "WIRE";
+}
+
+bool useGatePreview(PreviewMode mode, double scale)
+{
+    return mode == PreviewMode::Gates || (mode == PreviewMode::Auto && scale >= 4 && scale < 11);
+}
+
+void paintGate(QPainter &p, const mol::Tile &tile, const QRectF &area, QFont font)
+{
+    const double side = area.width();
+    if (side < 3) {
+        p.fillRect(area, QColor("#567a9c"));
+        return;
+    }
+    const auto mid = area.center();
+    p.setPen(QPen(QColor("#90abc2"), qBound(1., side * .034, 5.), Qt::SolidLine, Qt::FlatCap));
+    for (auto c : tile.inputs + tile.outputs) {
+        const QPointF edge(c == 'W' ? -1 : c == 'E' ? 1 : 0, c == 'N' ? -1 : c == 'S' ? 1 : 0);
+        p.drawLine(mid, mid + edge * (side / 2));
+        // SIM(7) ports occupy the two central sites of a face, phase 0 in and 3 out.
+        const double unit = side / 10;
+        QRectF port(0, 0, edge.x() ? unit : 2 * unit, edge.x() ? 2 * unit : unit);
+        port.moveCenter(mid + edge * (side / 2 - unit / 2));
+        p.fillRect(port, phaseInk(tile.inputs.contains(c) ? 0 : 3));
+    }
+    // At distant zoom preserve the connections without drawing over the ports.
+    if (side < 24)
+        return;
+    font.setPixelSize(qBound(8, qRound(side / 6), 28));
+    font.setBold(true);
+    const double available = .8 * side - 5;
+    auto text = gateName(tile);
+    if (text == "FANOUT" && QFontMetrics(font).horizontalAdvance(text) > available)
+        text = QString("FO%1").arg(tile.outputs.size());
+    while (font.pixelSize() > 7 && QFontMetrics(font).horizontalAdvance(text) > available)
+        font.setPixelSize(font.pixelSize() - 1);
+    const QFontMetrics metrics(font);
+    const int width = metrics.horizontalAdvance(text);
+    if (width > available)
+        return;
+    QRectF nameBox(0, 0, width + 5, metrics.height() + 1);
+    nameBox.moveCenter(mid);
+    p.fillRect(nameBox, QColor("#f8fafd"));
+    p.setPen(QColor("#24476b"));
+    p.setFont(font);
+    p.drawText(nameBox, Qt::AlignCenter, text);
 }
 } // namespace
 
@@ -196,6 +248,20 @@ void MolecularCanvas::setCellMode(bool enabled)
     select(-1);
 }
 
+void MolecularCanvas::setPreviewMode(PreviewMode mode)
+{
+    if (previewPreference == mode)
+        return;
+    previewPreference = mode;
+    update();
+}
+
+bool MolecularCanvas::tileOverviewVisible() const
+{
+    // A hand-drawn layout may have no exact decomposition into SIM(7) gates.
+    return !design.tiles.isEmpty() && useGatePreview(previewPreference, scale);
+}
+
 void MolecularCanvas::setCellTool(const QVector<mol::Site> &sites)
 {
     setTool({});
@@ -286,10 +352,16 @@ void MolecularCanvas::zoom(double factor)
 
 QPoint MolecularCanvas::snap(QPoint pos) const
 {
-    const auto local = (QPointF(pos) - QPointF(width() / 2., height() / 2.)) / scale + center - QPointF(offset);
-    if (editingCells)
-        return offset + QPoint(int(std::floor(local.x())), int(std::floor(local.y())));
-    return offset + QPoint(int(std::floor(local.x() / 10)) * 10, int(std::floor(local.y() / 10)) * 10);
+    const auto local = (QPointF(pos) - QPointF(width() / 2., height() / 2.)) / scale + center;
+    const QPoint site(int(std::floor(local.x())), int(std::floor(local.y())));
+    return editingCells ? site : tileForCell(site).topLeft();
+}
+
+QRect MolecularCanvas::tileForCell(QPoint site) const
+{
+    const auto local = site - offset;
+    const auto start = QPoint(int(std::floor(local.x() / 10.)), int(std::floor(local.y() / 10.))) * 10;
+    return QRect(offset + start, QSize(10, 10));
 }
 
 int MolecularCanvas::hit(QPoint pos) const
@@ -312,6 +384,7 @@ void MolecularCanvas::paintEvent(QPaintEvent *event)
     const double side = 10 * scale;
     auto box = [&](QPoint pt) { return QRectF(at(pt), QSizeF(side, side)); };
     const auto original = font();
+    const bool overview = tileOverviewVisible();
     if (grid && side >= 7) {
         const auto gridOrigin = at(offset);
         const auto start = gridOrigin - QPointF(std::ceil(gridOrigin.x() / side), std::ceil(gridOrigin.y() / side)) * side;
@@ -327,7 +400,7 @@ void MolecularCanvas::paintEvent(QPaintEvent *event)
             p.drawLine(qRound(x), 0, qRound(x), height());
         for (double y = start.y(); y < height(); y += side)
             p.drawLine(0, qRound(y), width(), qRound(y));
-        if (!editingCells && scale >= 11 && double(width()) * height() / scale / scale < 28000) {
+        if (!overview && !editingCells && scale >= 11 && double(width()) * height() / scale / scale < 28000) {
             p.setPen(QColor("#d9e1ec"));
             QVector<QPoint> points;
             const auto dirty = event->rect().adjusted(-1, -1, 1, 1);
@@ -349,6 +422,14 @@ void MolecularCanvas::paintEvent(QPaintEvent *event)
         p.drawRect(area.adjusted(1, 1, -1, -1));
     };
     const auto dirty = QRectF(event->rect()).adjusted(-3, -3, 3, 3);
+    // Keep both the source and the destination visible when editing a cell.
+    QRect source, targetTile;
+    if (overview && editingCells) {
+        if (selection >= 0 && selection < design.sites.size())
+            source = tileForCell(design.sites.at(selection).pos);
+        if (hovering && (placing() || dragging) && !panning)
+            targetTile = tileForCell(snap(pointer));
+    }
     for (int i = 0; i < design.tiles.size(); ++i) {
         const auto &place = design.tiles.at(i);
         if (!dirty.intersects(box(place.origin)))
@@ -356,30 +437,9 @@ void MolecularCanvas::paintEvent(QPaintEvent *event)
         const bool selected = !editingCells && selection == i;
         if (side >= 10)
             outline(place.origin, selected ? QColor("#0c74ce") : QColor("#b2c6d8"), selected);
-        if (!editingCells && scale >= 4 && scale < 11) {
-            const auto *t = mol::findTile(place.id);
-            if (t) {
-                auto f = original;
-                f.setPixelSize(qBound(8, qRound(side / 6), 12));
-                f.setBold(true);
-                p.setFont(f);
-                const auto area = box(place.origin);
-                const auto mid = area.center();
-                p.setPen(QPen(QColor("#90abc2"), qMax(1., scale * .34)));
-                for (auto c : t->inputs + t->outputs) {
-                    const QPointF edge(c == 'W' ? -1 : c == 'E' ? 1 : 0, c == 'N' ? -1 : c == 'S' ? 1 : 0);
-                    p.drawLine(mid, mid + edge * (side / 2));
-                }
-                const auto text = gateName(*t);
-                const int width = p.fontMetrics().horizontalAdvance(text);
-                if (width < side - 6) {
-                    QRectF nameBox(0, 0, width + 5, p.fontMetrics().height() + 1);
-                    nameBox.moveCenter(mid);
-                    p.fillRect(nameBox, QColor("#f8fafd"));
-                    p.setPen(QColor("#24476b"));
-                    p.drawText(nameBox, Qt::AlignCenter, text);
-                }
-            }
+        if (overview && !source.contains(place.origin) && !targetTile.contains(place.origin)) {
+            if (const auto *tile = mol::findTile(place.id))
+                paintGate(p, *tile, box(place.origin), original);
         }
     }
     p.setRenderHint(QPainter::Antialiasing, scale >= 11);
@@ -388,12 +448,8 @@ void MolecularCanvas::paintEvent(QPaintEvent *event)
         const auto pos = at(s.pos);
         if (!siteOrigins.contains(pos))
             continue;
-        if (!editingCells && scale >= 4 && scale < 11 && !design.tiles.isEmpty() && s.role == Role::Active) {
-            const QPoint d = s.pos - offset;
-            auto edge = [](int n) { return n % 10 == 0 || (n + 1) % 10 == 0; };
-            if (!edge(d.x()) && !edge(d.y()))
-                continue;
-        }
+        if (overview && s.role == Role::Active && !source.contains(s.pos) && !targetTile.contains(s.pos))
+            continue;
         paintSite(p, s, pos, scale);
     }
     if (scale >= 4) {
@@ -489,8 +545,12 @@ void MolecularCanvas::paintEvent(QPaintEvent *event)
                                      : occupied < 0 || (dragging && selection == occupied);
             outline(target, free ? QColor("#1976d2") : QColor("#bd3541"), true);
             p.setOpacity(.62);
+            const bool gate = !custom && useGatePreview(previewPreference, scale);
+            if (gate)
+                paintGate(p, *tile, box(target), original);
             for (const auto &s : sites)
-                paintSite(p, s, at(target + s.pos), scale);
+                if (!gate || s.role != Role::Active)
+                    paintSite(p, s, at(target + s.pos), scale);
         }
     } else if (design.sites.isEmpty()) {
         p.setFont(original);
@@ -504,14 +564,17 @@ void MolecularCanvas::paintEvent(QPaintEvent *event)
 
 void MolecularCanvas::wheelEvent(QWheelEvent *e)
 {
-    if (!e->angleDelta().y())
+    const auto factor = WheelZoom::factor(*e);
+    if (factor == 1.0) {
+        e->ignore();
         return;
+    }
 #if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     const auto focus = e->position();
 #else
     const auto focus = e->posF();
 #endif
-    changeZoom(std::pow(1.25, e->angleDelta().y() / 120.), focus);
+    changeZoom(factor, focus);
     e->accept();
 }
 void MolecularCanvas::mousePressEvent(QMouseEvent *e)
@@ -551,7 +614,7 @@ void MolecularCanvas::mouseMoveEvent(QMouseEvent *e)
     if (panning) {
         update();
     } else if (dragging || placing()) {
-        // The preview only changes when it crosses a tile boundary.
+        // Redraw only when the snapped placement changes.
         const auto from = snap(previous), to = snap(pointer);
         if (wasPreviewing && from == to)
             return;
@@ -561,9 +624,13 @@ void MolecularCanvas::mouseMoveEvent(QMouseEvent *e)
         }
         const QPointF origin = QPointF(width() / 2., height() / 2.) - center * scale;
         auto previewRect = [&](QPoint tile) {
-            if (editingCells)
-                return QRectF(origin + QPointF(tile - QPoint(1, 1)) * scale, QSizeF(3 * scale, 3 * scale))
+            if (editingCells) {
+                QRect area(tile - QPoint(1, 1), QSize(3, 3));
+                if (tileOverviewVisible() && (!wasPreviewing || tileForCell(from) != tileForCell(to)))
+                    area |= tileForCell(tile);
+                return QRectF(origin + QPointF(area.topLeft()) * scale, QSizeF(area.size()) * scale)
                     .toAlignedRect().adjusted(-3, -3, 3, 3);
+            }
             // A template in a custom layout also previews its paired pins.
             const int margin = design.tiles.isEmpty() && !design.sites.isEmpty() ? 1 : 0;
             const qreal side = (10 + 2 * margin) * scale;

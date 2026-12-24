@@ -1,4 +1,5 @@
 #include "QCADCellItem.h"
+#include "ui/items/QCAPalette.h"
 #include <QGraphicsEffect>
 #include <QPainter>
 #include <QRectF>
@@ -181,20 +182,15 @@ QPixmap QCADCellItem::image(int _clockIdx) {
     painter.scale(iconScale, iconScale);
     painter.setPen(QPen(Qt::black,1,Qt::SolidLine,Qt::SquareCap,Qt::MiterJoin));
     painter.translate(10, 10);
-    QColor cellColor;
-    switch(_clockIdx) {
-        case 0 : cellColor = QColor(PARSE_0); break;
-        case 1 : cellColor = QColor(PARSE_1); break;
-        case 2 : cellColor = QColor(PARSE_2); break;
-        case 3 : cellColor = QColor(PARSE_3); break;
-        default: cellColor = QColor(0, 0, 0, 255); break;
-    }
+    const QColor cellColor = qca_palette::cell(_clockIdx);
     switch (getCellType()) {
         case CellType::NormalCell : drawNormalCell(&painter, cellColor); break;
         case CellType::InputCell : drawNormalCell(&painter, INPUT_COLOR); break;
         case CellType::OutputCell : drawNormalCell(&painter, OUTPUT_COLOR); break;
-        case CellType::FixedCell_0 : drawFixedCell(&painter, "-1.00"); break;
-        case CellType::FixedCell_1 : drawFixedCell(&painter, "1.00"); break;
+        case CellType::FixedCell_0:
+        case CellType::FixedCell_1:
+            drawFixedCell(&painter, QRectF(-width/2, -height/2, width, height), getCellType(), this);
+            break;
         case CellType::VerticalCell : drawHoleCell(&painter, cellColor); break;
         case CellType::CrossoverCell : drawCrossoverCell(&painter, cellColor); break;
         default: break;
@@ -378,49 +374,24 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
     const bool isFixed = simon::function(*this) == FCNCellFunction::FIXED;
     const bool isCrossover = simon::cellMode(*this) == QCACellMode::CROSSOVER;
     const bool isVertical = simon::cellMode(*this) == QCACellMode::VERTICAL;
-    QColor color;
-    switch(simon::function(*this)) {
-        case FCNCellFunction::INPUT : {
-                color = QColor(INPUT_COLOR);
-            }
-            break;
-        case FCNCellFunction::OUTPUT : 
-            color = QColor(OUTPUT_COLOR);
-            break;
-        case FCNCellFunction::FIXED :
-            color = QColor(Qt::black);
-            break;
-        default :
-
-            switch(simon::timezone(*this)) {
-                case 0 :
-                    color = QColor(PARSE_0);
-                    break;
-                case 1 :
-                    color = QColor(PARSE_1);
-                    break;
-                case 2 :
-                    color = QColor(PARSE_2);
-                    break;
-                case 3 :
-                    color = QColor(PARSE_3);
-                    break;
-                default:
-                    color = QColor(PARSE_0);
-                    break;
-            }
-            break;
-    }
-    if (option->state & QStyle::State_Selected){
-        color = Qt::red;
-    }
-
     if (nameLabel != nullptr) {
         const bool showLabel = lod >= kCellLabelMinLod;
         if (nameLabel->isVisible() != showLabel) {
             nameLabel->setVisible(showLabel);
         }
     }
+
+    if (isFixed) {
+        drawFixedCell(painter, QRectF(-width/2, -height/2, width, height), getCellType(),
+                      this, option->state & QStyle::State_Selected);
+        return;
+    }
+    static const QColor input(INPUT_COLOR), output(OUTPUT_COLOR);
+    const auto role = simon::function(*this);
+    const QColor color = (option->state & QStyle::State_Selected) ? QColor(Qt::red)
+                       : role == FCNCellFunction::INPUT ? input
+                       : role == FCNCellFunction::OUTPUT ? output
+                       : qca_palette::cell(simon::timezone(*this));
 
     if (lod < 0.45) {
         painter->setBrush(color);
@@ -440,19 +411,6 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         return;
     }
 
-    if (isFixed) {
-        drawFixedCell(painter, getCellType() == CellType::FixedCell_1 ? "1.00" : "-1.00");
-        // Fixed polarization uses black and white irrespective of the clock.
-        // Keep the dots visible and mark selection on the outline instead.
-        if (option->state & QStyle::State_Selected) {
-            painter->save();
-            painter->setBrush(Qt::NoBrush);
-            painter->setPen(QPen(Qt::red, 2.0));
-            painter->drawRect(-width / 2, -height / 2, width, height);
-            painter->restore();
-        }
-        return;
-    }
     if (isCrossover) {
         drawCrossoverCell(painter, color);
         return;
@@ -474,21 +432,32 @@ void QCADCellItem::drawNormalCell(QPainter* painter, QColor _color){
     painter->drawEllipse(QPointF(simon::x(dots[3]), simon::y(dots[3])), dot_radius, dot_radius);
 }
 
-void QCADCellItem::drawFixedCell(QPainter* painter, std::string _fixed){
-    double dot_radius = simon::diameter(dots[0])/2;
-    painter->setBrush(QBrush(QColor(Qt::black)));
-    painter->drawRect(-width/2, -height/2, width, height);
-    painter->setBrush(QBrush(QColor(Qt::white)));
-
-    if(_fixed == "-1.00"){
-        painter->drawEllipse(QPointF(simon::x(dots[1]), simon::y(dots[1])), dot_radius, dot_radius);
-        painter->drawEllipse(QPointF(simon::x(dots[3]), simon::y(dots[3])), dot_radius, dot_radius);
-    }else if(_fixed == "1.00"){
-        painter->drawEllipse(QPointF(simon::x(dots[0]), simon::y(dots[0])), dot_radius, dot_radius);
-        painter->drawEllipse(QPointF(simon::x(dots[2]), simon::y(dots[2])), dot_radius, dot_radius);
-    }else{
-        return;
+void QCADCellItem::drawFixedCell(QPainter *painter, const QRectF &body, CellType type,
+                                 const QCACell *model, bool selected)
+{
+    const qreal unit = body.width() / 18.0;
+    const qreal pixels = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->deviceTransform())
+                         * body.width();
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(QPen(selected ? Qt::red : Qt::black, unit * (selected ? 2 : 1),
+                         Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    painter->setBrush(Qt::white);
+    painter->drawRect(body);
+    painter->setPen(QPen(Qt::black, unit));
+    // QCADesigner orders dots clockwise from top right. Keep the occupied
+    // diagonal legible when the hollow dots would collapse to solid pixels.
+    static const QPointF offsets[] = {{4.5, -4.5}, {4.5, 4.5}, {-4.5, 4.5}, {-4.5, -4.5}};
+    for (int i = 0; i < 4; ++i) {
+        const bool occupied = (i % 2 == 0) == (type == CellType::FixedCell_1);
+        if (!occupied && pixels < 12.0)
+            continue;
+        const QPointF offset = model ? QPointF(model->dots[i].x, model->dots[i].y) : offsets[i] * unit;
+        const qreal radius = model ? model->dots[i].diameter / 2 : 2.5 * unit;
+        painter->setBrush(occupied ? Qt::black : Qt::white);
+        painter->drawEllipse(body.center() + offset, radius, radius);
     }
+    painter->restore();
 }
 
 void QCADCellItem::drawHoleCell(QPainter* painter, QColor _color){

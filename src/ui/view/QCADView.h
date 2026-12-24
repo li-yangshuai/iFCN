@@ -2,7 +2,10 @@
 #define HFUT_GUI_QCADVIEW_H
 
 #include "layout/LayoutOptions.h"
-#include "ui/items/QCATile.h"
+#include "ui/PreviewMode.h"
+#include "QCADScene.h"
+#include <QCache>
+#include <QPointer>
 #include <QHash>
 #include <QGraphicsView>
 #include <QImage>
@@ -13,7 +16,6 @@
 
 class QResizeEvent;
 class GateLevelMapping;
-class QCADScene;
 
 class QCADView : public QGraphicsView
 {
@@ -23,14 +25,16 @@ class QCADView : public QGraphicsView
         explicit QCADView(QWidget *parent = 0);
         void setDocumentTabHeight(int height);
         void fitLayout(const QRectF &rect);
+        qreal minimumCanvasScale() const;
         void setCanvasScale(qreal scale, QPoint anchor);
         static bool useCellCache(const QGraphicsScene *canvas);
         void setHighQualityMode(bool enabled);
         bool isHighQualityMode() const;
         void setCellGridVisible(bool visible);
         bool isCellGridVisible() const { return cellGridVisible; }
-        void setZonePreview(bool active);
-        void setTileDesignActive(bool active);
+        void setZonePreview(bool active, bool singleCell = false);
+        void setPreviewMode(PreviewMode mode);
+        PreviewMode previewMode() const { return preview; }
         bool tileOverviewVisible() const;
         void setTileMapping(const GateLevelMapping &mapping);
         void tilePlaced(const QPoint &center);
@@ -68,6 +72,7 @@ class QCADView : public QGraphicsView
     private:
         void ensurePanTargetVisible(const QPointF &targetCenter);
         void updateClockHighlight();
+        void drawGrid(QPainter *painter, const QRectF &rect) const;
 
         QWidget *parentWindow;
         QRectF fittedBounds;
@@ -76,12 +81,18 @@ class QCADView : public QGraphicsView
         bool highQualityMode = false;
         bool cellGridVisible = false;
         bool zonePreview = false;
-        bool tileDesignActive = false;
+        bool cellBrush = false;
+        PreviewMode preview = PreviewMode::Auto;
         struct MappedTile {
             qca_tile::Logic logic;
             QVector<int> footprint;
         };
         QHash<QPair<int,int>, MappedTile> mappedTiles;
+        QPointer<QCADScene> cachedScene;
+        quint64 cachedRevision = 0;
+        qca_tile::Declarations cachedDeclarations;
+        QCache<QPair<int,int>, QCADScene::TileOverlay> tileBins{512};
+        QCADScene::TileOverlay recognizeTiles(const QCADScene *canvas, const QRectF &rect) const;
         void paintWithTiles(QPaintEvent *event, QCADScene *canvas);
         void drawTileOverview(QPainter *painter, const QCADScene *canvas, const QRectF &rect) const;
         bool placedHere = false;

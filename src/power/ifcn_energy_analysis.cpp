@@ -233,8 +233,11 @@ LayoutData parseIfcn(const std::string &filename)
     int codecBlockSize = 4;
     bool packedPhasesSeen = false;
     bool phaseCodecSeen = false;
+    bool periodic = false;
+    fcngraph::phase_codec::PhaseMatrix phasePeriod;
     bool legacyEncodedPhaseMap = false;
-    int legacyPhaseCount = 4, legacyBlockSize = 0;
+    std::optional<int> declaredPhaseCount;
+    int legacyBlockSize = 0;
     unsigned int legacyOriginX = 0, legacyOriginY = 0;
 
     const std::regex nodePattern(
@@ -295,6 +298,7 @@ LayoutData parseIfcn(const std::string &filename)
     };
 
     while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.find_first_not_of(" \t\r\n") == std::string::npos) {
             continue;
         }
@@ -308,7 +312,7 @@ LayoutData parseIfcn(const std::string &filename)
         static const std::regex legacyBlockPattern(R"(^\s*#block size:\s*(3|4)x\1\s*$)");
         static const std::regex legacyOriginPattern(R"(^\s*#absolute bbox:\s*\((\d+),(\d+)\).*$)");
         if (std::regex_match(line, metadataMatch, legacyCountPattern))
-            legacyPhaseCount = std::stoi(metadataMatch[1]);
+            declaredPhaseCount = std::stoi(metadataMatch[1]);
         if (std::regex_match(line, metadataMatch, legacyBlockPattern))
             legacyBlockSize = std::stoi(metadataMatch[1]);
         else if (line.rfind("#block size:", 0) == 0)
@@ -426,8 +430,16 @@ LayoutData parseIfcn(const std::string &filename)
                 (codecBlockSize != 3 && codecBlockSize != 4)) {
                 throw std::runtime_error("phase codec phase_count and block_size must be 3 or 4");
             }
-            if (!std::regex_search(line, metadataMatch, codecEncodingPattern) ||
-                metadataMatch[1].str() != "packed_hex_2bit_row_major") {
+            if (!std::regex_search(line, metadataMatch, codecEncodingPattern)) {
+                throw std::runtime_error("unsupported phase codec encoding");
+            }
+            periodic = metadataMatch[1].str() == "periodic_hex_2bit_row_major";
+            if (periodic) {
+                if (codecBlockSize != codecPhaseCount)
+                    throw std::runtime_error("periodic phase block_size must equal phase_count");
+                if (!data.phases.empty())
+                    throw std::runtime_error("mixed periodic and expanded phase map entries");
+            } else if (metadataMatch[1].str() != "packed_hex_2bit_row_major") {
                 throw std::runtime_error("unsupported phase codec encoding");
             }
             phaseCodecSeen = true;
@@ -559,12 +571,20 @@ LayoutData parseIfcn(const std::string &filename)
                     const bool legacy = tile[1].str().empty();
                     if (legacy && (!legacyEncodedPhaseMap || phaseCodecSeen))
                         throw std::runtime_error("packed phase entry requires a tile(x,y) prefix");
-                    const int count = legacy ? legacyPhaseCount : codecPhaseCount;
+                    const int count = legacy ? declaredPhaseCount.value_or(4) : codecPhaseCount;
                     const int size = legacy ? (legacyBlockSize ? legacyBlockSize : count) : codecBlockSize;
                     if (size != 3 && size != 4) throw std::runtime_error("invalid phase block size");
                     const auto originX = legacy ? legacyOriginX : 0U;
                     const auto originY = legacy ? legacyOriginY : 0U;
                     const auto tileX = std::stoull(tile[2].str()), tileY = std::stoull(tile[3].str());
+                    if (periodic) {
+                        if (tileX != 0 || tileY != 0 || !phasePeriod.empty())
+                            throw std::runtime_error("periodic phase map requires exactly one tile(0,0)");
+                        if (tile[4].length() != 2 * size)
+                            throw std::runtime_error("periodic phase matrix requires one byte per row");
+                        phasePeriod = fcngraph::phase_codec::decodePackedHexToMatrix(tile[4].str(), count, size);
+                        continue;
+                    }
                     const auto maximum = std::numeric_limits<unsigned int>::max();
                     if (originX > maximum - size + 1ULL || originY > maximum - size + 1ULL ||
                         tileX > (maximum - originX - size + 1ULL) / size ||
@@ -585,6 +605,8 @@ LayoutData parseIfcn(const std::string &filename)
                 packedPhasesSeen = true;
                 continue;
             }
+            if (periodic)
+                throw std::runtime_error("mixed or malformed periodic phase map entry");
             for (auto it = std::sregex_iterator(line.begin(), line.end(), phasePattern);
                  it != std::sregex_iterator();
                  ++it) {
@@ -605,10 +627,23 @@ LayoutData parseIfcn(const std::string &filename)
     const fcngraph::IfcnMappingModeResolution modeResolution =
         mappingModeResolver.resolve();
     data.mappingMode = modeResolution.mode;
+    if (periodic) {
+        if (phasePeriod.empty())
+            throw std::runtime_error("periodic phase map is missing tile(0,0)");
+        if (declaredPhaseCount && *declaredPhaseCount != codecPhaseCount)
+            throw std::runtime_error("periodic phase count conflicts with IFCN phase count");
+    }
     if (packedPhasesSeen || legacyEncodedPhaseMap) {
         // A partial packed map must not silently assign phase zero to an
         // uncovered circuit tile, the original failure for Legacy exports.
         const auto requirePhase = [&](const position &tile) {
+            // The period is already anchored to the file's origin. Only
+            // materialize occupied tiles, including every ordered route step.
+            if (periodic) {
+                data.phases.emplace(tile, phasePeriod[tile.second % codecBlockSize]
+                                                     [tile.first % codecBlockSize]);
+                return;
+            }
             if (data.phases.count(tile) == 0) {
                 throw std::runtime_error("packed phase map is missing occupied tile (" +
                                          std::to_string(tile.first) + "," +

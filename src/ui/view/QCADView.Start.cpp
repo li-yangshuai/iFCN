@@ -27,7 +27,7 @@ struct MethodGuide {
 MethodGuide methodGuide(LayoutMethod method)
 {
     const auto recommended = [](int count) { return QObject::tr("≤ %1 nodes").arg(count); };
-    // The remaining examples are from the saved layouts under results/.
+    // The Large example uses benchmarks/EPFL/bar.v. Other examples are under results/.
     const auto example = [](int count) { return QObject::tr("%1 nodes*").arg(count); };
     switch (method) {
     case LayoutMethod::Heuristic:
@@ -37,11 +37,13 @@ MethodGuide methodGuide(LayoutMethod method)
         return {QObject::tr("Flexible clock assignment"), QObject::tr("Locally assigned clock zones"),
                 example(119), QObject::tr("IWLS93 / parity has 16 inputs and 103 logic gates.")};
     case LayoutMethod::Fixed2DDWave:
-        return {QObject::tr("Synchronized inputs"), QObject::tr("Layers routed right and down"),
-                recommended(237), {}};
-    case LayoutMethod::MaxCompaction2DDWave:
-        return {QObject::tr("Relaxed input timing"), QObject::tr("Compacted 2DDWave grid"),
-                recommended(237), {}};
+        return {QObject::tr("Smaller circuits"), QObject::tr("Input-aligned compaction"),
+                recommended(237), QObject::tr("For slow routes or repeated crossings, try 2DDWave-LGD Large.")};
+    case LayoutMethod::Large2DDWave:
+        return {QObject::tr("Large circuits"), QObject::tr("Tracks without repeat crossings"),
+                example(8201),
+                QObject::tr("EPFL / bar routed with 8,201 nodes. The limit is 8,255 parsed nodes, including inputs and fanouts. "
+                            "Routing success depends on the circuit structure.")};
     case LayoutMethod::MultiAgent:
         return {QObject::tr("Comparing routing strategies"), QObject::tr("Optimized local clock zones"),
                 example(119), QObject::tr("IWLS93 / parity has 16 inputs and 103 logic gates.")};

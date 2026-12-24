@@ -10,6 +10,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QWheelEvent>
 #include <cassert>
 #include <tuple>
 
@@ -50,6 +51,167 @@ void place(MainWindow &editor, int x, int y)
     QApplication::processEvents();
 }
 
+void checkSmallScaleRoutes()
+{
+    QCADScene scene;
+    scene.setEditMode(EditMode::DragScene);
+    scene.beginFastRenderBuild(2);
+    for (int x = 100; x <= 700; x += 20) {
+        scene.addFastCell(x, 200, 0, 0, Type::NormalCell);
+        scene.addFastCell(x, 600, 1, 1, Type::NormalCell);
+    }
+    const auto overview = [&] {
+        QImage image(32, 32, QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        scene.render(&painter, image.rect(), QRectF(0, 0, 800, 800));
+        painter.end();
+        return image;
+    };
+    // At 4% both routes occupy the same spatial bucket. The gap must stay clear.
+    const auto both = overview();
+    for (int x = 5; x < 28; ++x) {
+        assert(both.pixelColor(x, 8) != Qt::white && both.pixelColor(x, 24) != Qt::white);
+        assert(both.pixelColor(x, 16) == Qt::white);
+    }
+    // Moving a point and restoring it must update the batched route geometry.
+    scene.updateFastCellPosition(0, 0, 400, 400);
+    assert(overview().pixelColor(16, 16) != Qt::white);
+    scene.updateFastCellPosition(0, 0, 100, 200);
+    assert(overview() == both);
+    const auto before = scene.fastCellsByLayer().first();
+    assert(scene.addFastCell(400, 400, 0, 0, Type::NormalCell));
+    assert(overview().pixelColor(16, 16) != Qt::white);
+    assert(scene.undoFastInsertion(0, before));
+    assert(overview() == both);
+    scene.setFastLayerVisible(1, false);
+    const auto main = overview();
+    assert(main.pixelColor(16, 8) == both.pixelColor(16, 8));
+    assert(main.pixelColor(16, 24) == Qt::white);
+
+    // A pan may expose only the left edge of a site in the next bin.
+    assert(scene.addFastCell(800, 400, 0, 0, Type::NormalCell));
+    QImage strip(5, 20, QImage::Format_ARGB32);
+    strip.fill(Qt::white);
+    QPainter painter(&strip);
+    scene.render(&painter, strip.rect(), QRectF(792, 390, 5, 20));
+    painter.end();
+    assert(strip.pixelColor(2, 10) != Qt::white);
+}
+
+void checkPhaseRendering()
+{
+    const QColor body[] = {PARSE_0, PARSE_1, PARSE_2, PARSE_3};
+    const QColor zone[] = {CLOCK_ZONE_0, CLOCK_ZONE_1, CLOCK_ZONE_2, CLOCK_ZONE_3};
+    QCADScene scene;
+    scene.setEditMode(EditMode::DragScene);
+    scene.beginFastRenderBuild(2);
+    for (int phase = 0; phase < 4; ++phase) {
+        scene.addFastClock(50 + phase * 100, 50, phase);
+        assert(scene.addFastCell(50 + phase * 100, 50, 0, phase, Type::NormalCell));
+    }
+    scene.finalizeFastRenderBuild();
+    const auto render = [&](int pixels) {
+        QImage image(4 * pixels, pixels, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        scene.render(&painter, image.rect(), QRectF(0, 0, 400, 100));
+        painter.end();
+        return image;
+    };
+    for (int pixels : {24, 72, 100, 150}) {
+        const auto image = render(pixels);
+        const int mid = pixels / 2;
+        for (int phase = 0; phase < 4; ++phase) {
+            const int x = phase * pixels + mid;
+            assert(image.pixelColor(x, mid) == body[phase]);
+            assert(image.pixelColor(x, pixels / 5) == zone[phase]);
+            if (pixels < 65) continue;
+            // A fractional scale must preserve the right and bottom outlines
+            // and all four rings, including their outward-facing arcs.
+            for (int dx : {-1, 1}) {
+                for (int dy : {-1, 1}) {
+                    const int r = qRound(0.045 * pixels);
+                    int darkest = 255;
+                    for (int i = r + 1; i <= qRound(0.079 * pixels); ++i) {
+                        const QColor c = image.pixelColor(x + (dx < 0 ? -i - 1 : i),
+                                                         mid + (dy < 0 ? -r - 1 : r));
+                        darkest = qMin(darkest, c.value());
+                    }
+                    assert(darkest < body[phase].value() * 0.85);
+                }
+            }
+        }
+    }
+    scene.updateFastCellPhase(0, 0, 3);
+    assert(render(72).pixelColor(36, 36) == body[3]);
+    assert(scene.addFastCell(50, 50, 1, 2, Type::NormalCell));
+    assert(render(24).pixelColor(12, 12) == body[2]);
+    scene.setFastLayerVisible(1, false);
+    assert(render(24).pixelColor(12, 12) == body[3]);
+}
+
+void checkFixedGlyphs(MainWindow &editor)
+{
+    for (const auto type : {Type::FixedCell_0, Type::FixedCell_1}) {
+        const bool high = type == Type::FixedCell_1;
+        auto check = [high](const QImage &image) {
+            assert(image.size() == QSize(120, 120));
+            assert(image.pixelColor(60, 60) == Qt::white);
+            for (int dy : {-1, 1}) {
+                for (int dx : {-1, 1}) {
+                    const QPoint center(60 + dx * 27, 60 + dy * 27);
+                    const bool occupied = (dx != dy) == high;
+                    assert(image.pixelColor(center) == (occupied ? Qt::black : Qt::white));
+                    // The empty sites must still have black outlines.
+                    assert(image.pixelColor(center + QPoint(0, 15)).lightness() < 100);
+                }
+            }
+        };
+        QCADCellItem icon(type);
+        check(icon.image(0).toImage());
+        assert(icon.image(0).toImage() == icon.image(3).toImage());
+
+        const auto *tile = editor.findChild<QToolButton *>(high ? "tileOr" : "tileAnd");
+        assert(tile);
+        // Both unrotated 5x5 tiles have their fixed driver at the top center.
+        check(tile->icon().pixmap(600, 600).toImage().copy(240, 0, 120, 120));
+        const auto tiny = tile->icon().pixmap(40, 40).toImage().copy(16, 0, 8, 8);
+        for (int y : {2, 5})
+            for (int x : {2, 5})
+                assert((tiny.pixelColor(x, y).lightness() < 128) == ((x != y) == high));
+
+        for (bool fast : {false, true}) {
+            QCADScene scene;
+            scene.setEditMode(EditMode::DragScene);
+            QCADCellItem *item = nullptr;
+            if (fast) {
+                scene.beginFastRenderBuild(1);
+                assert(scene.addFastCell(100, 100, 0, 3, type));
+            } else {
+                item = new QCADCellItem(100, 100, 0, 1, type);
+                scene.addItem(item);
+                item->setPos(100, 100);
+            }
+            auto render = [&] {
+                QImage image(120, 120, QImage::Format_ARGB32);
+                image.fill(Qt::gray);
+                QPainter painter(&image);
+                scene.render(&painter, image.rect(), QRectF(90, 90, 20, 20));
+                painter.end();
+                return image;
+            };
+            check(render());
+            if (item) {
+                item->setSelected(true);
+                const auto selected = render();
+                check(selected);
+                assert(selected.pixelColor(6, 60) == Qt::red);
+            }
+        }
+    }
+}
+
 void checkCanvas()
 {
     TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
@@ -59,6 +221,7 @@ void checkCanvas()
     host.show();
     editor->enterManualDesign();
     editor->toolBox->setCurrentWidget(editor->toolBox->findChild<QWidget *>("qcaTiles"));
+    checkFixedGlyphs(*editor);
     editor->findChild<QToolButton *>("tileAnd")->click();
     editor->findChild<QCheckBox *>("tilePins")->click();
     auto *view = editor->view;
@@ -108,6 +271,21 @@ void checkCanvas()
     key(Qt::Key_Escape);
     assert(editor->selectModeButton->isChecked() && editor->scene->tileSites().isEmpty());
     assert(cells(*editor).size() == 9);
+    if (const auto path = qEnvironmentVariable("IFCN_FIXED_SCREENSHOT"); !path.isEmpty()) {
+        editor->findChild<QToolButton *>("tileOr")->click();
+        key(Qt::Key_F);
+        for (int turn = 0; turn < 3; ++turn)
+            key(Qt::Key_R);
+        const auto other = gate + QPointF(200, 0);
+        mouse(QEvent::MouseButtonPress, other);
+        mouse(QEvent::MouseButtonRelease, other);
+        key(Qt::Key_Escape);
+        view->setCanvasScale(2.0, view->viewport()->rect().center());
+        view->centerOn((gate + other) / 2);
+        QApplication::processEvents();
+        if (!host.grab().save(path))
+            qFatal("Cannot save fixed-cell screenshot");
+    }
 }
 
 void saveAs(MainWindow &editor, const QString &path)
@@ -365,8 +543,24 @@ void checkOverview(const QString &file)
         view->setCanvasScale(scale, view->viewport()->rect().center());
         QApplication::processEvents();
     };
+    auto wheel = [&](int delta) {
+        const auto pos = view->viewport()->rect().center();
+        QWheelEvent event(pos, view->viewport()->mapToGlobal(pos), {}, {0, delta},
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(view->viewport(), &event);
+        QApplication::processEvents();
+        assert(event.isAccepted());
+    };
+    auto *automatic = view->findChild<QToolButton *>("previewAuto");
+    auto *cellView = view->findChild<QToolButton *>("previewCells");
+    auto *gateView = view->findChild<QToolButton *>("previewGates");
+    assert(automatic && cellView && gateView && automatic->isChecked());
+    assert(view->previewMode() == PreviewMode::Auto);
+    view->setCellGridVisible(false);
     zoom(.82);
     view->centerOn(5040, 4040);
+    editor->scene->restoreClockRegions({{5040, 4040, 2}});
+    editor->scene->setClockGridVisible(true);
     editor->findChild<QToolButton *>("tileMaj")->click();
     place(*editor, 4940, 4040);
     editor->findChild<QToolButton *>("tileFan3")->click();
@@ -381,20 +575,81 @@ void checkOverview(const QString &file)
     const QPoint maj(4940,4040), fork(5140,4040);
     const auto first = grab(maj);
     assert(first != grab(fork)); // Identical pinless geometry, distinct declared logic.
-    const auto before = cells(*editor);
+    // Placement tools and preview level are independent.
     tabs->setCurrentIndex(0);
-    assert(!view->tileOverviewVisible());
+    QApplication::processEvents();
+    assert(view->tileOverviewVisible() && grab(maj) == first);
+    const QPoint freehand(5040, 4140), emptyClock(5040, 4040);
+    editor->buttonGroup->button(int(Type::NormalCell))->click();
+    place(*editor, freehand.x(), freehand.y());
+    editor->selectModeButton->click();
+    const auto before = cells(*editor);
+    const auto declarations = editor->scene->declaredTiles;
+    const auto transform = view->viewportTransform();
+    assert(cellView->isVisible() && gateView->isVisible());
+    cellView->click();
+    assert(view->previewMode() == PreviewMode::Cells && !view->tileOverviewVisible());
     assert(grab(maj) != first && grab(maj) == grab(fork));
+    view->setCellGridVisible(true);
+    const auto sites = grab(maj), forkSites = grab(fork), loose = grab(freehand), clock = grab(emptyClock);
+    gateView->click();
+    assert(gateView->isChecked() && !cellView->isChecked() && !automatic->isChecked());
+    assert(view->tileOverviewVisible() && grab(maj) == first);
+    assert(grab(freehand) == loose && grab(emptyClock) == clock);
+    assert(view->viewportTransform() == transform && tabs->currentIndex() == 0);
+
+    // Hovering with a cell brush temporarily reveals only the target gate.
+    editor->buttonGroup->button(int(Type::NormalCell))->click();
+    const auto hover = [&](QPoint center) {
+        QMouseEvent move(QEvent::MouseMove, view->mapFromScene(center), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &move);
+    };
+    hover(maj);
+    assert(grab(maj) == sites);
+    hover(fork);
+    assert(grab(maj) == first);
+    assert(grab(fork) == forkSites);
+    editor->selectModeButton->click();
+    view->setCellGridVisible(false);
+
+    // A selected cell remains accessible even in a pinned gate view.
+    for (auto *item : editor->scene->items(maj))
+        if (item->type() == QCADCellItem::Type) item->setSelected(true);
+    const auto selected = editor->scene->selectedItems();
+    assert(selected.size() == 1);
+    const auto editing = grab(maj);
+    assert(editing != first);
+    cellView->click();
+    assert(grab(maj) == editing && editor->scene->selectedItems() == selected);
+    editor->scene->clearSelection();
+
+    wheel(240); // .82 * 1.25^2 is above the automatic gate range.
+    assert(view->transform().m11() > 1.1 && !view->tileOverviewVisible());
+    wheel(-240);
+    assert(qFuzzyCompare(view->transform().m11(), .82) && !view->tileOverviewVisible());
+    automatic->click();
+    assert(view->tileOverviewVisible());
+    wheel(240);
+    assert(!view->tileOverviewVisible());
+    wheel(-240);
+    assert(view->tileOverviewVisible());
+    gateView->click();
     tabs->setCurrentWidget(tiles);
-    zoom(1.65);
-    assert(!view->tileOverviewVisible());
+    wheel(240);
+    assert(view->tileOverviewVisible());
     zoom(.28);
+    assert(view->tileOverviewVisible());
+    zoom(.05);
+    assert(!view->tileOverviewVisible() && view->previewMode() == PreviewMode::Gates);
+    zoom(.28);
+    assert(view->tileOverviewVisible());
+    automatic->click();
     assert(!view->tileOverviewVisible());
-    assert(before == cells(*editor));
+    assert(before == cells(*editor) && declarations == editor->scene->declaredTiles);
     if (!file.isEmpty()) {
         editor->loadFile(file, false);
         assert(editor->scene->usesFastCells());
-        tabs->setCurrentWidget(tiles);
+        tabs->setCurrentIndex(0);
         QApplication::processEvents();
         zoom(.75);
         view->centerOn(editor->scene->fastRenderBounds().center());
@@ -402,17 +657,135 @@ void checkOverview(const QString &file)
         assert(view->tileOverviewVisible());
         const auto out = qEnvironmentVariable("IFCN_QCA_OVERVIEW");
         const auto schematic = view->viewport()->grab();
+        const bool modified = editor->isWindowModified();
         if (!out.isEmpty()) {
             assert(host.grab().save(out + "/qca-tiles.png"));
             assert(schematic.save(out + "/qca-canvas.png"));
         }
-        tabs->setCurrentIndex(0);
+        cellView->defaultAction()->trigger();
         QApplication::processEvents();
         const auto physical = view->viewport()->grab();
+        assert(editor->isWindowModified() == modified);
         assert(!view->tileOverviewVisible() && physical.toImage() != schematic.toImage());
         if (!out.isEmpty())
             assert(physical.save(out + "/qca-cells.png"));
     }
+}
+
+void checkMappedCrossings()
+{
+    // Snapshot the transient overlay during an actual viewport paint.
+    struct Probe : QGraphicsRectItem {
+        QCADScene::TileOverlay tiles;
+        void paint(QPainter *, const QStyleOptionGraphicsItem *, QWidget *) override
+        {
+            const auto *canvas = static_cast<QCADScene *>(scene());
+            if (canvas->tileOverlay) tiles = *canvas->tileOverlay;
+        }
+    };
+    TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
+    auto *editor = host.findChild<MainWindow *>();
+    editor->disableStartupRestore();
+    host.resize(1520, 1050);
+    host.show();
+    editor->enterManualDesign();
+    const auto layouts = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().absoluteFilePath(
+        "../results/Combinational/04-Fixed-2DDWave-Max-Compaction/");
+    editor->loadFile(layouts + "TOY/1bitAdderMaj/Fixed-2DDWave-Max-Compaction__TOY__1bitAdderMaj.ifcn", false);
+    auto *canvas = editor->scene;
+    auto *view = editor->view;
+    editor->selectModeButton->click();
+    QApplication::processEvents();
+    assert(canvas->usesFastCells());
+    view->fitLayout(canvas->fastRenderBounds());
+    const bool modified = editor->isWindowModified();
+    Probe probe;
+    probe.setRect(canvas->fastRenderBounds());
+    canvas->addItem(&probe);
+    const auto capture = [&] {
+        probe.tiles.clear();
+        view->viewport()->grab();
+    };
+    const auto logic = [&](int x, int y) {
+        return probe.tiles.value({240 + 100 * x, 240 + 100 * y}).logic;
+    };
+    using namespace qca_tile;
+    for (auto mode : {PreviewMode::Auto, PreviewMode::Gates}) {
+        view->setPreviewMode(mode);
+        capture();
+        assert(probe.tiles.size() == 103);
+        int crossings = 0;
+        for (const auto &tile : qAsConst(probe.tiles)) {
+            assert(!tile.logic.label.isEmpty());
+            if (tile.logic.label == "CROSS") ++crossings;
+        }
+        // Fifteen zones carry two routes. Only thirteen have a bridge over
+        // a main-layer wire. The crossings are on opposite ends of each pair.
+        assert(crossings == 13);
+        for (auto start : {QPoint(7, 2), QPoint(3, 6)}) {
+            const auto left = logic(start.x(), start.y());
+            const auto right = logic(start.x() + 1, start.y());
+            assert(left.inputs == (West | North) && left.outputs == East);
+            assert(right.inputs == West && right.outputs == (East | South));
+            assert(left.parallel == East && right.parallel == West);
+        }
+        assert(logic(8, 2).label == "CROSS" && !logic(8, 2).trackSites);
+        assert(logic(3, 6).label == "CROSS" && !logic(3, 6).trackSites);
+        // Row-major 5x5 projections. The empty fourth row separates the
+        // bend from the straight run in both tiles.
+        assert(logic(7, 2).label == "PAIR" && logic(7, 2).trackSites == 0b11111'00000'11100'00100'00100u);
+        assert(logic(4, 6).label == "PAIR" && logic(4, 6).trackSites == 0b00111'00000'11111'00000'00000u);
+        // Different sources can cross a shared trunk. A common prefix by
+        // itself must still be a wire, bend or real branch point.
+        assert(logic(2, 2).label == "CROSS" && !logic(2, 2).parallel);
+        assert(logic(7, 5).label == "WIRE" && logic(2, 1).label == "TURN");
+        assert(logic(8, 5).label == "FANOUT" && logic(5, 1).label == "FANOUT");
+    }
+    canvas->setFastLayerVisible(2, false);
+    capture();
+    assert(logic(3, 6).label.isEmpty() && logic(8, 2).label.isEmpty());
+    assert(logic(7, 2).label == "PAIR" && logic(4, 6).label == "PAIR");
+    canvas->setFastLayerVisible(2, true);
+    capture();
+    assert(logic(3, 6).label == "CROSS");
+    // A changed footprint invalidates its cached route, even when the view
+    // does not move. Restoring the old cells must restore the gate as well.
+    const auto savedCells = canvas->fastCellsByLayer();
+    int wire = -1;
+    for (int i = 0; i < savedCells.first().size(); ++i) {
+        const auto &cell = savedCells.first().at(i);
+        if (qAbs(cell.x - 940) < 50 && qAbs(cell.y - 740) < 50) {
+            wire = i;
+            break;
+        }
+    }
+    assert(wire >= 0);
+    canvas->removeFastCell(0, wire);
+    capture();
+    assert(logic(7, 5).label.isEmpty());
+    assert(logic(3, 6).label == "CROSS");
+    canvas->replaceFastCells(savedCells);
+    capture();
+    assert(logic(7, 5).label == "WIRE");
+    view->setPreviewMode(PreviewMode::Cells);
+    capture();
+    assert(probe.tiles.isEmpty());
+    assert(editor->isWindowModified() == modified);
+    canvas->removeItem(&probe);
+
+    // Four distinct ports, a vertical stack, and a double straight run
+    // can all occur without an overpass.
+    editor->loadFile(layouts + "IWLS93/cm42a/Fixed-2DDWave-Max-Compaction__IWLS93__cm42a.ifcn", false);
+    view->setPreviewMode(PreviewMode::Gates);
+    view->setCanvasScale(.72, view->viewport()->rect().center());
+    view->centerOn(540, 840);
+    probe.setRect(canvas->fastRenderBounds());
+    canvas->addItem(&probe);
+    capture();
+    assert(logic(1, 5).label == "PAIR" && !logic(1, 5).parallel);
+    assert(logic(1, 6).label == "PAIR" && logic(1, 6).trackSites);
+    assert(logic(3, 6).label == "PAIR" && logic(3, 6).parallel == (West | East));
+    canvas->removeItem(&probe);
 }
 } // namespace
 
@@ -433,10 +806,13 @@ int main(int argc, char **argv)
         UiScale::settings().setValue("appearance/zoom", 115);
     }
     UiScale::initialize();
+    checkSmallScaleRoutes();
+    checkPhaseRendering();
     checkCanvas();
     const auto sample = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().absoluteFilePath(
         "../results/Combinational/03-GA-2DDWave/TOY/FA/GA-2DDWave__TOY__FA.ifcn");
     checkOverview(qEnvironmentVariable("IFCN_QCA_SAMPLE", sample));
+    checkMappedCrossings();
     checkTileEdits({}, work.filePath("manual-edit.qca"));
     checkTileEdits(sample, work.filePath("mapped-edit.qca"));
     checkTiles(false, work.filePath("manual.qca"));

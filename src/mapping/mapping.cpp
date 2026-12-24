@@ -1607,23 +1607,20 @@ std::vector<std::vector<std::size_t>> buildRouteOrderCandidates(const std::vecto
 std::unordered_set<position, MappingPositionHash> buildRequiredCrossPositions(
     const std::vector<std::vector<position>>& routes)
 {
-    std::unordered_map<position, std::set<position>, MappingPositionHash> routeStartsByPosition;
+    std::unordered_map<position, position, MappingPositionHash> firstSource;
+    std::unordered_set<position, MappingPositionHash> requiredPositions;
     for (const auto& route : routes) {
         if (route.size() <= 2) {
             continue;
         }
         const position routeStart = route.front();
         for (std::size_t index = 1; index + 1 < route.size(); ++index) {
-            routeStartsByPosition[route[index]].insert(routeStart);
+            const auto [it, added] = firstSource.emplace(route[index], routeStart);
+            if (!added && it->second != routeStart)
+                requiredPositions.insert(route[index]);
         }
     }
 
-    std::unordered_set<position, MappingPositionHash> requiredPositions;
-    for (const auto& [gatePos, starts] : routeStartsByPosition) {
-        if (starts.size() > 1) {
-            requiredPositions.insert(gatePos);
-        }
-    }
     return requiredPositions;
 }
 
@@ -1880,6 +1877,12 @@ std::map<std::pair<position, position>, std::vector<std::vector<position>>> Mapp
     }
 
     const auto requiredCrossPositions = buildRequiredCrossPositions(_example);
+    // Every fanout variant below needs at least two non-trivial paths
+    // sharing their first edge. Reordering routes cannot change that.
+    std::set<std::pair<position, position>> firstEdges;
+    const bool sharedTrunk = std::any_of(_example.cbegin(), _example.cend(), [&](const auto& route) {
+        return route.size() > 2 && !firstEdges.emplace(route[0], route[1]).second;
+    });
     std::unordered_set<position, MappingPositionHash> mustKeepCrossPositions;
 
     const auto currentCoveredCrossBlocks = [&]() {
@@ -1981,6 +1984,11 @@ std::map<std::pair<position, position>, std::vector<std::vector<position>>> Mapp
         deviate_mapping(deviate_list);
         connectRouteMappingsToOriginalEndpoints(deviatemapping_list, routes);
         removeBlockedTemplatePorts();
+        if (!sharedTrunk) {
+            crossline_mapping(routes);
+            removeBlockedTemplatePorts();
+            return currentScore(routes);
+        }
         const auto rawBaselineRouteMappings = deviatemapping_list;
         crossline_mapping(routes);
         removeBlockedTemplatePorts();
@@ -2040,7 +2048,7 @@ std::map<std::pair<position, position>, std::vector<std::vector<position>>> Mapp
         return deviatemapping_list;
     }
 
-    runMappingWithOrder(candidates.front());
+    const auto firstScore = runMappingWithOrder(candidates.front());
     const auto originalCoveredCrossBlocks = currentCoveredCrossBlocks();
     for (const position& requiredPos : requiredCrossPositions) {
         if (originalCoveredCrossBlocks.find(requiredPos) != originalCoveredCrossBlocks.end()) {
@@ -2048,19 +2056,28 @@ std::map<std::pair<position, position>, std::vector<std::vector<position>>> Mapp
         }
     }
 
-    std::vector<std::size_t> bestOrder = candidates.front();
-    MappingOrderScore bestScore;
-    bool hasBestScore = false;
-    for (const auto& candidate : candidates) {
-        const MappingOrderScore score = runMappingWithOrder(candidate);
-        if (!hasBestScore || betterScore(score, bestScore)) {
+    // The first mapping covers every must-keep crossing by construction.
+    // With shared trunks, re-evaluate its two variants against that set.
+    MappingOrderScore bestScore = sharedTrunk ? runMappingWithOrder(candidates.front()) : firstScore;
+    decltype(deviate_list) bestDeviations;
+    decltype(deviate_lookup) bestLookup;
+    RouteMappingList bestRoutes, bestCrossings;
+    const auto swapBest = [&] {
+        bestDeviations.swap(deviate_list);
+        bestLookup.swap(deviate_lookup);
+        bestRoutes.swap(deviatemapping_list);
+        bestCrossings.swap(crossline_list);
+    };
+    swapBest();
+    for (std::size_t index = 1; index < candidates.size(); ++index) {
+        const MappingOrderScore score = runMappingWithOrder(candidates[index]);
+        if (betterScore(score, bestScore)) {
             bestScore = score;
-            bestOrder = candidate;
-            hasBestScore = true;
+            swapBest();
         }
     }
-
-    const MappingOrderScore selectedScore = runMappingWithOrder(bestOrder);
+    swapBest();
+    const auto& selectedScore = bestScore;
     if (mode == MappingMode::Sequential &&
         (selectedScore.disconnectedSequentialRoutes != 0 ||
          selectedScore.missingSequentialRouteTiles != 0 ||
@@ -4856,10 +4873,47 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
     std::unordered_set<position, MappingPositionHash> onerouteposPositions;
     std::vector<std::unordered_set<position, MappingPositionHash>> routePositionSets;
     const auto requiredCrossPositions = buildRequiredCrossPositions(_routepos_list);
-    routePositionSets.reserve(_routepos_list.size());
-    for (const auto& route : _routepos_list)
-    {
-        routePositionSets.emplace_back(route.begin(), route.end());
+    // With monotone routes and independent launch ports a tile can be
+    // indexed directly. Preserve the old (i,j,offset-in-j) order, since
+    // adjacent crossover decisions depend on the cells already lifted.
+    const auto indexTracks = [&] {
+        const auto count = _routepos_list.size();
+        if (count <= 256) return false;
+        std::unordered_map<position, size_t, MappingPositionHash> first;
+        std::vector<std::vector<std::pair<size_t, position>>> hits(count);
+        std::set<RouteKey> launches, endpoints;
+        for (size_t j = 0; j < count; ++j) {
+            const auto& route = _routepos_list[j];
+            if (route.size() < 2 || !launches.emplace(route[0], route[1]).second ||
+                !endpoints.emplace(route.front(), route.back()).second) return false;
+            for (size_t k = 0; k + 1 < route.size(); ++k) {
+                const auto& point = route[k];
+                const auto& next = route[k + 1];
+                if (next.first < point.first || next.second < point.second || next == point)
+                    return false;
+                auto [it, added] = first.emplace(point, j);
+                if (added) continue;
+                const size_t i = it->second;
+                if (i == count) return false; // nonstandard occupancy
+                if (k != 0 || _routepos_list[i].front() != point)
+                    hits[i].emplace_back(j, point);
+                it->second = count;
+            }
+        }
+        const auto key = [&](size_t i) {
+            const auto& route = _routepos_list[i];
+            return RouteKey{route.front(), route.back()};
+        };
+        for (size_t i = 0; i < count; ++i)
+            for (const auto& [j, point] : hits[i])
+                temppos_list.emplace_back(RoutePair{key(i), key(j)}, point);
+        return true;
+    };
+    const bool indexed = indexTracks();
+    if (!indexed) {
+        routePositionSets.reserve(_routepos_list.size());
+        for (const auto& route : _routepos_list)
+            routePositionSets.emplace_back(route.begin(), route.end());
     }
     const auto addTempCross = [&](const RoutePair& routePair, const position& crossPos) {
         if (tempposKeys.insert(std::make_pair(routePair, crossPos)).second)
@@ -4980,7 +5034,7 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
     //     }
     // }
 
-    for (size_t i = 0; i < _routepos_list.size(); i++)
+    for (size_t i = 0; !indexed && i < _routepos_list.size(); i++)
     {
         std::vector<position> oneroute = _routepos_list[i];
         for (size_t i1 = 0; i1 < oneroute.size(); i1++) 
@@ -5050,22 +5104,9 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
     //temppos_list_examp = temppos_list;
     
     //输出元胞级映射的交叉线具体坐标（5×5结构）
-    std::vector<position> allcrosspos;
-    if (!oneroutepos_list.empty())
-    {
-        for (auto &tempcross : oneroutepos_list)
-        {
-            allcrosspos.push_back(tempcross.second);
-        }
-    }
-    if (!temppos_list.empty())
-    {
-        for (auto &tempcross : temppos_list)
-        {
-            allcrosspos.push_back(tempcross.second);
-        }
-    }
-    
+    std::unordered_set<position, MappingPositionHash> crossTiles;
+    for (const auto &cross : oneroutepos_list) crossTiles.insert(cross.second);
+    for (const auto &cross : temppos_list) crossTiles.insert(cross.second);
 
     for (auto it = oneroutepos_list.begin(); it != oneroutepos_list.end(); it++)
     {
@@ -5102,7 +5143,7 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                     if ((deviate[0] == "XSIDE") || (deviate[0] == "YSIDE") || (deviate[0] == "XSYS"))
                     {
                         if (((deviate[0] == "XSIDE")&&((deviate[1] == "YSIDE")||(deviate[1] == "XMYS")))
-                        &&((std::find(allcrosspos.begin(), allcrosspos.end(), diru)!=allcrosspos.end())||(std::find(allcrosspos.begin(), allcrosspos.end(), dird)!=allcrosspos.end())))
+                        && (crossTiles.count(diru) || crossTiles.count(dird)))
                         {
                             if (crossline_list.find(pospair) == crossline_list.end()) 
                             {  
@@ -5115,7 +5156,7 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                             break;
                         }
                         else if (((deviate[0] == "YSIDE")&&((deviate[1] == "XSIDE")||(deviate[1] == "XSYM")))
-                        &&((std::find(allcrosspos.begin(), allcrosspos.end(), dirl)!=allcrosspos.end())||(std::find(allcrosspos.begin(), allcrosspos.end(), dirr)!=allcrosspos.end())))
+                        && (crossTiles.count(dirl) || crossTiles.count(dirr)))
                         {
                             if (crossline_list.find(pospair) == crossline_list.end()) 
                             {  
@@ -5157,33 +5198,31 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
         }
     }
     
+    // Each choice depends only on membership in the previously lifted cells.
+    // Seed with self-crossings and keep the index current as routes are lifted.
+    std::unordered_set<position, MappingPositionHash> crossedCells;
+    for (const auto &entry : crossline_list)
+        for (const auto &segment : entry.second)
+            crossedCells.insert(segment.begin(), segment.end());
+    const auto addCrossover = [&](const RouteKey &route, const std::vector<position> &segment) {
+        crossline_list[route].push_back(segment);
+        crossedCells.insert(segment.begin(), segment.end());
+    };
+
     for (auto it = temppos_list.begin(); it != temppos_list.end(); it++)
     {
         auto pospair1 = (*it).first.first;
         auto pospair2 = (*it).first.second;
         auto crosspos = (*it).second;
 
-        auto vec1 = deviate_list[pospair1];
-        auto vec2 = deviate_list[pospair2];
-        auto mapping1 = deviatemapping_list[pospair1];
-        auto mapping2 = deviatemapping_list[pospair2];
+        const auto &vec1 = deviate_list[pospair1];
+        const auto &vec2 = deviate_list[pospair2];
+        const auto &mapping1 = deviatemapping_list[pospair1];
+        const auto &mapping2 = deviatemapping_list[pospair2];
         std::vector<position> unitpos1;
         std::vector<position> unitpos2;
         std::string deviate1;
         std::string deviate2;
-
-        std::vector<position> tempcrosscell;
-        if (!crossline_list.empty())
-        {
-            for (auto &v : crossline_list)
-            {
-                auto tempv = v.second;
-                for (auto &unit : tempv)
-                {
-                    tempcrosscell.insert(tempcrosscell.end(), unit.begin(), unit.end());
-                }
-            }
-        }
 
         for (auto it1 = vec1.begin(); it1 != vec1.end(); it1++)
         {
@@ -5212,35 +5251,6 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
             auto it3 = std::find(unitpos2.begin(), unitpos2.end(), unitpos);
             if (it3 != unitpos2.end())
             {
-                /*
-                if ((deviate1 == "XSIDE") || (deviate1 == "YSIDE") || (deviate1 == "XSYS"))
-                {
-                    if (crossline_list.find(pospair1) == crossline_list.end()) 
-                    {  
-                        crossline_list[pospair1] = {}; 
-                        crossline_list[pospair1].push_back(unitpos1);  
-                    } else 
-                    {  
-                        crossline_list[pospair1].push_back(unitpos1);  
-                    }
-
-                    break;
-                }
-                else
-                {
-                    if (crossline_list.find(pospair2) == crossline_list.end()) 
-                    {  
-                        crossline_list[pospair2] = {}; 
-                        crossline_list[pospair2].push_back(unitpos2);  
-                    } else 
-                    {  
-                        crossline_list[pospair2].push_back(unitpos2);  
-                    }
-
-                    break;
-                }
-                */
-                
                 if ((deviate1 == "XSIDE") || (deviate1 == "YSIDE") || (deviate1 == "XSYS"))
                 {
                     if ((deviate1 == "XSIDE") || (deviate1 == "YSIDE")/*unitpos1.size() == 5*/)
@@ -5263,18 +5273,10 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                         position dir3 = {midpos.first - 1, midpos.second}; 
                         position dir4 = {midpos.first + 1, midpos.second}; 
                         
-                        if ((std::find(tempcrosscell.begin(), tempcrosscell.end(), dir1) != tempcrosscell.end())||(std::find(tempcrosscell.begin(), tempcrosscell.end(), dir2) != tempcrosscell.end())
-                        ||(std::find(tempcrosscell.begin(), tempcrosscell.end(), dir3) != tempcrosscell.end())||(std::find(tempcrosscell.begin(), tempcrosscell.end(), dir4) != tempcrosscell.end()))
+                        if (crossedCells.count(dir1) || crossedCells.count(dir2) ||
+                            crossedCells.count(dir3) || crossedCells.count(dir4))
                         {
-                            if (crossline_list.find(pospair2) == crossline_list.end()) 
-                            {  
-                                crossline_list[pospair2] = {}; 
-                                crossline_list[pospair2].push_back(unitpos2);  
-                            } else 
-                            {  
-                                crossline_list[pospair2].push_back(unitpos2);  
-                            }
-                        
+                            addCrossover(pospair2, unitpos2);
                             break;
                         }
                         else
@@ -5284,41 +5286,20 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                             position dirl = {crosspos.first - 1, crosspos.second}; 
                             position dirr = {crosspos.first + 1, crosspos.second}; 
                             if (((deviate1 == "XSIDE")&&((deviate2 == "YSIDE")||(deviate2 == "XMYS")))
-                            &&((std::find(allcrosspos.begin(), allcrosspos.end(), diru)!=allcrosspos.end())||(std::find(allcrosspos.begin(), allcrosspos.end(), dird)!=allcrosspos.end())))
+                            && (crossTiles.count(diru) || crossTiles.count(dird)))
                             {
-                                if (crossline_list.find(pospair2) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair2] = {}; 
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                } else 
-                                {  
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                }
+                                addCrossover(pospair2, unitpos2);
                                 break;
                             }
                             else if (((deviate1 == "YSIDE")&&((deviate2 == "XSIDE")||(deviate2 == "XSYM")))
-                            &&((std::find(allcrosspos.begin(), allcrosspos.end(), dirl)!=allcrosspos.end())||(std::find(allcrosspos.begin(), allcrosspos.end(), dirr)!=allcrosspos.end())))
+                            && (crossTiles.count(dirl) || crossTiles.count(dirr)))
                             {
-                                if (crossline_list.find(pospair2) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair2] = {}; 
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                } else 
-                                {  
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                }
+                                addCrossover(pospair2, unitpos2);
                                 break;
                             }
                             else
                             {
-                                if (crossline_list.find(pospair1) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair1] = {}; 
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                } else 
-                                {  
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                }
+                                addCrossover(pospair1, unitpos1);
                                 break;
                             }
                         }
@@ -5335,30 +5316,14 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                         position dir1 = {midpos1.first, midpos1.second + 1}; 
                         position dir2 = {midpos2.first + 1, midpos2.second}; 
 
-                        if ((std::find(tempcrosscell.begin(), tempcrosscell.end(), dir1) != tempcrosscell.end())
-                        ||(std::find(tempcrosscell.begin(), tempcrosscell.end(), dir2) != tempcrosscell.end()))
+                        if (crossedCells.count(dir1) || crossedCells.count(dir2))
                         {
-                            if (crossline_list.find(pospair2) == crossline_list.end()) 
-                            {  
-                                crossline_list[pospair2] = {}; 
-                                crossline_list[pospair2].push_back(unitpos2);  
-                            } else 
-                            {  
-                                crossline_list[pospair2].push_back(unitpos2);  
-                            }
-                        
+                            addCrossover(pospair2, unitpos2);
                             break;
                         }
                         else
                         {
-                            if (crossline_list.find(pospair1) == crossline_list.end()) 
-                            {  
-                                crossline_list[pospair1] = {}; 
-                                crossline_list[pospair1].push_back(unitpos1);  
-                            } else 
-                            {  
-                                crossline_list[pospair1].push_back(unitpos1);  
-                            }
+                            addCrossover(pospair1, unitpos1);
                             break;
                         }
                     }
@@ -5385,18 +5350,10 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                         position dir3 = {midpos.first - 1, midpos.second}; 
                         position dir4 = {midpos.first + 1, midpos.second}; 
                         
-                        if ((std::find(tempcrosscell.begin(), tempcrosscell.end(), dir1) != tempcrosscell.end())||(std::find(tempcrosscell.begin(), tempcrosscell.end(), dir2) != tempcrosscell.end())
-                        ||(std::find(tempcrosscell.begin(), tempcrosscell.end(), dir3) != tempcrosscell.end())||(std::find(tempcrosscell.begin(), tempcrosscell.end(), dir4) != tempcrosscell.end()))
+                        if (crossedCells.count(dir1) || crossedCells.count(dir2) ||
+                            crossedCells.count(dir3) || crossedCells.count(dir4))
                         {
-                            if (crossline_list.find(pospair1) == crossline_list.end()) 
-                            {  
-                                crossline_list[pospair1] = {}; 
-                                crossline_list[pospair1].push_back(unitpos1);  
-                            } else 
-                            {  
-                                crossline_list[pospair1].push_back(unitpos1);  
-                            }
-                        
+                            addCrossover(pospair1, unitpos1);
                             break;
                         }
                         else
@@ -5406,41 +5363,20 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                             position dirl = {crosspos.first - 1, crosspos.second}; 
                             position dirr = {crosspos.first + 1, crosspos.second}; 
                             if (((deviate2 == "XSIDE")&&((deviate1 == "YSIDE")||(deviate1 == "XMYS")))
-                            &&((std::find(allcrosspos.begin(), allcrosspos.end(), diru)!=allcrosspos.end())||(std::find(allcrosspos.begin(), allcrosspos.end(), dird)!=allcrosspos.end())))
+                            && (crossTiles.count(diru) || crossTiles.count(dird)))
                             {
-                                if (crossline_list.find(pospair1) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair1] = {}; 
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                } else 
-                                {  
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                }
+                                addCrossover(pospair1, unitpos1);
                                 break;
                             }
                             else if (((deviate2 == "YSIDE")&&((deviate1 == "XSIDE")||(deviate1 == "XSYM")))
-                            &&((std::find(allcrosspos.begin(), allcrosspos.end(), dirl)!=allcrosspos.end())||(std::find(allcrosspos.begin(), allcrosspos.end(), dirr)!=allcrosspos.end())))
+                            && (crossTiles.count(dirl) || crossTiles.count(dirr)))
                             {
-                                if (crossline_list.find(pospair1) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair1] = {}; 
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                } else 
-                                {  
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                }
+                                addCrossover(pospair1, unitpos1);
                                 break;
                             }
                             else
                             {
-                                if (crossline_list.find(pospair2) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair2] = {}; 
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                } else 
-                                {  
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                }
+                                addCrossover(pospair2, unitpos2);
                                 break;
                             }
                         }
@@ -5456,30 +5392,14 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                         position dir1 = {midpos1.first, midpos1.second + 1}; 
                         position dir2 = {midpos2.first + 1, midpos2.second}; 
 
-                        if ((std::find(tempcrosscell.begin(), tempcrosscell.end(), dir1) != tempcrosscell.end())
-                        ||(std::find(tempcrosscell.begin(), tempcrosscell.end(), dir2) != tempcrosscell.end()))
+                        if (crossedCells.count(dir1) || crossedCells.count(dir2))
                         {
-                            if (crossline_list.find(pospair1) == crossline_list.end()) 
-                            {  
-                                crossline_list[pospair1] = {}; 
-                                crossline_list[pospair1].push_back(unitpos1);  
-                            } else 
-                            {  
-                                crossline_list[pospair1].push_back(unitpos1);  
-                            }
-                        
+                            addCrossover(pospair1, unitpos1);
                             break;
                         }
                         else
                         {
-                            if (crossline_list.find(pospair2) == crossline_list.end()) 
-                            {  
-                                crossline_list[pospair2] = {}; 
-                                crossline_list[pospair2].push_back(unitpos2);  
-                            } else 
-                            {  
-                                crossline_list[pospair2].push_back(unitpos2);  
-                            }
+                            addCrossover(pospair2, unitpos2);
                             break; 
                         }
                 
@@ -5501,58 +5421,28 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                         if (deviate1 == "YMIDDLE")
                         {
                             position dir = {Ymidpos.first + 1, Ymidpos.second};
-                            if (std::find(tempcrosscell.begin(), tempcrosscell.end(), dir) != tempcrosscell.end())
+                            if (crossedCells.count(dir))
                             {
-                                if (crossline_list.find(pospair2) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair2] = {}; 
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                } else 
-                                {  
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                }
+                                addCrossover(pospair2, unitpos2);
                                 break;
                             }
                             else
                             {
-                                if (crossline_list.find(pospair1) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair1] = {}; 
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                } 
-                                else 
-                                {  
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                }
+                                addCrossover(pospair1, unitpos1);
                                 break;
                             }                             
                         }
                         else
                         {
                             position dir = {Xmidpos.first, Xmidpos.second + 1};
-                            if (std::find(tempcrosscell.begin(), tempcrosscell.end(), dir) != tempcrosscell.end())
+                            if (crossedCells.count(dir))
                             {
-                                if (crossline_list.find(pospair2) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair2] = {}; 
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                } else 
-                                {  
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                }
+                                addCrossover(pospair2, unitpos2);
                                 break;
                             }
                             else
                             {
-                                if (crossline_list.find(pospair1) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair1] = {}; 
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                } 
-                                else 
-                                {  
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                }
+                                addCrossover(pospair1, unitpos1);
                                 break;
                             }  
                         }
@@ -5563,134 +5453,45 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                         if (deviate2 == "YMIDDLE")
                         {
                             position dir = {Ymidpos.first + 1, Ymidpos.second};
-                            if (std::find(tempcrosscell.begin(), tempcrosscell.end(), dir) != tempcrosscell.end())
+                            if (crossedCells.count(dir))
                             {
-                                if (crossline_list.find(pospair1) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair1] = {}; 
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                } else 
-                                {  
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                }
+                                addCrossover(pospair1, unitpos1);
                                 break;
                             }
                             else
                             {
-                                if (crossline_list.find(pospair2) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair2] = {}; 
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                } 
-                                else 
-                                {  
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                }
+                                addCrossover(pospair2, unitpos2);
                                 break;
                             }                             
                         }
                         else
                         {
                             position dir = {Xmidpos.first, Xmidpos.second + 1};
-                            if (std::find(tempcrosscell.begin(), tempcrosscell.end(), dir) != tempcrosscell.end())
+                            if (crossedCells.count(dir))
                             {
-                                if (crossline_list.find(pospair1) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair1] = {}; 
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                } else 
-                                {  
-                                    crossline_list[pospair1].push_back(unitpos1);  
-                                }
+                                addCrossover(pospair1, unitpos1);
                                 break;
                             }
                             else
                             {
-                                if (crossline_list.find(pospair2) == crossline_list.end()) 
-                                {  
-                                    crossline_list[pospair2] = {}; 
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                } 
-                                else 
-                                {  
-                                    crossline_list[pospair2].push_back(unitpos2);  
-                                }
+                                addCrossover(pospair2, unitpos2);
                                 break;
                             }  
                         }
                     }
 
-                    auto headpos1 = unitpos1.front();
-                    auto tailpos1 = unitpos1.back();
-                    auto headpos2 = unitpos2.front();
-                    auto tailpos2 = unitpos2.back();
-                    position hdir11 = {headpos1.first, headpos1.second + 1}; 
-                    position hdir12 = {headpos1.first, headpos1.second + 2}; 
-                    position hdir21 = {headpos1.first, headpos1.second - 1}; 
-                    position hdir22 = {headpos1.first, headpos1.second - 2}; 
-                    position hdir31 = {headpos1.first - 1, headpos1.second}; 
-                    position hdir32 = {headpos1.first - 2, headpos1.second}; 
-                    position hdir41 = {headpos1.first + 1, headpos1.second}; 
-                    position hdir42 = {headpos1.first + 2, headpos1.second}; 
-
-                    position tdir11 = {tailpos1.first, tailpos1.second + 1}; 
-                    position tdir12 = {tailpos1.first, tailpos1.second + 2}; 
-                    position tdir21 = {tailpos1.first, tailpos1.second - 1}; 
-                    position tdir22 = {tailpos1.first, tailpos1.second - 2}; 
-                    position tdir31 = {tailpos1.first - 1, tailpos1.second}; 
-                    position tdir32 = {tailpos1.first - 2, tailpos1.second}; 
-                    position tdir41 = {tailpos1.first + 1, tailpos1.second}; 
-                    position tdir42 = {tailpos1.first + 2, tailpos1.second}; 
-
-                    bool isconflict = false;
-                    
-                    
-                    if (((std::find(tempcrosscell.begin(), tempcrosscell.end(), hdir11) != tempcrosscell.end())&&(std::find(tempcrosscell.begin(), tempcrosscell.end(), hdir12) == tempcrosscell.end()))
-                    ||((std::find(tempcrosscell.begin(), tempcrosscell.end(), hdir21) != tempcrosscell.end())&&(std::find(tempcrosscell.begin(), tempcrosscell.end(), hdir22) == tempcrosscell.end()))
-                    ||((std::find(tempcrosscell.begin(), tempcrosscell.end(), hdir31) != tempcrosscell.end())&&(std::find(tempcrosscell.begin(), tempcrosscell.end(), hdir32) == tempcrosscell.end()))
-                    ||((std::find(tempcrosscell.begin(), tempcrosscell.end(), hdir41) != tempcrosscell.end())&&(std::find(tempcrosscell.begin(), tempcrosscell.end(), hdir42) == tempcrosscell.end())))
-                    {
-                        if (crossline_list.find(pospair2) == crossline_list.end()) 
-                        {  
-                            crossline_list[pospair2] = {}; 
-                            crossline_list[pospair2].push_back(unitpos2);  
-                        } else 
-                        {  
-                            crossline_list[pospair2].push_back(unitpos2);  
-                        }
-                        
-                        break;
-                    }
-                    else if(((std::find(tempcrosscell.begin(), tempcrosscell.end(), tdir11) != tempcrosscell.end())&&(std::find(tempcrosscell.begin(), tempcrosscell.end(), tdir12) == tempcrosscell.end()))
-                    ||((std::find(tempcrosscell.begin(), tempcrosscell.end(), tdir21) != tempcrosscell.end())&&(std::find(tempcrosscell.begin(), tempcrosscell.end(), tdir22) == tempcrosscell.end()))
-                    ||((std::find(tempcrosscell.begin(), tempcrosscell.end(), tdir31) != tempcrosscell.end())&&(std::find(tempcrosscell.begin(), tempcrosscell.end(), tdir32) == tempcrosscell.end()))
-                    ||((std::find(tempcrosscell.begin(), tempcrosscell.end(), tdir41) != tempcrosscell.end())&&(std::find(tempcrosscell.begin(), tempcrosscell.end(), tdir42) == tempcrosscell.end())))
-                    {
-                        if (crossline_list.find(pospair2) == crossline_list.end()) 
-                        {  
-                            crossline_list[pospair2] = {}; 
-                            crossline_list[pospair2].push_back(unitpos2);  
-                        } else 
-                        {  
-                            crossline_list[pospair2].push_back(unitpos2);  
-                        }
-                        
-                        break;
-                    }
-                      
-                    if (!isconflict)
-                    {
-                        if (crossline_list.find(pospair1) == crossline_list.end()) 
-                        {  
-                            crossline_list[pospair1] = {}; 
-                            crossline_list[pospair1].push_back(unitpos1);  
-                        } else 
-                        {  
-                            crossline_list[pospair1].push_back(unitpos1);  
-                        }
-                        break;
-                    }
-                    
+                    const auto nextToLiftedEnd = [&](position p) {
+                        const auto x = p.first;
+                        const auto y = p.second;
+                        return (crossedCells.count({x, y + 1}) && !crossedCells.count({x, y + 2})) ||
+                               (crossedCells.count({x, y - 1}) && !crossedCells.count({x, y - 2})) ||
+                               (crossedCells.count({x - 1, y}) && !crossedCells.count({x - 2, y})) ||
+                               (crossedCells.count({x + 1, y}) && !crossedCells.count({x + 2, y}));
+                    };
+                    if (nextToLiftedEnd(unitpos1.front()) || nextToLiftedEnd(unitpos1.back()))
+                        addCrossover(pospair2, unitpos2);
+                    else
+                        addCrossover(pospair1, unitpos1);
                 }
 
                 break;

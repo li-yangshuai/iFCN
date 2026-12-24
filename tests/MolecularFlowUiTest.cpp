@@ -5,6 +5,7 @@
 #include "ui/molecular/ComparisonJob.h"
 #include "ui/molecular/MolecularComparison.h"
 #include "ui/molecular/MolecularEditor.h"
+#include "ui/view/QCADView.h"
 #include "ui/widgets/WaveformData.h"
 #include "ui/widgets/waveformwindow.h"
 #include <QAbstractButton>
@@ -38,6 +39,8 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
+#include <QWheelEvent>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QSpinBox>
@@ -466,7 +469,7 @@ void checkCellEditing(const QTemporaryDir &work)
     const int original = modules->font().pixelSize();
     const int cellSize = tools->font().pixelSize();
     const int canvasSize = canvas->font().pixelSize();
-    check(UiScale::libraryFontSize() == 11 && original == UiScale::libraryFont(scale).pixelSize(),
+    check(UiScale::libraryFontSize() == 10 && original == UiScale::libraryFont(scale).pixelSize(),
           "Unexpected default MolFCN module font.");
     UiScale::setAppearance(UiScale::theme(), UiScale::percent(), 16);
     qApp->processEvents();
@@ -474,11 +477,13 @@ void checkCellEditing(const QTemporaryDir &work)
     check(larger > original && modules->font().pixelSize() == larger && direction->font().pixelSize() == larger &&
               direction->view()->font().pixelSize() == larger && tools->font().pixelSize() == cellSize &&
               canvas->font().pixelSize() == canvasSize, "MolFCN font change must affect only the Tiles palette.");
-    UiScale::setAppearance(UiScale::theme(), UiScale::percent(), 11);
+    UiScale::setAppearance(UiScale::theme(), UiScale::percent(), 10);
     tabs->setCurrentWidget(cellsPage);
     qApp->processEvents();
     const int pixels = UiScale::uiFont(UiScale::workspacePercent(doc->size())).pixelSize();
-    check(canvas->font().pixelSize() == pixels && tools->font().pixelSize() == qMax(12, pixels - 1) &&
+    check(canvas->font().pixelSize() == pixels && tools->font().pixelSize() == qMax(11, pixels - 2) &&
+              side->view()->font().pixelSize() == tools->font().pixelSize() &&
+              doc->findChild<QLabel *>("molecularStatus")->font().pixelSize() == qMax(12, pixels - 1) &&
               tabs->tabBar()->font().pixelSize() == tools->font().pixelSize(),
           "The sidebar should use the smaller workspace font without shrinking the canvas.");
     auto choose = [&](int row) {
@@ -649,6 +654,24 @@ void checkCellEditing(const QTemporaryDir &work)
     // Alter an internal site of a tile without changing its neighbors or cloning the template.
     tabs->setCurrentWidget(tilesPage);
     check(doc->load(":/molecular/sim7/AND/0_AND_dw.qll"), "Missing AND fixture.");
+    tabs->setCurrentWidget(cellsPage);
+    choose(2);
+    auto *gateView = doc->findChild<QToolButton *>("previewGates");
+    gateView->click();
+    canvas->fit();
+    const auto gateImage = canvas->grab().toImage();
+    QMouseEvent hover(QEvent::MouseMove, canvas->rect().center(), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &hover);
+    const auto brushImage = canvas->grab().toImage();
+    doc->findChild<QToolButton *>("previewCells")->click();
+    check(brushImage != gateImage && brushImage == canvas->grab().toImage(),
+          "A gate is hiding cells under the active brush.");
+    gateView->click();
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(canvas, &leave);
+    check(gateImage == canvas->grab().toImage(), "Gate preview did not return after the brush left.");
+    doc->findChild<QToolButton *>("previewAuto")->click();
+    tabs->setCurrentWidget(tilesPage);
     doc->place("inv_horizontal_dx", {10, 0});
     doc->place("0_T_dxdw", {20, 0});
     const auto before = mol::writeQll(d);
@@ -703,7 +726,80 @@ void checkCellEditing(const QTemporaryDir &work)
         tabs->setCurrentWidget(tilesPage);
         check(doc->load(path) && tabs->currentWidget() == cellsPage && d.tiles.isEmpty() && mol::writeQll(d) == draft,
               "Reload of a draft regenerated deleted terminals or left the editor in tile mode.");
+        const auto cells = canvas->grab().toImage();
+        doc->findChild<QToolButton *>("previewGates")->click();
+        check(!canvas->tileOverviewVisible() && canvas->grab().toImage() == cells && !doc->isWindowModified(),
+              "Gate preview must not hide unclassified cells or change a hand-drawn design.");
+        doc->findChild<QToolButton *>("previewAuto")->click();
     }
+}
+
+void checkPreview(TabbedMainWindow &host, MolecularEditor *doc, MolecularCanvas *canvas, QTabBar *tabs)
+{
+    auto *automatic = doc->findChild<QToolButton *>("previewAuto");
+    auto *cells = doc->findChild<QToolButton *>("previewCells");
+    auto *gates = doc->findChild<QToolButton *>("previewGates");
+    auto *menu = doc->findChild<QMenu *>("previewMenu");
+    check(menu && automatic && cells && gates && automatic->isChecked() && gates->isVisible(),
+          "Missing preview controls.");
+    check(menu->actions().contains(cells->defaultAction()) && menu->actions().contains(gates->defaultAction()),
+          "The View menu must share the canvas preview actions.");
+    const auto layout = mol::writeQll(doc->layoutData());
+    const auto selected = canvas->selected();
+    const auto wheel = [canvas](int delta) {
+        const QPoint p = canvas->rect().center();
+        QWheelEvent e(p, canvas->mapToGlobal(p), {}, {0, delta}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(canvas, &e);
+        QApplication::processEvents();
+        check(e.isAccepted(), "Canvas did not accept the mouse wheel.");
+    };
+    // A pending resize can refit the design at different interface scales.
+    // Start both wheel gestures at the same canvas zoom.
+    int fittedPercent = 0;
+    const auto connection = QObject::connect(canvas, &MolecularCanvas::zoomChanged,
+                                             [&](int percent) { fittedPercent = percent; });
+    canvas->fit();
+    QObject::disconnect(connection);
+    check(fittedPercent > 0, "Missing fitted canvas zoom.");
+    canvas->zoom(100.0 / fittedPercent);
+    check(!canvas->tileOverviewVisible(), "Expected cells at normal zoom.");
+    wheel(-240);
+    check(canvas->tileOverviewVisible() && automatic->isChecked(), "Zoom out did not reveal gates.");
+    const auto overview = canvas->grab().toImage();
+    cells->click();
+    check(!canvas->tileOverviewVisible() && canvas->grab().toImage() != overview, "Cannot pin cells.");
+    wheel(240);
+    wheel(-240);
+    check(!canvas->tileOverviewVisible() && cells->isChecked(), "Zoom changed the pinned cell preview.");
+    gates->defaultAction()->trigger();
+    check(gates->isChecked() && !cells->isChecked() && canvas->tileOverviewVisible(), "Cannot pin gates.");
+    wheel(240);
+    check(canvas->tileOverviewVisible() && canvas->selected() == selected && !canvas->cellMode() &&
+              mol::writeQll(doc->layoutData()) == layout, "Pinned preview affected editing or geometry.");
+    capture(&host, "mol-gates");
+    tabs->setCurrentIndex(0);
+    QApplication::processEvents();
+    auto *qca = host.findChild<MainWindow *>();
+    check(qca && qca->findChild<QToolButton *>("previewAuto")->isChecked(), "Preview leaked into QCA.");
+    qca->findChild<QToolButton *>("previewCells")->click();
+    check(qca->view->previewMode() == PreviewMode::Cells && !qca->isWindowModified(), "Cannot pin QCA cells.");
+    tabs->setCurrentIndex(1);
+    QApplication::processEvents();
+    check(gates->isChecked() && canvas->tileOverviewVisible(), "Lost preview after changing documents.");
+    const auto size = host.size();
+    host.resize(480, 480);
+    QApplication::processEvents();
+    auto *compact = doc->findChild<QToolButton *>("previewCompact");
+    check(compact && compact->isVisible() && compact->menu() == menu && !compact->icon().isNull() &&
+              compact->toolTip().contains(gates->text()), "Missing compact preview selector.");
+    cells->defaultAction()->trigger();
+    check(compact->toolTip().contains(cells->text()) && !canvas->tileOverviewVisible(),
+          "The compact preview selector lost the active mode.");
+    host.resize(size);
+    QApplication::processEvents();
+    check(cells->isVisible() && cells->isChecked(), "The full selector did not restore the active mode.");
+    automatic->click();
+    check(!canvas->tileOverviewVisible() && automatic->isChecked(), "Could not return to automatic preview.");
 }
 } // namespace
 
@@ -750,6 +846,7 @@ int main(int argc, char **argv)
     check(doc->layoutData().tiles.isEmpty() && !doc->isWindowModified(), "Undo failed.");
     trigger(doc, QKeySequence::Redo);
     check(doc->layoutData().tiles.size() == 1, "Redo failed.");
+    checkPreview(host, doc, canvas, tabs);
     checkAdaptiveOptions(doc, work);
     checkAdaptiveReplay(doc, work);
     tabs->setCurrentIndex(0);
@@ -760,7 +857,9 @@ int main(int argc, char **argv)
     for (QSize size : {QSize(640, 480), QSize(1366, 768)}) {
         host.resize(size);
         app.processEvents();
-        check(tabs->width() == canvas->width() && canvas->width() >= 120,
+        auto *preview = doc->findChild<QWidget *>("previewSelector");
+        check(preview && preview->isVisible() && tabs->width() + preview->width() == canvas->width() &&
+                  canvas->width() >= 120,
               "Document tabs or canvas out of bounds.");
         auto *bar = doc->findChild<QToolBar *>("molecularToolbar");
         auto *pulse = doc->findChild<QAction *>("molecularAdaptiveSimulation");
@@ -773,7 +872,10 @@ int main(int argc, char **argv)
         UiScale::setPercent(zoom);
         app.processEvents();
         auto *slot = doc->tabSlot();
-        check(tabs->geometry() == QRect(slot->mapTo(&host, QPoint()), slot->size()),
+        auto *preview = slot->findChild<QWidget *>("previewSelector");
+        const QRect controls(preview->mapTo(&host, QPoint()), preview->size());
+        check(tabs->geometry().right() + 1 == controls.left() &&
+                  tabs->geometry().united(controls) == QRect(slot->mapTo(&host, QPoint()), slot->size()),
               "The document tabs must follow the molecular canvas when the toolbar resizes.");
     }
     auto db = qEnvironmentVariable("IFCN_SCERPA_ROOT");

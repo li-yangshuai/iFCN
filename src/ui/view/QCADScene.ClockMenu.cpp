@@ -1,5 +1,6 @@
 #include "QCADScene.h"
 #include "QCADView.h"
+#include "ui/items/QCAPalette.h"
 #include "ui/UiScale.h"
 
 #include <QActionGroup>
@@ -7,30 +8,6 @@
 #include <QMenu>
 #include <QPointer>
 #include <QWidgetAction>
-
-namespace {
-// Pair the zone's grey background with the corresponding cell colour.
-QIcon phaseSwatch(int phase)
-{
-    static const QColor zones[] = {CLOCK_ZONE_0, CLOCK_ZONE_1, CLOCK_ZONE_2, CLOCK_ZONE_3};
-    static const QColor cells[] = {PARSE_0, PARSE_1, PARSE_2, PARSE_3};
-    QPixmap image(40, 40);
-    image.fill(Qt::transparent);
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(QColor("#697888"), 2));
-    painter.setBrush(phase < 0 ? QColor(Qt::white) : zones[phase]);
-    painter.drawRoundedRect(QRectF(2, 2, 36, 36), 4, 4);
-    if (phase < 0) {
-        painter.drawLine(4, 4, 36, 36);
-    } else {
-        painter.setPen(QPen(QColor("#384454"), 2));
-        painter.setBrush(cells[phase]);
-        painter.drawRect(QRectF(11, 11, 18, 18));
-    }
-    return QIcon(image);
-}
-}
 
 bool QCADScene::showClockPhaseMenu(const QPointF &pos, const QPoint &screenPos)
 {
@@ -76,7 +53,7 @@ bool QCADScene::showClockPhaseMenu(const QPointF &pos, const QPoint &screenPos)
         QString caption = phase < 0 ? tr("Unassigned") : tr("Phase %1").arg(QString("&%1").arg(phase));
         // Some Qt platform styles draw the icon instead of a check mark.
         if (current) caption += "\t" + tr("Current");
-        auto *action = menu.addAction(phaseSwatch(phase), caption);
+        auto *action = menu.addAction(qca_palette::phaseSwatch(phase), caption);
         action->setObjectName(phase < 0 ? "unsetZonePhase" : QString("setZonePhase%1").arg(phase));
         choices.addAction(action);
         action->setCheckable(true);

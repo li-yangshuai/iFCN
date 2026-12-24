@@ -7,10 +7,18 @@
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScreen>
+#include <QSysInfo>
+#include <QTimer>
 #include <QWindow>
 
 namespace {
 enum class Command { Minimize, Maximize, Close };
+
+bool canRestore(const QWidget *frame)
+{
+    return frame->isMaximized() || frame->isFullScreen();
+}
 
 class CaptionButton final : public QAbstractButton
 {
@@ -41,7 +49,7 @@ public:
             p.drawLine(box.bottomLeft(), box.topRight());
         } else if (command == Command::Minimize) {
             p.drawLine(QPointF(box.left(), box.center().y()), QPointF(box.right(), box.center().y()));
-        } else if (window()->isMaximized()) {
+        } else if (canRestore(window())) {
             const qreal d = side / 4;
             p.drawRect(box.adjusted(0, d, -d, 0));
             p.drawPolyline(QPolygonF({box.topLeft() + QPointF(d, d), box.topLeft() + QPointF(d, 0),
@@ -75,7 +83,11 @@ protected:
         if (event->type() == QEvent::Resize || event->type() == QEvent::WindowStateChange
             || event->type() == QEvent::Show) {
             auto *frame = static_cast<QWidget *>(host);
-            setVisible(!frame->isMaximized() && !frame->isFullScreen());
+            if (canRestore(frame) || frame->isMinimized()) {
+                manual = false;
+                hide();
+                return false;
+            }
             const int w = frame->width(), h = frame->height();
             const bool horizontal = edges & (Qt::LeftEdge | Qt::RightEdge);
             const bool vertical = edges & (Qt::TopEdge | Qt::BottomEdge);
@@ -83,7 +95,11 @@ protected:
             setGeometry(edges & Qt::RightEdge ? w - grip : horizontal ? 0 : 7,
                         edges & Qt::BottomEdge ? h - grip : vertical ? 0 : 7,
                         horizontal ? grip : w - 14, vertical ? grip : h - 14);
-            raise();
+            // Raising all eight siblings on each resize invalidates their stacking order.
+            if (isHidden() || event->type() == QEvent::Show) {
+                show();
+                raise();
+            }
         }
         return false;
     }
@@ -140,6 +156,7 @@ WindowMenuBar::WindowMenuBar(QWidget *host) : QMenuBar(host), controls(new QWidg
     connect(minimize, &QAbstractButton::clicked, host, &QWidget::showMinimized);
     connect(maximize, &QAbstractButton::clicked, this, &WindowMenuBar::toggleMaximized);
     connect(close, &QAbstractButton::clicked, host, &QWidget::close);
+    connect(host, &QWidget::windowTitleChanged, this, [this] { update(); });
     host->installEventFilter(this);
     new ResizeGrip(host, Qt::LeftEdge, Qt::SizeHorCursor);
     new ResizeGrip(host, Qt::RightEdge, Qt::SizeHorCursor);
@@ -154,21 +171,74 @@ WindowMenuBar::WindowMenuBar(QWidget *host) : QMenuBar(host), controls(new QWidg
 void WindowMenuBar::fitControls(int height, int scale)
 {
     const int buttonWidth = UiScale::px(window()->width() < 700 ? 32 : 44, scale);
-    controls->setFixedSize(3 * buttonWidth, height);
+    const QSize size(3 * buttonWidth, height);
+    if (controls->minimumSize() == size) return;
+    controls->setFixedSize(size);
     for (auto *button : controls->findChildren<QAbstractButton *>())
         button->setFixedSize(buttonWidth, height);
 }
 
 void WindowMenuBar::toggleMaximized()
 {
-    if (window()->isMaximized()) window()->showNormal();
-    else window()->showMaximized();
+    auto *frame = window();
+    if (frame->isFullScreen())
+        frame->setWindowState(frame->windowState() & ~Qt::WindowFullScreen);
+    else if (frame->isMaximized())
+        frame->showNormal();
+    else
+        frame->showMaximized();
+}
+
+bool WindowMenuBar::needsMaximizedCorrection(const QRect &client, const QRect &work)
+{
+    // The maximized size can arrive before the move to the screen origin.
+    // Keep the native taskbar inset even at the old position. Recover only
+    // an oversized surface left over from another monitor.
+    constexpr int borderTolerance = 16;
+    return work.isValid() && client.isValid() &&
+           (client.width() > work.width() + borderTolerance ||
+            client.height() > work.height() + borderTolerance);
+}
+
+void WindowMenuBar::checkMaximizedBounds()
+{
+    auto *frame = window();
+    if (boundsCheckPending || !frame->isMaximized() || frame->isFullScreen() || frame->isMinimized()) return;
+    // The compositor can deliver the new state, screen and size separately.
+    // Wait until all three describe the same window before correcting it.
+    boundsCheckPending = true;
+    QTimer::singleShot(0, this, [this] {
+        boundsCheckPending = false;
+        auto *frame = window();
+        auto *handle = frame->windowHandle();
+        if (!handle || !handle->screen() || !frame->isMaximized() ||
+            frame->isFullScreen() || frame->isMinimized()) return;
+        auto *screen = handle->screen();
+        QRect work = screen->availableGeometry();
+        const QRect client = handle->geometry();
+        if (!needsMaximizedCorrection(client, work)) return;
+#ifdef Q_OS_LINUX
+        // WSLg may omit the taskbar inset entirely. Only in this recovery
+        // path reserve a narrow strip for the host's bottom taskbar.
+        // Desktop launchers do not always inherit the shell's WSL variables.
+        if (work == screen->geometry() &&
+            QSysInfo::kernelVersion().contains("microsoft", Qt::CaseInsensitive))
+            work.adjust(0, 0, 0, -qBound(48, work.height() / 20, 96));
+#endif
+        // QWidget::setGeometry clears WindowMaximized and loses the normal
+        // window bounds. Adjust the native surface so Restore still works.
+        handle->setGeometry(work);
+    });
 }
 
 bool WindowMenuBar::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == window() && (event->type() == QEvent::WindowStateChange ||
+                                event->type() == QEvent::Resize || event->type() == QEvent::Show))
+        checkMaximizedBounds();
     if (watched == window() && event->type() == QEvent::WindowStateChange) {
-        const auto title = window()->isMaximized() ? tr("Restore") : tr("Maximize");
+        drag = Drag::Idle;
+        const auto title = canRestore(window()) ? tr("Restore") : tr("Maximize");
         maximize->setAccessibleName(title);
         maximize->setToolTip(title);
         maximize->update();
@@ -179,36 +249,52 @@ bool WindowMenuBar::eventFilter(QObject *watched, QEvent *event)
 void WindowMenuBar::paintEvent(QPaintEvent *event)
 {
     QMenuBar::paintEvent(event);
-    if (actions().isEmpty()) return;
-    const int gap = qMax(actionGeometry(actions().last()).right(), width() - controls->x()) + 16;
-    const QRect space = rect().adjusted(gap, 0, -gap, 0);
+    const auto menus = actions();
+    if (menus.isEmpty()) return;
+    const auto lastMenu = actionGeometry(menus.last());
+    if (!lastMenu.isValid()) return;
     const QString title = window()->windowTitle();
-    if (space.width() < fontMetrics().horizontalAdvance(title)) return;
+    const int titleWidth = fontMetrics().horizontalAdvance(title);
+    // Keep the title centered unless the menus or window buttons need the space.
+    const int left = lastMenu.right() + 16;
+    const int right = controls->x() - 16 - titleWidth;
+    if (right < left) return;
+    const int x = qBound(left, (width() - titleWidth) / 2, right);
     QPainter p(this);
     p.setPen(UiScale::color(QColor("#536074")));
-    p.drawText(space, Qt::AlignCenter, title);
+    p.drawText(QRect(x, 0, titleWidth, height()), Qt::AlignCenter, title);
 }
 
 void WindowMenuBar::mousePressEvent(QMouseEvent *event)
 {
-    dragging = event->button() == Qt::LeftButton && !actionAt(event->pos());
-    if (dragging) dragOffset = event->pos();
-    else QMenuBar::mousePressEvent(event);
+    if (event->button() == Qt::LeftButton && !window()->isFullScreen() && !actionAt(event->pos())) {
+        drag = Drag::Pending;
+        dragOffset = event->pos();
+    } else {
+        drag = Drag::Idle;
+        QMenuBar::mousePressEvent(event);
+    }
 }
 
 void WindowMenuBar::mouseMoveEvent(QMouseEvent *event)
 {
-    if (!(event->buttons() & Qt::LeftButton)) dragging = false;
-    if (!dragging) return QMenuBar::mouseMoveEvent(event);
-    if ((event->pos() - dragOffset).manhattanLength() < QApplication::startDragDistance()) return;
-    if (window()->windowHandle()->startSystemMove()) dragging = false;
-    else if (!window()->isMaximized()) window()->move(event->globalPos() - dragOffset);
+    if (!(event->buttons() & Qt::LeftButton)) drag = Drag::Idle;
+    if (drag == Drag::Idle) return QMenuBar::mouseMoveEvent(event);
+    if (drag == Drag::Pending) {
+        if ((event->pos() - dragOffset).manhattanLength() < QApplication::startDragDistance()) return;
+        if (window()->windowHandle()->startSystemMove() || window()->isMaximized()) {
+            drag = Drag::Idle;
+            return;
+        }
+        drag = Drag::Manual;
+    }
+    window()->move(event->globalPos() - dragOffset);
 }
 
 void WindowMenuBar::mouseDoubleClickEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton && !actionAt(event->pos())) {
-        dragging = false;
+        drag = Drag::Idle;
         toggleMaximized();
     } else {
         QMenuBar::mouseDoubleClickEvent(event);

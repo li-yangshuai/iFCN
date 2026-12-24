@@ -18,15 +18,18 @@ namespace LayoutMethods {
 inline constexpr std::array<LayoutMethod, 5> combinational = {
     LayoutMethod::Heuristic,  // TCAS-I, 2022
     LayoutMethod::Irregular, // iFCN, first published online in 2025
-    LayoutMethod::Fixed2DDWave, LayoutMethod::MaxCompaction2DDWave, LayoutMethod::MultiAgent
+    LayoutMethod::Fixed2DDWave, LayoutMethod::Large2DDWave, LayoutMethod::MultiAgent
 };
 inline constexpr std::array<LayoutMethod, 2> sequential = {
     LayoutMethod::RegisterCut, LayoutMethod::CyclicFeedback
 };
-inline constexpr std::array<LayoutMethod, 7> all = {
-    combinational[0], combinational[1], combinational[2], combinational[3], combinational[4],
-    sequential[0], sequential[1]
-};
+inline constexpr auto all = [] {
+    std::array<LayoutMethod, combinational.size() + sequential.size()> methods{};
+    std::size_t index = 0;
+    for (auto method : combinational) methods[index++] = method;
+    for (auto method : sequential) methods[index++] = method;
+    return methods;
+}();
 QString title(LayoutMethod method);
 QString description(LayoutMethod method);
 QIcon icon(LayoutMethod method);
@@ -42,7 +45,7 @@ public:
     LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
                  const QString &editorPath, QWidget *parent = nullptr);
     ~LayoutDialog() override;
-    LayoutOptions options() const { return settings; }
+    LayoutOptions options() const;
     // An empty path selects the current editor buffer, including unsaved edits.
     QString selectedFile() const;
 
@@ -55,7 +58,14 @@ private:
     QWidget *fixedClockOptions();
     QWidget *sequentialOptions();
     void selectMethod(LayoutMethod method);
-    void checkBackend();
+    // Large has no dependency on NormalGraphDraw's diagram libraries.
+    struct Backend {
+        QLabel *status = nullptr;
+        QProcess *probe = nullptr;
+        bool ready = false;
+    };
+    Backend &selectedBackend();
+    void checkBackend(Backend &backend);
     void updateRunButton();
 
     LayoutOptions settings;
@@ -69,6 +79,8 @@ private:
     QStackedWidget *pages;
     QWidget *searchPage;
     QWidget *fixedPage;
+    QList<QWidget *> fixedExports;
+    QLabel *largeResultHint;
     QWidget *heuristicPage;
     QWidget *sequentialPage;
     QSpinBox *sequentialSpacing;
@@ -76,7 +88,6 @@ private:
     QWidget *feedbackOptions;
     QLabel *validationError;
     QPushButton *runButton;
-    QLabel *backendStatus;
-    QProcess *probe = nullptr;
-    bool backendReady = false;
+    Backend lgdBackend;
+    Backend largeBackend;
 };

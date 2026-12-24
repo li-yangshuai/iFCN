@@ -1,4 +1,5 @@
 #include "ui/widgets/CircuitSchematicView.h"
+#include "ui/items/QCAPalette.h"
 #include "ui/view/WheelZoom.h"
 
 #include <QBrush>
@@ -7,13 +8,13 @@
 #include <QGraphicsPolygonItem>
 #include <QGraphicsScene>
 #include <QHash>
-#include <QMap>
 #include <QMouseEvent>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPainterPathStroker>
+#include <QPair>
 #include <QPen>
 #include <QPdfWriter>
 #include <QResizeEvent>
@@ -25,6 +26,7 @@
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 constexpr int kNodeIndexRole = Qt::UserRole + 210;
@@ -42,11 +44,6 @@ enum class PinSide {
     Right = 1,
     Top = 2,
     Bottom = 3
-};
-
-enum class SegmentOrientation {
-    Horizontal,
-    Vertical
 };
 
 QString normalizedType(QString type)
@@ -169,21 +166,85 @@ QRectF clockCellRectForGrid(const QPoint &point)
                   kClockCellSize);
 }
 
-QColor clockFillColor(int phase)
+QColor wireColor(bool logicOnly)
 {
-    switch (phase) {
-        case 0:
-            return QColor(225, 246, 226);
-        case 1:
-            return QColor(247, 228, 250);
-        case 2:
-            return QColor(224, 245, 249);
-        case 3:
-            return QColor(255, 250, 224);
-        default:
-            return QColor(241, 244, 248);
-    }
+    // Keep the same slate hue, with stronger contrast over dark clock zones.
+    return logicOnly ? QColor(78, 91, 110) : QColor(31, 44, 63);
 }
+
+// Clocks are passive decoration. Keep one item with spatially grouped cells
+// instead of inserting a rectangle and a text item per zone into the scene.
+class SchematicClockLayer final : public QGraphicsItem
+{
+public:
+    SchematicClockLayer(const QVector<CircuitSchematicView::ClockRecord> &clocks,
+                        const QVector<CircuitSchematicView::NodeRecord> &nodes,
+                        const QVector<CircuitSchematicView::EdgeRecord> &edges)
+    {
+        setFlag(ItemUsesExtendedStyleOption);
+        setAcceptedMouseButtons(Qt::NoButton);
+        setZValue(-20.0);
+        constexpr int blockSize = 32;
+        QSet<QPair<int, int>> seen;
+        seen.reserve(clocks.size());
+        const auto append = [&](const QPoint &pos, int phase) {
+            const auto key = qMakePair(pos.x(), pos.y());
+            if (seen.contains(key)) return;
+            seen.insert(key);
+            auto &block = blocks[{pos.x() / blockSize, pos.y() / blockSize}];
+            block.cells.append({pos, phase});
+            block.bounds |= clockCellRectForGrid(pos);
+        };
+        for (const auto &clock : clocks) append(clock.gridPos, clock.phase);
+        for (const auto &node : nodes) append(node.gridPos, -1);
+        for (const auto &edge : edges)
+            for (const auto &pos : edge.routePath) append(pos, -1);
+        for (const auto &block : std::as_const(blocks)) bounds |= block.bounds;
+    }
+
+    QRectF boundingRect() const override { return bounds.adjusted(-0.5, -0.5, 0.5, 0.5); }
+
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *) override
+    {
+        const qreal cellPixels = kClockCellSize *
+            QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
+        if (cellPixels < 6.0) return;
+        const bool labels = cellPixels >= 36.0;
+        const QRectF exposed = option->exposedRect.adjusted(-0.5, -0.5, 0.5, 0.5);
+        const QPen outline(QColor(188, 198, 211), 1.0);
+        if (labels) {
+            auto font = painter->font();
+            font.setPointSize(7);
+            font.setBold(true);
+            painter->setFont(font);
+        }
+        for (const auto &block : std::as_const(blocks)) {
+            if (!exposed.intersects(block.bounds)) continue;
+            for (const auto &cell : block.cells) {
+                const QRectF rect = clockCellRectForGrid(cell.gridPos);
+                if (!exposed.intersects(rect)) continue;
+                painter->setPen(outline);
+                const auto &fill = qca_palette::zone(cell.phase);
+                painter->setBrush(fill);
+                painter->drawRect(rect);
+                if (labels) {
+                    painter->setPen(fill.lightness() < 160 ? QColor(12, 18, 26) : QColor(52, 66, 85));
+                    painter->drawText(rect.adjusted(6, 4, 0, 0), Qt::AlignLeft | Qt::AlignTop,
+                                      cell.phase >= 0 ? QStringLiteral("P%1").arg(cell.phase)
+                                                      : QStringLiteral("P-"));
+                }
+            }
+        }
+    }
+
+private:
+    struct Block {
+        QRectF bounds;
+        QVector<CircuitSchematicView::ClockRecord> cells;
+    };
+    QRectF bounds;
+    QHash<QPair<int, int>, Block> blocks;
+};
 
 PinSide sideForDelta(const QPoint &delta)
 {
@@ -214,10 +275,20 @@ bool horizontalFirstIntoInput(PinSide side)
 
 void appendLineIfNeeded(QPainterPath &path, const QPointF &target, QPointF &penultimate)
 {
-    if (QLineF(path.currentPosition(), target).length() <= 1.0) {
+    const QPointF current = path.currentPosition();
+    if (QLineF(current, target).length() <= 1.0) {
         return;
     }
-    penultimate = path.currentPosition();
+    // A routed wire lists every clock cell it visits. Collapse straight runs
+    // before stroking, hit-testing and looking for crossings, keeping U-turns.
+    const QPointF previous = current - penultimate;
+    const QPointF next = target - current;
+    if (((previous.x() == 0 && next.x() == 0) || (previous.y() == 0 && next.y() == 0)) &&
+        QPointF::dotProduct(previous, next) > 0) {
+        path.setElementPositionAt(path.elementCount() - 1, target.x(), target.y());
+        return;
+    }
+    penultimate = current;
     path.lineTo(target);
 }
 
@@ -289,75 +360,11 @@ QPolygonF arrowHeadForSegment(const QPointF &tail, const QPointF &tip)
     return polygon;
 }
 
-bool nodeOrderLess(const CircuitSchematicView::NodeRecord &left,
-                   const CircuitSchematicView::NodeRecord &right)
-{
-    if (left.gridPos.y() != right.gridPos.y()) {
-        return left.gridPos.y() < right.gridPos.y();
-    }
-    if (left.gridPos.x() != right.gridPos.x()) {
-        return left.gridPos.x() < right.gridPos.x();
-    }
-    return left.index < right.index;
-}
-
 struct DrawnEdgeRecord {
     int source = -1;
     int sink = -1;
     QPainterPath path;
 };
-
-QVector<QLineF> lineSegmentsForPath(const QPainterPath &path)
-{
-    QVector<QLineF> segments;
-    if (path.elementCount() < 2) {
-        return segments;
-    }
-
-    QPointF previous(path.elementAt(0).x, path.elementAt(0).y);
-    for (int index = 1; index < path.elementCount(); ++index) {
-        const QPointF current(path.elementAt(index).x, path.elementAt(index).y);
-        const QLineF segment(previous, current);
-        if (segment.length() > 1.0) {
-            segments.push_back(segment);
-        }
-        previous = current;
-    }
-    return segments;
-}
-
-bool valueWithin(qreal value, qreal first, qreal second, qreal tolerance)
-{
-    const qreal low = qMin(first, second) - tolerance;
-    const qreal high = qMax(first, second) + tolerance;
-    return value >= low && value <= high;
-}
-
-bool orthogonalIntersection(const QLineF &first,
-                            const QLineF &second,
-                            QPointF &intersection)
-{
-    constexpr qreal kAxisTolerance = 0.5;
-    constexpr qreal kBoundsTolerance = 1.0;
-
-    const bool firstHorizontal = qAbs(first.y1() - first.y2()) <= kAxisTolerance;
-    const bool firstVertical = qAbs(first.x1() - first.x2()) <= kAxisTolerance;
-    const bool secondHorizontal = qAbs(second.y1() - second.y2()) <= kAxisTolerance;
-    const bool secondVertical = qAbs(second.x1() - second.x2()) <= kAxisTolerance;
-
-    if (firstHorizontal && secondVertical) {
-        intersection = QPointF(second.x1(), first.y1());
-        return valueWithin(intersection.x(), first.x1(), first.x2(), kBoundsTolerance) &&
-               valueWithin(intersection.y(), second.y1(), second.y2(), kBoundsTolerance);
-    }
-    if (firstVertical && secondHorizontal) {
-        intersection = QPointF(first.x1(), second.y1());
-        return valueWithin(intersection.y(), first.y1(), first.y2(), kBoundsTolerance) &&
-               valueWithin(intersection.x(), second.x1(), second.x2(), kBoundsTolerance);
-    }
-
-    return false;
-}
 
 bool nearPoint(const QPointF &left, const QPointF &right, qreal tolerance = 2.0)
 {
@@ -376,93 +383,83 @@ bool crossingAtPathTerminal(const QPointF &crossing, const QPainterPath &path)
     return nearPoint(crossing, start, 8.0) || nearPoint(crossing, end, 8.0);
 }
 
-bool horizontalSegment(const QLineF &segment)
+class SchematicJumpLayer final : public QGraphicsItem
 {
-    constexpr qreal kAxisTolerance = 0.5;
-    return qAbs(segment.y1() - segment.y2()) <= kAxisTolerance;
-}
-
-bool verticalSegment(const QLineF &segment)
-{
-    constexpr qreal kAxisTolerance = 0.5;
-    return qAbs(segment.x1() - segment.x2()) <= kAxisTolerance;
-}
-
-SegmentOrientation crossingMarkerOrientation(const QLineF &first, const QLineF &second)
-{
-    Q_UNUSED(first);
-    Q_UNUSED(second);
-    return SegmentOrientation::Horizontal;
-}
-
-void addJumpMarker(QGraphicsScene *scene, const QPointF &center, SegmentOrientation orientation)
-{
-    Q_UNUSED(orientation);
-    if (scene == nullptr) {
-        return;
+public:
+    SchematicJumpLayer(const QPainterPath &bridges, bool logicOnly)
+        : path(bridges), ink(wireColor(logicOnly))
+    {
+        setAcceptedMouseButtons(Qt::NoButton);
+        setZValue(1.8);
     }
 
-    constexpr qreal kRadius = 6.0;
-    QPainterPath bridge;
-    bridge.moveTo(-kRadius, 0.0);
-    bridge.cubicTo(-kRadius * 0.55, -kRadius * 0.95,
-                   kRadius * 0.55, -kRadius * 0.95,
-                   kRadius, 0.0);
+    QRectF boundingRect() const override { return path.controlPointRect().adjusted(-1.2, -1.2, 1.2, 1.2); }
 
-    QPen bridgePen(QColor(78, 91, 110), 2.4);
-    bridgePen.setCapStyle(Qt::RoundCap);
-    bridgePen.setJoinStyle(Qt::RoundJoin);
-    auto *bridgeItem = scene->addPath(bridge, bridgePen);
-    bridgeItem->setPos(center);
-    bridgeItem->setAcceptedMouseButtons(Qt::NoButton);
-    bridgeItem->setZValue(1.8);
-}
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
+    {
+        // The 12-unit bridge is subpixel at overview scale.
+        if (QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform()) < 0.12)
+            return;
+        painter->setPen(QPen(ink, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(path);
+    }
 
-void addCrossingJumpMarkers(QGraphicsScene *scene, const QVector<DrawnEdgeRecord> &edges)
+private:
+    QPainterPath path;
+    QColor ink;
+};
+
+void addCrossingJumpMarkers(QGraphicsScene *scene, const QVector<DrawnEdgeRecord> &edges, bool logicOnly)
 {
-    QSet<quint64> seenCrossings;
-    auto packCrossing = [](const QPointF &point) {
-        const quint32 x = static_cast<quint32>(qRound(point.x() * 10.0));
-        const quint32 y = static_cast<quint32>(qRound(point.y() * 10.0));
-        return (static_cast<quint64>(x) << 32) | y;
+    // Only vertical wires in a horizontal segment's x range can cross it.
+    struct Segment {
+        QLineF line;
+        int edge;
     };
-
-    QVector<QVector<QLineF>> segments;
-    segments.reserve(edges.size());
-    for (const auto &edge : edges) segments.append(lineSegmentsForPath(edge.path));
-    for (int leftIndex = 0; leftIndex < edges.size(); ++leftIndex) {
-        const auto &leftSegments = segments.at(leftIndex);
-        for (int rightIndex = leftIndex + 1; rightIndex < edges.size(); ++rightIndex) {
-            const DrawnEdgeRecord &left = edges[leftIndex];
-            const DrawnEdgeRecord &right = edges[rightIndex];
-            if (left.source == right.source || left.sink == right.sink) {
-                continue;
-            }
-
-            const auto &rightSegments = segments.at(rightIndex);
-            for (const QLineF &leftSegment : leftSegments) {
-                for (const QLineF &rightSegment : rightSegments) {
-                    QPointF crossing;
-                    if (!orthogonalIntersection(leftSegment, rightSegment, crossing)) {
-                        continue;
-                    }
-                    if (crossingAtPathTerminal(crossing, edges[leftIndex].path) ||
-                        crossingAtPathTerminal(crossing, edges[rightIndex].path)) {
-                        continue;
-                    }
-
-                    const quint64 key = packCrossing(crossing);
-                    if (seenCrossings.contains(key)) {
-                        continue;
-                    }
-                    seenCrossings.insert(key);
-                    addJumpMarker(scene,
-                                  crossing,
-                                  crossingMarkerOrientation(leftSegment, rightSegment));
-                }
-            }
+    QVector<Segment> vertical, horizontal;
+    for (int i = 0; i < edges.size(); ++i) {
+        const auto &path = edges[i].path;
+        for (int j = 1; j < path.elementCount(); ++j) {
+            const QLineF segment(path.elementAt(j - 1), path.elementAt(j));
+            if (segment.length() <= 1.0) continue;
+            if (qAbs(segment.dx()) <= 0.5) vertical.append({segment, i});
+            else if (qAbs(segment.dy()) <= 0.5) horizontal.append({segment, i});
         }
     }
+    std::sort(vertical.begin(), vertical.end(), [](const Segment &a, const Segment &b) {
+        return a.line.x1() < b.line.x1();
+    });
+
+    constexpr qreal tolerance = 1.0;
+    constexpr qreal radius = 6.0;
+    QPainterPath bridges;
+    QSet<QPair<int, int>> seen;
+    for (const Segment &h : std::as_const(horizontal)) {
+        const qreal xMin = qMin(h.line.x1(), h.line.x2()) - tolerance;
+        const qreal xMax = qMax(h.line.x1(), h.line.x2()) + tolerance;
+        const qreal y = h.line.y1();
+        auto it = std::lower_bound(vertical.cbegin(), vertical.cend(), xMin,
+                                   [](const Segment &v, qreal x) { return v.line.x1() < x; });
+        for (; it != vertical.cend() && it->line.x1() <= xMax; ++it) {
+            if (y < qMin(it->line.y1(), it->line.y2()) - tolerance ||
+                y > qMax(it->line.y1(), it->line.y2()) + tolerance) continue;
+            const auto &a = edges[h.edge];
+            const auto &b = edges[it->edge];
+            if (a.source == b.source || a.sink == b.sink) continue;
+            const qreal x = it->line.x1();
+            if (crossingAtPathTerminal({x, y}, a.path) || crossingAtPathTerminal({x, y}, b.path))
+                continue;
+            const auto key = qMakePair(qRound(x * 10), qRound(y * 10));
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            bridges.moveTo(x - radius, y);
+            bridges.cubicTo(x - radius * 0.55, y - radius * 0.95,
+                            x + radius * 0.55, y - radius * 0.95,
+                            x + radius, y);
+        }
+    }
+    if (!bridges.isEmpty()) scene->addItem(new SchematicJumpLayer(bridges, logicOnly));
 }
 } // namespace
 
@@ -494,6 +491,8 @@ public:
         labelVisible = visible;
         update();
     }
+
+    void markBottomPin() { hasBottomPin = true; }
 
     QPointF inputAnchor(PinSide side, int order, int count) const
     {
@@ -536,14 +535,25 @@ public:
 
         painter->setRenderHint(QPainter::Antialiasing, true);
 
-        const QColor fill = fillColorForType(normalizedNodeType);
+        const qreal lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
         const QColor stroke = strokeColorForType(normalizedNodeType);
+        if (lod * kNodeWidth < 8.0) {
+            // At fit scale a gate can be smaller than a pixel. Preserve its
+            // type color and selection without rendering unreadable text.
+            QPen dot(isSelected() ? QColor(224, 36, 76) : stroke,
+                     isSelected() ? 4.0 : qMax<qreal>(1.5, lod * 48.0), Qt::SolidLine, Qt::RoundCap);
+            dot.setCosmetic(true);
+            painter->setPen(dot);
+            painter->drawPoint(QPointF(0, 0));
+            return;
+        }
         QPen pen(stroke, isSelected() ? 3.2 : 2.0);
+        pen.setWidthF(qMax(pen.widthF(), 0.8 / lod));
         pen.setJoinStyle(Qt::RoundJoin);
         pen.setCapStyle(Qt::RoundCap);
 
         painter->setPen(pen);
-        painter->setBrush(fill);
+        painter->setBrush(fillColorForType(normalizedNodeType));
         drawSymbol(painter);
 
         if (isSelected()) {
@@ -554,7 +564,7 @@ public:
             painter->drawRoundedRect(boundingRect().adjusted(-6.0, -6.0, 6.0, 6.0), 10.0, 10.0);
         }
 
-        drawText(painter);
+        if (lod >= 0.3) drawText(painter);
     }
 
 private:
@@ -713,7 +723,7 @@ private:
 
     void drawText(QPainter *painter)
     {
-        painter->setPen(QColor(25, 32, 44));
+        painter->setPen(logicOnly ? QColor(25, 32, 44) : QColor(12, 18, 26));
 
         QFont typeFont = painter->font();
         typeFont.setBold(true);
@@ -723,30 +733,35 @@ private:
                           Qt::AlignCenter,
                           displayType(normalizedNodeType));
 
+        if (!labelVisible) return;
         QFont nameFont = painter->font();
         nameFont.setBold(false);
         nameFont.setPixelSize(logicOnly ? 13 : 10);
         painter->setFont(nameFont);
         const QFontMetricsF metrics(nameFont);
         const QString label = logicOnly ? node.name : QStringLiteral("#%1 %2").arg(node.index).arg(node.name);
-        if (labelVisible) {
-            painter->drawText(QRectF(-40.0, 29.0, 80.0, 18.0),
-                              Qt::AlignCenter,
-                              metrics.elidedText(label, Qt::ElideRight, 78.0));
+        if (hasBottomPin) {
+            // Only mask the wire directly underneath the text, including on export.
+            painter->setBackground(qca_palette::zone(1));
+            painter->setBackgroundMode(Qt::OpaqueMode);
         }
+        painter->drawText(QRectF(-40.0, 29.0, 80.0, 18.0),
+                          Qt::AlignCenter,
+                          metrics.elidedText(label, Qt::ElideRight, 78.0));
     }
 
     CircuitSchematicView::NodeRecord node;
     QString normalizedNodeType;
     bool logicOnly;
     bool labelVisible = true;
+    bool hasBottomPin = false;
 };
 
 class CircuitSchematicEdgeItem : public QGraphicsPathItem
 {
 public:
-    CircuitSchematicEdgeItem(const QPainterPath &path, int source, int sink)
-        : QGraphicsPathItem(path)
+    CircuitSchematicEdgeItem(const QPainterPath &path, int source, int sink, bool logicOnly)
+        : QGraphicsPathItem(path), logicOnly(logicOnly)
     {
         setFlag(QGraphicsItem::ItemIsSelectable);
         setAcceptHoverEvents(true);
@@ -769,8 +784,14 @@ public:
     {
         Q_UNUSED(widget);
         painter->setRenderHint(QPainter::Antialiasing, true);
-        QPen linePen(isSelected() ? QColor(224, 36, 76) : QColor(78, 91, 110),
+        QPen linePen(isSelected() ? QColor(224, 36, 76) : wireColor(logicOnly),
                      isSelected() ? 3.4 : 2.0);
+        const qreal lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
+        const qreal minWidth = isSelected() ? 1.8 : 0.7;
+        if (linePen.widthF() * lod < minWidth) {
+            linePen.setCosmetic(true);
+            linePen.setWidthF(minWidth);
+        }
         linePen.setCapStyle(Qt::RoundCap);
         linePen.setJoinStyle(Qt::RoundJoin);
         painter->setPen(linePen);
@@ -785,6 +806,9 @@ public:
             painter->drawPath(path());
         }
     }
+
+private:
+    bool logicOnly;
 };
 
 CircuitSchematicView::CircuitSchematicView(QWidget *parent)
@@ -835,53 +859,8 @@ void CircuitSchematicView::setCircuit(const QString &circuitName,
         pinBuckets[pinBucketKey(edge.sink, sinkSide, QChar('i'))].push_back(edgeIndex);
     }
 
-    QSet<quint64> drawnClockCells;
-    auto packGridCoord = [](const QPoint &point) {
-        const quint32 ux = static_cast<quint32>(point.x());
-        const quint32 uy = static_cast<quint32>(point.y());
-        return (static_cast<quint64>(ux) << 32) | uy;
-    };
-    auto addClockCell = [&](const QPoint &gridPos, int phase) {
-        if (logicOnly) return;
-        const quint64 key = packGridCoord(gridPos);
-        if (drawnClockCells.contains(key)) {
-            return;
-        }
-        drawnClockCells.insert(key);
-
-        const QRectF rect = clockCellRectForGrid(gridPos);
-        auto *tile = schematicScene->addRect(rect,
-                                             QPen(QColor(188, 198, 211), 1.0),
-                                             QBrush(clockFillColor(phase)));
-        tile->setAcceptedMouseButtons(Qt::NoButton);
-        tile->setZValue(-20.0);
-
-        auto *label = schematicScene->addSimpleText(phase >= 0
-                                                        ? QStringLiteral("P%1").arg(phase)
-                                                        : QStringLiteral("P-"));
-        QFont labelFont = label->font();
-        labelFont.setPointSize(7);
-        labelFont.setBold(true);
-        label->setFont(labelFont);
-        label->setBrush(QColor(103, 116, 137));
-        label->setPos(rect.left() + 6.0, rect.top() + 4.0);
-        label->setAcceptedMouseButtons(Qt::NoButton);
-        label->setZValue(-19.0);
-    };
-
-    QHash<quint64, int> phaseByClockCell;
-    for (const ClockRecord &clock : clockGrid) {
-        phaseByClockCell.insert(packGridCoord(clock.gridPos), clock.phase);
-        addClockCell(clock.gridPos, clock.phase);
-    }
-    for (const auto &node : nodes) {
-        addClockCell(node.gridPos, phaseByClockCell.value(packGridCoord(node.gridPos), -1));
-    }
-    for (const auto &edge : edges) {
-        for (const QPoint &point : edge.routePath) {
-            addClockCell(point, phaseByClockCell.value(packGridCoord(point), -1));
-        }
-    }
+    if (!logicOnly)
+        schematicScene->addItem(new SchematicClockLayer(clockGrid, nodes, edges));
 
     auto routeSortKey = [&edges, &nodesByIndex, logicOnly](int edgeIndex, bool sourceRole) {
         const auto &edge = edges[edgeIndex];
@@ -933,10 +912,9 @@ void CircuitSchematicView::setCircuit(const QString &circuitName,
             drawnEdges.push_back({edge.source, edge.sink, path});
         }
     }
-    // Crossing decorations require a pairwise scan. Keep large source
-    // previews responsive without omitting any of their gates or wires.
+    // Keep the existing limit on decorations for live Verilog previews.
     if (!logicOnly || drawnEdges.size() <= 512)
-        addCrossingJumpMarkers(schematicScene, drawnEdges);
+        addCrossingJumpMarkers(schematicScene, drawnEdges, logicOnly);
 
     schematicScene->setSceneRect(schematicScene->itemsBoundingRect().adjusted(-28.0, -28.0, 28.0, 28.0));
     emit circuitAvailable(true);
@@ -1306,6 +1284,11 @@ QPainterPath CircuitSchematicView::addEdge(CircuitSchematicNodeItem *sourceItem,
     const QPointF start = sourceItem->outputAnchor(sourceSide, qMax(0, sourceOrder), qMax(1, sourceCount));
     const QPointF end = sinkItem->inputAnchor(sinkSide, qMax(0, sinkOrder), qMax(1, sinkCount));
 
+    if (!logicOnly) {
+        if (sourceSide == PinSide::Bottom) sourceItem->markBottomPin();
+        if (sinkSide == PinSide::Bottom) sinkItem->markBottomPin();
+    }
+
     QPainterPath path(start);
     QPointF penultimate = start;
 
@@ -1343,7 +1326,7 @@ QPainterPath CircuitSchematicView::addEdge(CircuitSchematicNodeItem *sourceItem,
         appendOrthogonalPath(path, end, horizontalFirstFromOutput(sourceSide), penultimate);
     }
 
-    auto *wire = new CircuitSchematicEdgeItem(path, edge.source, edge.sink);
+    auto *wire = new CircuitSchematicEdgeItem(path, edge.source, edge.sink, logicOnly);
     schematicScene->addItem(wire);
 
     const QPolygonF head = arrowHeadForSegment(penultimate, end);
@@ -1353,7 +1336,7 @@ QPainterPath CircuitSchematicView::addEdge(CircuitSchematicNodeItem *sourceItem,
         arrow->setData(kEdgeSourceRole, edge.source);
         arrow->setData(kEdgeSinkRole, edge.sink);
         arrow->setPen(Qt::NoPen);
-        arrow->setBrush(QColor(78, 91, 110));
+        arrow->setBrush(wireColor(logicOnly));
         arrow->setZValue(1.0);
         schematicScene->addItem(arrow);
     }

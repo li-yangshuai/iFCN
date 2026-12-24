@@ -2,6 +2,7 @@
 #include "ui/UiScale.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/mainwindow/WindowMenuBar.h"
 #include "ui/view/QCADView.h"
 #include "ui/widgets/CircuitSchematicView.h"
 
@@ -21,6 +22,7 @@
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScreen>
 #include <QSettings>
 #include <QSlider>
 #include <QSpinBox>
@@ -32,6 +34,7 @@
 #include <QTextLayout>
 #include <QTimer>
 #include <QWheelEvent>
+#include <QWindow>
 #include <cassert>
 
 namespace {
@@ -57,6 +60,31 @@ void checkWindowControls(TabbedMainWindow &host)
     maximize->click();
     QApplication::processEvents();
     assert(!host.isMaximized() && maximize->toolTip() == "Maximize");
+    // Qt's offscreen plugin refuses to resize a maximized native window.
+    // Exercise the actual WSLg sequence separately: size first, move later.
+    const QRect screen(0, 0, 1920, 1080);
+    assert(!WindowMenuBar::needsMaximizedCorrection({96, 65, 1920, 1020}, screen));
+    assert(!WindowMenuBar::needsMaximizedCorrection({0, 0, 1920, 1020}, screen));
+    assert(WindowMenuBar::needsMaximizedCorrection({0, 0, 2560, 1528}, screen));
+    if (QApplication::platformName() == "offscreen") {
+        const auto normal = host.geometry();
+        auto *surface = host.windowHandle();
+        const auto work = surface->screen()->availableGeometry();
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            maximize->click();
+            QApplication::processEvents();
+            // Simulate a compositor handing back the old external monitor's
+            // width after a change to a smaller laptop screen.
+            surface->setGeometry(work.adjusted(0, 0, work.width(), 400));
+            for (int i = 0; i < 4; ++i) QApplication::processEvents();
+            assert(host.isMaximized() && !host.isFullScreen());
+            assert(work.contains(host.geometry()));
+            assert(work.contains(maximize->mapToGlobal(maximize->rect().center())));
+            maximize->click();
+            QApplication::processEvents();
+            assert(!host.isMaximized() && host.geometry() == normal);
+        }
+    }
     minimize->click();
     assert(host.isMinimized());
     host.showNormal();
@@ -128,7 +156,8 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
 {
     const bool chinese = expected == "zh_CN";
     assert(UiScale::language() == expected);
-    assert(UiScale::libraryFontSize() == (chinese ? 15 : 11));
+    const bool firstRun = !chinese && next == "zh_CN";
+    assert(UiScale::libraryFontSize() == (firstRun ? 10 : chinese ? 15 : 11));
     checkMenuAccess(host, editor);
     host.resize(1280, 730);
     QApplication::processEvents();
@@ -177,7 +206,6 @@ int languageSession(TabbedMainWindow &host, MainWindow *editor, QString expected
     const auto fullLayer = chinese ? QStringLiteral("主单元层") : QStringLiteral("Main Cell Layer");
     const auto shortLayer = chinese ? QStringLiteral("主层") : QStringLiteral("Main");
     assert(editor->layerComboBox->lineEdit()->text() == fullLayer);
-    const bool firstRun = !chinese && next == "zh_CN";
     if (!firstRun) {
         assert(UiScale::theme() == (chinese ? "light" : "dark"));
         assert(UiScale::percent() == (chinese ? 120 : 100));
@@ -263,13 +291,74 @@ void checkTabPosition(TabbedMainWindow &host, MainWindow *editor)
     };
     assert(bounds(tools).bottom() < bounds(tabs).top());
     assert(bounds(tabs).topLeft() == bounds(view).topLeft());
-    assert(tabs->width() == view->width());
+    auto *preview = view->findChild<QWidget *>("previewSelector");
+    assert(preview && tabs->width() + (preview->isVisible() ? preview->width() : 0) == view->width());
+    if (preview->isVisible()) {
+        assert(bounds(tabs).right() + 1 == bounds(preview).left());
+        assert(bounds(tabs).top() == bounds(preview).top());
+        assert(bounds(preview).bottom() < bounds(view->viewport()).top());
+        assert(view->findChild<QToolButton *>("previewCompact")->isVisible()
+               != view->findChild<QToolButton *>("previewAuto")->isVisible());
+    }
     assert(bounds(tabs).bottom() < bounds(view->viewport()).top());
     for (QWidget *panel : QList<QWidget *>{editor->toolBox, editor->verilogSourceDock,
                                          editor->layoutInfoDock, editor->circuitSchematicDock}) {
         if (!panel->isVisible() || panel->window() != &host) continue;
         assert(!bounds(tabs).intersects(bounds(panel)));
     }
+}
+
+void checkMaximizeLayout(TabbedMainWindow &host, MainWindow *editor)
+{
+    const QSize initialSize = host.size();
+    const int initialZoom = UiScale::percent();
+    UiScale::setPercent(140);
+    auto *tools = editor->findChild<QToolBar *>("workspaceToolBar");
+    auto *activity = editor->findChild<QToolBar *>("activityBar");
+    const auto bounds = [&host](QWidget *widget) {
+        return QRect(widget->mapTo(&host, QPoint()), widget->size());
+    };
+    const auto resize = [&](QSize size) {
+        host.resize(size);
+        // A dock layout request can run after the initial resize event.
+        for (int pass = 0; pass < 3; ++pass) {
+            QApplication::processEvents();
+            assert(host.size() == size);
+            checkTabPosition(host, editor);
+            checkInlineUtilities(tools);
+            QRegion occupied;
+            for (auto *widget : QList<QWidget *>{host.menuBar(), tools, activity, editor->toolBox,
+                                                 editor->view, editor->circuitSchematicDock,
+                                                 editor->layoutInfoDock, editor->customStatusBar}) {
+                assert(!widget->visibleRegion().isEmpty());
+                const auto area = bounds(widget);
+                assert(host.rect().contains(area) && !occupied.intersects(area));
+                occupied += area;
+            }
+            for (auto *action : activity->actions()) {
+                auto *button = qobject_cast<QToolButton *>(activity->widgetForAction(action));
+                if (button) assert(button->isVisible() && bounds(activity).contains(bounds(button)));
+            }
+            for (auto *button : editor->customStatusBar->findChildren<QToolButton *>())
+                if (button->isVisible()) assert(bounds(editor->customStatusBar).contains(bounds(button)));
+        }
+    };
+    // A normal window and the maximized work area on a 1080p display
+    // should use the same controls at 140%, including after a larger screen.
+    const QSize normal(1728, 950), maximized(1920, 1020);
+    resize(normal);
+    const auto icon = tools->iconSize();
+    const int rail = activity->width();
+    const int top = tools->height();
+    resize(QSize(2548, 1495));
+    assert(tools->iconSize().width() > icon.width());
+    for (auto size : {normal, maximized, normal, maximized}) {
+        resize(size);
+        assert(tools->iconSize() == icon && tools->height() == top && activity->width() == rail);
+    }
+    UiScale::setPercent(initialZoom);
+    host.resize(initialSize);
+    QApplication::processEvents();
 }
 
 void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
@@ -326,13 +415,15 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(tabs);
     const QList<QWidget *> tools{editor->placeRouteButton, editor->selectModeButton,
                                  editor->clockComboBox, editor->layerComboBox->lineEdit(),
+                                 editor->clockComboBox->view(), editor->layerComboBox->view(),
                                  editor->toolBox->tabBar(), editor->buttonGroup->buttons().first()};
     const QList<QWidget *> controls{host.menuBar(), host.findChild<QTabBar *>("editorTabs"),
-                                    editor->layoutInfoTable, editor->phaseCodecTable,
-                                    editor->customStatusBar->findChild<QToolButton *>("windowZoom")};
-    const auto checkFonts = [&](int zoom, int textPixels, int toolPixels = 12) {
+                                    editor->layoutInfoTable, editor->phaseCodecTable};
+    const auto checkFonts = [&](int zoom, int textPixels, int toolPixels = 11) {
         assert(UiScale::percent() == zoom);
         assert(UiScale::settings().value("appearance/zoom").toInt() == zoom);
+        auto *status = editor->customStatusBar->findChild<QToolButton *>("windowZoom");
+        assert(status && status->font().pixelSize() == textPixels + 1);
         for (auto *control : controls + tools) {
             assert(control);
             const int expectedPixels = tools.contains(control) ? toolPixels : textPixels;
@@ -343,7 +434,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
         }
     };
     resize(1280, 750);
-    checkFonts(100, 12);
+    checkFonts(100, 11);
     auto *workspace = editor->findChild<QToolBar *>("workspaceToolBar");
     auto *activity = editor->findChild<QToolBar *>("activityBar");
     assert(workspace && workspace->iconSize().width() == 20);
@@ -383,7 +474,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(circuit && circuit->isChecked());
     circuit->trigger();
     resize(800, 560);
-    checkFonts(100, 12);
+    checkFonts(100, 11);
     assert(editor->circuitSchematicDock->isHidden() && editor->layoutInfoDock->isHidden());
     assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
 
@@ -406,12 +497,12 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(editor->toolBox->isHidden() && editor->verilogSourceDock->isVisible());
     assert(editor->view->width() > host.width() / 3);
     resize(1024, 600);
-    checkFonts(150, 15);
+    checkFonts(150, 14);
     assert(workspace->iconSize().width() <= 21 && activity->iconSize().width() <= 20);
     resize(800, 600);
-    checkFonts(150, 13);
-    resize(640, 480);
     checkFonts(150, 12);
+    resize(640, 480);
+    checkFonts(150, 11);
     assert(editor->layerComboBox->lineEdit()->text() == "Main");
     assert(editor->layerComboBox->GetSelItemText() == "Main Cell Layer");
     assert(editor->clockComboBox->isVisible() && editor->layerComboBox->isVisible());
@@ -420,7 +511,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
     assert(editor->selectModeButton->toolButtonStyle() == Qt::ToolButtonIconOnly);
 
     resize(480, 320);
-    checkFonts(150, 12);
+    checkFonts(150, 11);
     assert(editor->placeRouteButton->isVisible() && editor->clockComboBox->isVisible());
     // Logical workspace sizes, including portrait, high DPI and ultrawide.
     for (const auto size : {QSize(720, 1280), QSize(960, 492), QSize(1093, 566),
@@ -431,7 +522,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
         assert(UiScale::percent() == 150);
     }
     resize(2548, 1495);
-    checkFonts(150, 19, 19);
+    checkFonts(150, 18, 18);
     assert(workspace && workspace->iconSize().width() >= 38);
     assert(activity->iconSize().width() == UiScale::px(24, 150));
     assert(activity->iconSize().width() < workspace->iconSize().width());
@@ -447,7 +538,7 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
 
     UiScale::setPercent(100);
     resize(1280, 750);
-    checkFonts(100, 12);
+    checkFonts(100, 11);
     assert(editor->toolBox->isVisible() && editor->verilogSourceDock->isVisible());
     assert(editor->view->width() > editor->verilogSourceDock->width());
     assert(editor->layoutInfoDock->isVisible() && editor->circuitSchematicDock->isHidden());
@@ -480,7 +571,12 @@ void checkWorkspaceResize(TabbedMainWindow &host, MainWindow *editor)
                 assert(item->isVisible() && item->width() >= item->fontMetrics().horizontalAdvance(item->text()));
                 assert(editor->toolBox->rect().contains(item->mapTo(editor->toolBox, item->rect().bottomRight())));
                 const auto center = item->mapTo(editor->toolBox, item->rect().center());
-                columns.insert(center.x());
+                if (page == 0 && group->id(item) == int(CellType::NormalCell)) {
+                    assert(item->width() > editor->toolBox->width() / 2);
+                    assert(qAbs(center.x() - editor->toolBox->width() / 2) <= 1);
+                } else {
+                    columns.insert(center.x());
+                }
                 rows.insert(center.y());
             }
             assert(columns.size() == 2 && rows.size() == (page == 0 ? 4 : page == 1 ? 5 : 3));
@@ -632,13 +728,47 @@ void checkDesignWorkspaces()
     editor->selectModeButton->click();
     assert(!editor->view->findChild<QWidget *>("startPanel")->isVisible());
     assert(canvas->isVisible() && fit->isVisible());
+    checkMaximizeLayout(host, editor);
     const int zoom = UiScale::percent();
-    canvas->menu()->actions().first()->trigger();
+    const auto preset = [canvas](const QString &label) -> QAction * {
+        for (auto *action : canvas->menu()->actions())
+            if (action->text() == label) return action;
+        return nullptr;
+    };
+    assert(preset("1%") && !preset("1%")->isVisible());
+    assert(preset("25%") && preset("25%")->isVisible());
+    preset("25%")->trigger();
     assert(editor->view->transform().m11() == 0.25 && canvas->text().contains("25%"));
     assert(UiScale::percent() == zoom);
     editor->scene->addRect(500, 600, 150, 200);
     fit->click();
     assert(editor->view->transform().m11() > 0.25 && UiScale::percent() == zoom);
+
+    // A mapped circuit may only just fit the viewport at a few percent.
+    // The menu should allow an overview below fit and an exact return to it.
+    editor->scene->beginFastRenderBuild(1);
+    editor->scene->addFastClock(240, 240, 0);
+    editor->scene->addFastClock(32540, 28340, 1);
+    editor->scene->finalizeFastRenderBuild();
+    fit->click();
+    QApplication::processEvents();
+    const auto fitted = editor->view->transform().m11();
+    assert(fitted < 0.05 && fitted > 0.01 && preset("1%")->isVisible());
+    preset("1%")->trigger();
+    assert(qFuzzyCompare(editor->view->transform().m11(), 0.01));
+    fit->click();
+    assert(qFuzzyCompare(editor->view->transform().m11(), fitted));
+    host.resize(480, 320);
+    QApplication::processEvents();
+    assert(host.size() == QSize(480, 320));
+    checkTabPosition(host, editor);
+    const auto onScreen = editor->view->viewportTransform().mapRect(editor->scene->fastRenderBounds());
+    assert(QRectF(editor->view->viewport()->rect()).contains(onScreen));
+    assert(editor->view->transform().m11() < fitted);
+    editor->scene->clearFastRender();
+    host.resize(1440, 850);
+    QApplication::processEvents();
+    fit->click();
 
     auto *panel = editor->layoutInfoDock->widget()->findChild<QWidget *>("panelTitle");
     const auto twice = [panel] {
@@ -804,8 +934,8 @@ void editPreferences(MainWindow *editor)
         auto *fan = editor->findChild<QAbstractButton *>("tileFan3");
         const auto cellSize = editor->buttonGroup->buttons().first()->font().pixelSize();
         const auto canvasSize = editor->view->font().pixelSize();
-        assert(fontSize && fontSize->minimum() == 11 && fontSize->maximum() == 16 && fontSize->value() == 11);
-        assert(UiScale::percent() == 100 && fan && fan->font().pixelSize() == 11);
+        assert(fontSize && fontSize->minimum() == 10 && fontSize->maximum() == 16 && fontSize->value() == 10);
+        assert(UiScale::percent() == 100 && fan && fan->font().pixelSize() == 10);
         editor->toolBox->setCurrentIndex(1);
         fontSize->setValue(16);
         buttons->button(QDialogButtonBox::Apply)->click();
@@ -901,6 +1031,10 @@ int main(int argc, char **argv)
         checkLanguage("zh_CN", "en");
         checkLanguage("en", "en");
     }
+    // Recreate a 0.12.2 profile with an implicitly saved default. The third
+    // session must still honor a deliberate choice of 11 px in the new UI.
+    if (child && QByteArray(argv[3]) == "en" && QByteArray(argv[4]) == "zh_CN")
+        UiScale::settings().setValue("appearance/libraryFontSize", 11);
     UiScale::initialize();
     assert(UiScale::defaultPercent({2560, 1600}) == 100);
     assert(UiScale::defaultPercent({1920, 1080}) == 100);
@@ -981,7 +1115,7 @@ int main(int argc, char **argv)
         auto *tray = dialog->findChild<QCheckBox *>("closeToTray");
         assert(tray && !tray->isChecked());
         buttons->button(QDialogButtonBox::RestoreDefaults)->click();
-        assert(fontSize->value() == 11 && UiScale::libraryFontSize() == 16);
+        assert(fontSize->value() == 10 && UiScale::libraryFontSize() == 16);
         assert(tray->isChecked() && !UiScale::settings().value("general/closeToTray", true).toBool());
         assert(updates->isChecked());
         buttons->button(QDialogButtonBox::Ok)->click();
@@ -993,7 +1127,7 @@ int main(int argc, char **argv)
     QApplication::sendEvent(second->view, &open);
     QApplication::processEvents();
     assert(UiScale::isDark() && UiScale::language() == "en" && UiScale::percent() == 100);
-    assert(UiScale::libraryFontSize() == 11 && second->tileGroup->buttons().first()->font().pixelSize() == 11);
+    assert(UiScale::libraryFontSize() == 10 && second->tileGroup->buttons().first()->font().pixelSize() == 10);
     assert(preferences->text() == QStringLiteral("Preferences…"));
     assert(first->findChild<QAction *>("preferences")->text() == preferences->text());
     assert(second->view->backgroundBrush().color() == Qt::white);

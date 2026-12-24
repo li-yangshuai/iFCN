@@ -10,6 +10,7 @@ class WindowMenuBar final : public QMenuBar
 public:
     explicit WindowMenuBar(QWidget *host);
     void fitControls(int height, int scale);
+    static bool needsMaximizedCorrection(const QRect &client, const QRect &work);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -20,9 +21,12 @@ protected:
 
 private:
     void toggleMaximized();
+    void checkMaximizedBounds();
+    bool boundsCheckPending = false;
     QWidget *controls;
     QAbstractButton *maximize;
     QPoint dragOffset;
-    bool dragging = false;
+    enum class Drag { Idle, Pending, Manual };
+    Drag drag = Drag::Idle;
 };
 #endif

@@ -1,9 +1,11 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/items/QCAPalette.h"
 #include "ui/widgets/AlgorithmReferencesDialog.h"
 #include "ui/widgets/ContactUsDialog.h"
 #include "ui/widgets/UpdateDialog.h"
 #include "ui/widgets/LayoutDialog.h"
+#include "ui/widgets/PreviewSelector.h"
 #include "ui/widgets/SimulationSettingsDialog.h"
 #include <QMenuBar>
 #include <QDockWidget>
@@ -307,11 +309,9 @@ void MainWindow::createActions()
     clockComboBox->setObjectName("clockPhase");
     clockComboBox->installEventFilter(this);
     clockComboBox->setToolTip(tr("Set the clock phase for selected cells and new placements"));
-    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock0.png")), tr("Phase %1").arg(0), 0);
-    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock1.png")), tr("Phase %1").arg(1), 1);
-    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock2.png")), tr("Phase %1").arg(2), 2);
-    clockComboBox->addItem(QIcon(QDir::toNativeSeparators(":/clock3.png")), tr("Phase %1").arg(3), 3);
-    clockComboBox->addItem(tr("Unassigned"), -1);
+    for (int phase = 0; phase < 4; ++phase)
+        clockComboBox->addItem(qca_palette::phaseSwatch(phase), tr("Phase %1").arg(phase), phase);
+    clockComboBox->addItem(qca_palette::phaseSwatch(-1), tr("Unassigned"), -1);
     connect(clockComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT( slotClockIndexChanged(int) ));
 
     //view mode
@@ -438,6 +438,7 @@ void MainWindow::createMenus()
     /******** "视图"菜单 *********/
     viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu->setObjectName("viewMenu");
+    connect(new PreviewSelector(view, viewMenu), &PreviewSelector::modeSelected, view, &QCADView::setPreviewMode);
     viewMenu->addAction(toggleCellGridAction);
     viewMenu->addAction(toggleClockGridAction);
     viewMenu->addAction(toggleHighQualityViewAction);

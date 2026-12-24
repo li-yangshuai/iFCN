@@ -1,6 +1,7 @@
 #include <layout/algorithms/adaptiveGrid.h>
 #include <layout/algorithms/genetic.h>
 #include <layout/algorithms/combinationalClock.h>
+#include <layout/algorithms/fixedPhaseCodec.h>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -51,6 +52,34 @@ void requireNegativeClockWitness(const CombinationalClockFeedback& feedback) {
     require(sum < 0 && sum == feedback.witnessUpperSum,
             "Clock witness is not an independently checkable negative cycle");
     require(routeSources.size() >= 2, "Reconvergent conflict lost its multiple route sources");
+}
+
+void testFixedClockTemplate() {
+    using phase_codec::encodeFixedClockTemplate;
+    const position offset{2, 1}, origin{5, 6};
+    for (const auto scheme : {CLOCK_SCHEME::TDD, CLOCK_SCHEME::USE, CLOCK_SCHEME::RES}) {
+        GridChessboard board(scheme, {0, 0}, {1, 1}, offset);
+        std::map<position, int> phases;
+        // The cropped layout is only one row high, but it still needs a
+        // complete period. The final point repeats the first template row.
+        for (unsigned x = 5; x <= 10; ++x)
+            phases[{x, 6}] = board.getCoorPos_Phase(x, 6) - 1;
+        phase_codec::PhaseMatrix expected(4, std::vector<int>(4));
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < 4; ++x)
+                expected[y][x] = board.getCoorPos_Phase(x + 5, y + 6) - 1;
+        require(encodeFixedClockTemplate(phases, scheme, 4, offset, origin) ==
+                "#phase codec: phase_count=4, block_size=4, encoding=periodic_hex_2bit_row_major\n"
+                "tile(0,0):0x" + phase_codec::encodeMatrixToPackedHex(expected, 4, 4) + ";\n",
+                "Cropped fixed clock lost the grid offset or repeated the matrix");
+        phases[{10, 6}] ^= 1;
+        require(!encodeFixedClockTemplate(phases, scheme, 4, offset, origin),
+                "An edited phase outside the first period was compressed");
+    }
+    const std::map<position, int> wave{{{5, 6}, 2}, {{10, 6}, 1}};
+    require(encodeFixedClockTemplate(wave, CLOCK_SCHEME::TDD, 3, offset, origin) ==
+            "#phase codec: phase_count=3, block_size=3, encoding=periodic_hex_2bit_row_major\n"
+            "tile(0,0):0x122409;\n", "Three-phase 2DDWave used a four-phase period");
 }
 
 void testFixedGridRouting() {
@@ -409,6 +438,7 @@ int main() {
     const auto source = directory / "and.v";
     std::ofstream(source) << "module top(input a, input b, output y); assign y=a&b; endmodule\n";
     try {
+        testFixedClockTemplate();
         testFixedGridRouting();
         testClockConflictEvidence();
         testConditionalClockWindows();

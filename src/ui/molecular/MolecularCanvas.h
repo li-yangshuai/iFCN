@@ -1,6 +1,7 @@
 #pragma once
 
 #include "molecular/MolecularDesign.h"
+#include "ui/PreviewMode.h"
 #include <QHash>
 #include <QWidget>
 #include <QIcon>
@@ -17,6 +18,9 @@ public:
     void setTool(const QString &id);
     void setCellMode(bool enabled);
     bool cellMode() const { return editingCells; }
+    void setPreviewMode(PreviewMode mode);
+    PreviewMode previewMode() const { return previewPreference; }
+    bool tileOverviewVisible() const;
     void setCellTool(const QVector<mol::Site> &sites);
     int siteAt(QPoint pos) const;
     QVector<int> cellGroup(int index) const;
@@ -50,6 +54,7 @@ private:
     void changeZoom(double factor, QPointF focus);
     bool placing() const { return !tool.isEmpty() || !brush.isEmpty(); }
     QPoint snap(QPoint pos) const;
+    QRect tileForCell(QPoint site) const;
     int hit(QPoint pos) const;
     struct PinLabel {
         QPoint position, outward;
@@ -67,6 +72,7 @@ private:
     QPoint offset, pointer, press;
     double scale = 13.0;
     int selection = -1;
+    PreviewMode previewPreference = PreviewMode::Auto;
     bool editingCells = false;
     bool grid = true, panning = false, dragging = false, hovering = false, fitted = true;
 };

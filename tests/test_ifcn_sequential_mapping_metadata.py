@@ -11,6 +11,8 @@ import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from ifcn_clock_support import clock_zone_fills
+
 
 ROUTE = "(0,1): (0,0),(0,1),(1,1),(2,1),(2,0);"
 ROUTE_TILES = {(0, 0), (0, 1), (1, 1), (2, 1), (2, 0)}
@@ -271,18 +273,6 @@ def run_gui_export(
     )
 
 
-def clock_zone_fill_counts(svg_path: Path) -> Counter[str]:
-    svg = svg_path.read_text(encoding="utf-8")
-    # QCADClockScheme draws each coarse clock tile as this 100x100 path.  Cell
-    # bodies are 18x18, so this isolates the authoritative tile backgrounds.
-    fills = re.findall(
-        r'<g fill="(#[0-9a-fA-F]{6})"[^>]*>\s*'
-        r'<path [^>]*d="M-50,-50 L50,-50 L50,50 L-50,50 L-50,-50"/>',
-        svg,
-    )
-    return Counter(fill.lower() for fill in fills)
-
-
 def assert_energy_rejected(
     binary: Path,
     root: Path,
@@ -370,7 +360,7 @@ def main() -> int:
             gui_result.stderr,
         )
         assert gui_svg.is_file() and gui_svg.stat().st_size > 0
-        assert clock_zone_fill_counts(gui_svg) == Counter(
+        assert Counter(clock_zone_fills(gui_svg)) == Counter(
             {
                 "#f2f2f2": 2,  # phase 0
                 "#dfdfdf": 2,  # phase 1

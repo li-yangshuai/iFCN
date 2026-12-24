@@ -94,6 +94,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
             toggleClockGridAction->setChecked(true);
         }
         updateCircuitSchematicFromMapping(*gateLevelMapping);
+        // The scene is populated before the new mapping (including its clock
+        // period) replaces the previous one.
+        if (phaseCodecPreviewActive) updatePhaseCodecPreview();
         if (structure3DView && !structure3DView->visibleRegion().isEmpty()) {
             updateStructure3DView();
         }

@@ -31,9 +31,11 @@ constexpr int activityIconSize = 24;
 
 // Work in logical pixels so a high-DPI display and a small window with
 // the same usable area get the same controls. Keep document text separate.
-bool compactControls(QSize area)
+bool compactControls(QSize area, int scale)
 {
-    return area.width() < 1800 || area.height() < 950;
+    // Check room for a full toolbar at the requested scale, before shrinking
+    // it. Otherwise maximizing at high zoom enlarges even the compact row.
+    return area.width() < qMax(1800, UiScale::px(1450, scale)) || area.height() < 950;
 }
 
 int controlScale(QSize area, int scale)
@@ -41,7 +43,7 @@ int controlScale(QSize area, int scale)
     if (area.width() < 560) return qMin(74, scale);
     if (area.width() < 1160 || area.height() < 690) return qBound(70, qRound(scale * 0.84), 94);
     if (area.width() < 1460 || area.height() < 810) return qBound(70, qRound(scale * 0.90), 106);
-    if (compactControls(area)) return qBound(70, qRound(scale * 0.96), 118);
+    if (compactControls(area, scale)) return qBound(70, qRound(scale * 0.96), 118);
     return scale;
 }
 
@@ -49,27 +51,37 @@ int controlScale(QSize area, int scale)
 class ActivityBar final : public QToolBar {
 public:
     using QToolBar::QToolBar;
-    void fitButtons()
+    void setControlScale(int scale, bool compact)
     {
-        const int scale = controlScale(parentWidget()->size(), UiScale::workspacePercent(window()->size()));
-        const bool compact = compactControls(parentWidget()->size());
-        const int width = qMax(30, UiScale::px(compact ? 38 : 44, scale));
-        const int count = actions().size() - 1; // Exclude the expanding spacer.
-        if (count <= 0) return;
-        const int height = qBound(20, (this->height() - UiScale::px(12, scale)) / count, width);
-        const int icon = qMin(qMax(16, UiScale::px(compact ? 21 : activityIconSize, scale)), height - 5);
-        setFixedWidth(width + 1);
-        setIconSize(QSize(icon, icon));
-        for (auto *action : actions()) {
-            if (auto *button = qobject_cast<QToolButton *>(widgetForAction(action)))
-                button->setFixedSize(width, height);
-        }
+        buttonWidth = qMax(30, UiScale::px(compact ? 38 : 40, scale));
+        iconLimit = qMax(16, UiScale::px(compact ? 21 : activityIconSize, scale));
+        padding = UiScale::px(12, scale);
+        setFixedWidth(buttonWidth + 1);
+        fitButtons();
     }
 protected:
     void resizeEvent(QResizeEvent *event) override
     {
         QToolBar::resizeEvent(event);
+        // QMainWindow is assigning the dock geometry. Only fit the buttons
+        // to its height here, never change the rail's own width mid-layout.
         fitButtons();
+    }
+private:
+    int buttonWidth = 0;
+    int iconLimit = 0;
+    int padding = 0;
+    void fitButtons()
+    {
+        const int count = actions().size() - 1; // Exclude the expanding spacer.
+        if (count <= 0 || !buttonWidth) return;
+        const int height = qBound(20, (this->height() - padding) / count, buttonWidth);
+        const int icon = qMin(iconLimit, height - 5);
+        setIconSize(QSize(icon, icon));
+        for (auto *action : actions()) {
+            if (auto *button = qobject_cast<QToolButton *>(widgetForAction(action)))
+                button->setFixedSize(buttonWidth, height);
+        }
     }
 };
 
@@ -103,8 +115,11 @@ QIcon svgIcon(const QString &drawing, int size)
 
 QIcon symbol(const char *path, int size)
 {
-    return svgIcon(QStringLiteral("<path fill='none' stroke='%1' d='%2'/>")
-                   .arg(UiScale::isDark() ? "#c4ccd5" : "#344355", path), size);
+    const auto line = QStringLiteral("<path fill='none' stroke='%1' d='%2'/>");
+    const bool dark = UiScale::isDark();
+    auto icon = svgIcon(line.arg(dark ? "#c4ccd5" : "#40536a", path), size);
+    icon.addPixmap(svgPixmap(line.arg(dark ? "#92c4ff" : "#105ca9", path), size), QIcon::Normal, QIcon::On);
+    return icon;
 }
 
 void icon(QAction *action, const char *path, int size = toolIconSize)
@@ -123,8 +138,8 @@ void panelIcon(QAction *action, const char *path)
             return svgPixmap(QStringLiteral("<path fill='none' stroke='%1' d='%2'/>")
                            .arg(color, path), size);
         };
-        QIcon result(glyph(dark ? "#858d9c" : "#75808e"));
-        result.addPixmap(glyph(dark ? "#c2c9d5" : "#46576b"), QIcon::Normal, QIcon::On);
+        QIcon result(glyph(dark ? "#98a5b7" : "#64748a"));
+        result.addPixmap(glyph(dark ? "#92c4ff" : "#175ea5"), QIcon::Normal, QIcon::On);
         const auto hover = glyph(dark ? "#f0f3f8" : "#142b49");
         for (auto state : {QIcon::On, QIcon::Off})
             result.addPixmap(hover, QIcon::Active, state);
@@ -250,7 +265,7 @@ void MainWindow::createAppearanceControls()
                 widget->setVisible(visible);
                 if (visible && qobject_cast<QDockWidget *>(widget)) widget->raise();
             }
-            if (widget == structure3DDock && visible) updateStructure3DView();
+            if (widget == structure3DDock && visible) structureRefresh->start(0);
             if (widget == customStatusBar) {
                 statusBar()->setVisible(visible);
                 QSignalBlocker block(toggleStatusBarAction);
@@ -378,7 +393,7 @@ void MainWindow::createAppearanceControls()
             circuitSchematicDock->setWindowTitle(title);
             if (circuitSchematicFloatWindow) circuitSchematicFloatWindow->setWindowTitle(title);
         }
-        customStatusBar->setCanvasScale(view->transform().m11());
+        customStatusBar->setCanvasScale(view->transform().m11(), view->minimumCanvasScale());
         // Recompute compact toolbar labels and widths after the phase names have changed.
         refreshWorkspaceStyle();
     });
@@ -475,8 +490,9 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
     const int toolbarScale = controlScale(size(), scale);
     const QSize previousSize(workspaceWidth, workspaceHeight);
     const int previousToolbarScale = controlScale(previousSize, workspaceScale);
+    const bool compact = compactControls(size(), scale);
     const bool rescaled = refreshStyle || zoom != workspaceZoom || scale != workspaceScale
-                          || toolbarScale != previousToolbarScale || compactControls(size()) != compactControls(previousSize);
+                          || toolbarScale != previousToolbarScale || compact != compactControls(previousSize, workspaceScale);
     const int previousToolbarRoom = workspaceWidth * 100 / qMax(80, previousToolbarScale);
     workspaceWidth = width();
     workspaceHeight = height();
@@ -489,7 +505,7 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
     const auto tile = [libraryScale](int value) { return UiScale::px(value, libraryScale); };
     if (rescaled) {
         auto *activity = findChild<QToolBar *>("activityBar");
-        if (activity) static_cast<ActivityBar *>(activity)->fitButtons();
+        if (activity) static_cast<ActivityBar *>(activity)->setControlScale(toolbarScale, compact);
         for (auto *button : buttonGroup->buttons()) {
             const int side = qMax(16, tile(22));
             button->setIconSize(QSize(side, side));
@@ -541,13 +557,11 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
                     workspaceTool->insertActions(action, layers);
         }
     }
-    const bool compact = toolbarRoom < 1450 || compactControls(size());
     const bool dense = toolbarRoom < 900 || width() < 800;
     const bool narrow = width() < 560;
     const bool shortLayer = width() < 720;
     const bool toolbarChanged = minimalChanged || shortLayer != layerComboBox->property("shortLayer").toBool()
                              || narrow != (previousSize.width() < 560)
-                             || (toolbarRoom < 1450) != (previousToolbarRoom < 1450)
                              || dense != (previousToolbarRoom < 900 || previousSize.width() < 800);
     if (rescaled || toolbarChanged) {
         const auto px = [toolbarScale](int value) { return UiScale::px(value, toolbarScale); };
@@ -600,11 +614,12 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
         const auto text = UiScale::workspaceFont(scale);
         const auto toolText = UiScale::workspaceFont(toolbarScale);
         const auto tileText = UiScale::libraryFont(scale);
+        const auto statusText = UiScale::statusFont(scale);
         setFont(text);
         view->setFont(UiScale::uiFont(scale));
         toolBox->setFont(toolText);
         workspaceTool->setFont(toolText);
-        customStatusBar->setFont(text);
+        customStatusBar->setFont(statusText);
         // A stylesheet can block parent font inheritance. Only resize this
         // workspace's controls, leaving separate dialogs and scene text alone.
         const auto menuStyle = (scale < zoom || scale < 100) ? UiScale::style(
@@ -620,15 +635,22 @@ void MainWindow::adaptWorkspace(bool refreshStyle)
                 continue;
             }
             if (control->window() != window()) continue;
+            if (customStatusBar->isAncestorOf(control)) {
+                control->setFont(statusText);
+                continue;
+            }
             if (tilePage && tilePage->isAncestorOf(control)) {
                 control->setFont(tileText);
                 continue;
             }
             if (qobject_cast<QAbstractButton *>(control) || qobject_cast<QLabel *>(control)
                 || qobject_cast<QComboBox *>(control) || qobject_cast<QLineEdit *>(control)
-                || qobject_cast<QTabBar *>(control) || qobject_cast<QAbstractItemView *>(control))
+                || qobject_cast<QTabBar *>(control) || qobject_cast<QAbstractItemView *>(control)) {
                 control->setFont(workspaceTool->isAncestorOf(control) || toolBox->isAncestorOf(control)
                                      ? toolText : text);
+                if (auto *combo = qobject_cast<QComboBox *>(control))
+                    combo->view()->setFont(control->font());
+            }
         }
         // LibraryTile includes 3 px above and below the icon and label.
         // At high zoom the application stylesheet increases that padding.

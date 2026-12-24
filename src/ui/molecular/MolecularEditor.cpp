@@ -9,6 +9,7 @@
 #include "ui/widgets/AlgorithmReferencesDialog.h"
 #include "ui/widgets/ContactUsDialog.h"
 #include "ui/widgets/PreferencesDialog.h"
+#include "ui/widgets/PreviewSelector.h"
 #include "ui/widgets/UpdateDialog.h"
 #include "ui/widgets/waveformwindow.h"
 #include <QActionGroup>
@@ -296,11 +297,10 @@ void MolecularEditor::buildPanels()
     status->setObjectName("molecularStatus");
     status->setTextFormat(Qt::PlainText);
     status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    status->setStyleSheet("color:white; padding: 2px 9px;");
     statusBar()->addWidget(status, 1);
     statusBar()->setSizeGripEnabled(false);
     zoom = new QLabel("100%");
-    zoom->setStyleSheet("color:white; padding: 2px 9px;");
+    zoom->setObjectName("molecularZoom");
     statusBar()->addPermanentWidget(zoom);
 }
 
@@ -412,6 +412,7 @@ void MolecularEditor::buildActions()
     edit->addActions({undo, redo});
     remove = edit->addAction(tr("Delete Cell"), this, &MolecularEditor::removeSelected, QKeySequence::Delete);
     auto *view = menuBar()->addMenu(tr("&View"));
+    connect(new PreviewSelector(tabs, view), &PreviewSelector::modeSelected, canvas, &MolecularCanvas::setPreviewMode);
     auto *grid = view->addAction(tr("Grid"), canvas, &MolecularCanvas::setGrid);
     grid->setCheckable(true);
     grid->setChecked(true);
@@ -608,6 +609,7 @@ void MolecularEditor::updateWorkspaceFont()
     const auto scale = UiScale::workspacePercent(size());
     const auto text = UiScale::workspaceFont(scale);
     const auto library = UiScale::libraryFont(scale);
+    const auto statusText = UiScale::statusFont(scale);
     const auto *tilePage = families->parentWidget();
     setFont(text);
     canvas->setFont(UiScale::uiFont(scale));
@@ -616,14 +618,17 @@ void MolecularEditor::updateWorkspaceFont()
         if (qobject_cast<QMenu *>(widget) && widget->parentWidget() &&
             widget->parentWidget()->window() == window())
             widget->setFont(text);
+        else if (widget == status || widget == zoom)
+            widget->setFont(statusText);
         else if (widget->window() == window() &&
                  (qobject_cast<QAbstractButton *>(widget) || qobject_cast<QLabel *>(widget) ||
                   qobject_cast<QAbstractItemView *>(widget) || qobject_cast<QComboBox *>(widget) ||
                   qobject_cast<QTabBar *>(widget)))
             widget->setFont(tilePage->isAncestorOf(widget) ? library : text);
     }
-    // The combo box popup lives in a separate window.
+    // Combo box popups live in separate windows.
     orientations->view()->setFont(library);
+    cellSide->view()->setFont(text);
 
     // Let the splitter reclaim space on a small screen. These are preferred
     // widths, so changing the font never raises the minimum window size.

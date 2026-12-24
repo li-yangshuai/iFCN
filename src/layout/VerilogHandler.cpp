@@ -25,7 +25,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QThread>
-#include <layout/algorithms/phase_codec.h>
+#include <layout/algorithms/fixedPhaseCodec.h>
 #include <layout/algorithms/adaptiveGrid.h>
 #include <layout/algorithms/irregularLayout.h>
 #include <layout/algorithms/multiAgentLayout.h>
@@ -63,6 +63,7 @@ struct HeuristicLayoutResult {
     std::map<unsigned int, fcngraph::position> nodePositions;
     std::map<std::pair<unsigned int, unsigned int>, std::vector<fcngraph::position>> routes;
     std::map<fcngraph::position, int> posPhase;
+    fcngraph::position patternOffset{};
     LayoutBounds usedBounds;
     int inputNum = 0;
     int gateNum = 0;
@@ -550,10 +551,10 @@ HeuristicLayoutResult runHeuristicLayoutSearch(
     fcngraph::GridChessboard grid(request.scheme, {0, 0}, {4, 4});
     grid.setPatternOffset(offset.first, offset.second);
     result.posPhase = buildClockPhaseMapForBounds(grid, result.usedBounds);
+    result.patternOffset = offset;
     result.gridMetadata = {
         {"grid mode", request.automaticGrid ? "Automatic" : "Manual"},
         {"search grid", QString("%1 x %2").arg(size.first).arg(size.second)},
-        {"pattern offset", QString("%1,%2").arg(offset.first).arg(offset.second)},
         {"grid trials", QString::number(attempts)}
     };
     result.statusMessage = QObject::tr("%1 · Search grid %2 × %3 · Used %4 × %5 · Offset (%6, %7) · %8 trials · %9 s")
@@ -724,7 +725,8 @@ VerilogHandler::VerilogHandler(MainWindow *parent)
 
 void VerilogHandler::runLayout(const QString &filePath, const LayoutOptions &options)
 {
-    if (filePath.isEmpty() || graphSearch || heuristicLayoutRunning || sequentialLayoutRunning) return;
+    if (filePath.isEmpty() || graphSearch || heuristicLayoutRunning || sequentialLayoutRunning
+        || largeWaveRunning) return;
     emit layoutInputReady(filePath, false);
     switch (options.method) {
     case LayoutMethod::RegisterCut:
@@ -754,8 +756,10 @@ void VerilogHandler::runLayout(const QString &filePath, const LayoutOptions &opt
         break;
     }
     case LayoutMethod::Fixed2DDWave:
-    case LayoutMethod::MaxCompaction2DDWave:
         runNormalGraphDrawLayoutForFile(filePath, options);
+        break;
+    case LayoutMethod::Large2DDWave:
+        runLarge2DDWave(filePath);
         break;
     case LayoutMethod::Heuristic:
         runHeuristicLayoutForFile(filePath, options);
@@ -802,6 +806,78 @@ bool VerilogHandler::configureFixedClockProcess(QProcess &process)
     return true;
 }
 
+void VerilogHandler::runLarge2DDWave(const QString &filePath)
+{
+    const auto method = LayoutMethods::title(LayoutMethod::Large2DDWave);
+    const QFileInfo source(filePath);
+    const auto stem = source.completeBaseName() + QStringLiteral("_large_2ddwave");
+    const QDir output(layoutOutputBase(source).filePath(stem));
+    auto *process = new QProcess(this);
+    if (!configureFixedClockProcess(*process)) {
+        process->deleteLater();
+        emit operationFailed(tr("%1 backend not found. Check IFCN_LAYOUT_ROOT.").arg(method));
+        return;
+    }
+    // The optimizer may run for minutes. Let the event loop service the
+    // workspace and tray without polling or recursively processing events.
+    process->setArguments({"-u", "src/algorithm/main/large_2ddwave.py",
+                           "--benchmark", source.absoluteFilePath(),
+                           "--output-dir", output.absolutePath()});
+    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
+        while (process->canReadLine()) {
+            const auto line = process->readLine().trimmed();
+            if (line == "IFCN_STAGE optimize")
+                emit operationProgress(tr("Optimizing track order and crossings"), -1, 0);
+            else if (line == "IFCN_STAGE validate")
+                emit operationProgress(tr("Checking routes and clock timing"), -1, 0);
+            else if (line == "IFCN_STAGE map")
+                emit operationProgress(tr("Mapping the validated 2DDWave layout"), -1, 0);
+        }
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process, method](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        largeWaveRunning = false;
+        process->deleteLater();
+        emit operationFailed(tr("Cannot start the %1 Python backend with %2.")
+                                 .arg(method, QDir::toNativeSeparators(process->program())));
+    });
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, process, output, stem, method](int code, QProcess::ExitStatus status) {
+        process->deleteLater();
+        if (status != QProcess::NormalExit || code != 0) {
+            largeWaveRunning = false;
+            const auto message = processTail(QString::fromLocal8Bit(process->readAllStandardError()));
+            emit operationFailed(tr("%1 failed with exit code %2.%3%4")
+                                 .arg(method).arg(code).arg(message.isEmpty() ? QString() : QStringLiteral("\n"))
+                                 .arg(message));
+            return;
+        }
+        QFile report(output.filePath(stem + QStringLiteral("_summary.json")));
+        QJsonObject result;
+        if (report.open(QIODevice::ReadOnly))
+            result = QJsonDocument::fromJson(report.readAll()).object();
+        const auto path = output.filePath(stem + QStringLiteral(".ifcn"));
+        if (result.value("algorithm") != QStringLiteral("2ddwave_lgd_large")
+            || !result.value("layout_legal").toBool() || !result.value("input_sync_ok").toBool()
+            || result.value("repeat_crossings").toInt(-1) != 0
+            || !QFileInfo(path).isFile() || QFileInfo(path) != QFileInfo(result.value("ifcn").toString())) {
+            largeWaveRunning = false;
+            emit operationFailed(tr("%1 found no legal layout. Check routing and clock conflicts in %2.")
+                                 .arg(method, report.fileName()));
+            return;
+        }
+        const bool mapped = mainWindow->mapIfcnFile(path, false);
+        largeWaveRunning = false;
+        if (mapped)
+            emit operationFinished(tr("%1 layout loaded from %2").arg(method, QDir::toNativeSeparators(path)));
+        else
+            emit operationFailed(tr("%1 cell mapping failed for %2.").arg(method, path));
+    });
+    largeWaveRunning = true;
+    emit operationStarted(method, tr("Planning %1 on synchronized 2DDWave tracks").arg(source.fileName()));
+    process->start();
+}
+
 void VerilogHandler::runNormalGraphDrawLayoutForFile(const QString &filePath,
                                                       const LayoutOptions &options)
 {
@@ -814,9 +890,7 @@ void VerilogHandler::runNormalGraphDrawLayoutForFile(const QString &filePath,
     const QString rootPath = process.workingDirectory();
     const QFileInfo sourceInfo(filePath);
     const QDir sourceDir = layoutOutputBase(sourceInfo);
-    const bool maximize = options.method == LayoutMethod::MaxCompaction2DDWave;
-    const QString outputStem = sourceInfo.completeBaseName() +
-        (maximize ? QStringLiteral("_max_compaction") : QStringLiteral("_normal_graph_draw"));
+    const QString outputStem = sourceInfo.completeBaseName() + QStringLiteral("_normal_graph_draw");
     const QString outputDirPath = sourceDir.filePath(outputStem);
     if (!QDir().mkpath(outputDirPath)) {
         emit operationFailed(tr("Cannot create the %1 output directory at %2.")
@@ -829,7 +903,6 @@ void VerilogHandler::runNormalGraphDrawLayoutForFile(const QString &filePath,
     arguments << scriptPath
               << QStringLiteral("--benchmark") << filePath
               << QStringLiteral("--output-dir") << outputDirPath;
-    if (maximize) arguments << QStringLiteral("--max-compaction");
     if (!options.generateVisualizations) {
         arguments << QStringLiteral("--skip-figures");
     }
@@ -838,9 +911,7 @@ void VerilogHandler::runNormalGraphDrawLayoutForFile(const QString &filePath,
         arguments << QStringLiteral("--skip-stage-snapshots");
     }
 
-    emit operationStarted(LayoutMethods::title(options.method),
-                          maximize ? tr("Compacting %1 with relaxed input timing").arg(sourceInfo.fileName())
-                                   : tr("Routing %1 on the four-phase template").arg(sourceInfo.fileName()));
+    emit operationStarted(method, tr("Routing %1 on the four-phase template").arg(sourceInfo.fileName()));
     process.setArguments(arguments);
     QCoreApplication::processEvents();
 
@@ -893,10 +964,8 @@ void VerilogHandler::runNormalGraphDrawLayoutForFile(const QString &filePath,
     }
     const auto result = QJsonDocument::fromJson(summary.readAll()).object();
     const QString ifcnPath = result.value("ifcn").toString();
-    const bool usable = maximize
-        ? result.value("max_compaction").toBool() && result.value("geometry_legal").toBool()
-            && result.value("input_sync_ok").isBool()
-        : result.value("layout_legal").toBool();
+    const bool usable = result.value("layout_legal").toBool() && result.value("input_sync_ok").toBool()
+        && !result.value("max_compaction").toBool();
     if (!usable || !QFileInfo(ifcnPath).isFile()) {
         emit operationFailed(tr("%1 found no legal layout. Check routing and clock conflicts in %2.")
                              .arg(method, summary.fileName()));
@@ -906,14 +975,8 @@ void VerilogHandler::runNormalGraphDrawLayoutForFile(const QString &filePath,
         emit operationFailed(tr("%1 cell mapping failed for %2.").arg(method, ifcnPath));
         return;
     }
-    if (maximize) {
-        emit operationFinished(result.value("input_sync_ok").toBool()
-            ? tr("%1 loaded. Inputs aligned. Physical simulation not run.").arg(method)
-            : tr("%1 inputs are misaligned. Geometry preview only. Physical simulation not run.").arg(method));
-    } else {
-        emit operationFinished(tr("%1 layout loaded from %2")
-                               .arg(method, QDir::toNativeSeparators(ifcnPath)));
-    }
+    emit operationFinished(tr("%1 layout loaded from %2")
+                           .arg(method, QDir::toNativeSeparators(ifcnPath)));
 }
 
 void VerilogHandler::runHeuristicLayoutForFile(const QString &filePath, const LayoutOptions &options)
@@ -1011,7 +1074,8 @@ void VerilogHandler::runHeuristicLayoutForFile(const QString &filePath, const La
                                                              requestPtr->clockSchemeStr,
                                                              layoutTag,
                                                              layoutTag + QStringLiteral(".ifcn"),
-                                                             result->gridMetadata);
+                                                             result->gridMetadata,
+                                                             result->patternOffset);
             if (ifcnPath.isEmpty()) {
                 const QString message = QObject::tr("Heuristic P&R generated a layout, but failed to save .ifcn.");
                 emit self->operationFailed(message);
@@ -2165,7 +2229,8 @@ QString VerilogHandler::saveGateLevelIfcn(
     const QString &clockScheme,
     const QString &outputDirSuffix,
     const QString &outputFileSuffix,
-    const QMap<QString, QString> &gridMetadata)
+    const QMap<QString, QString> &gridMetadata,
+    position patternOffset)
 {
     const int blockSize = 4;
     const QFileInfo sourceInfo(sourceFilePath);
@@ -2244,15 +2309,6 @@ QString VerilogHandler::saveGateLevelIfcn(
         }
     }
 
-    std::map<position, int> normalizedPosPhase;
-    for (const auto &entry : posPhase) {
-        if (entry.first.first < originX || entry.first.first > maxX ||
-            entry.first.second < originY || entry.first.second > maxY) {
-            continue;
-        }
-        normalizedPosPhase[normalizePos(entry.first)] = entry.second;
-    }
-
     QSaveFile file(outputPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         mainWindow->printToStatusBar("Failed to save .ifcn: " + QDir::toNativeSeparators(outputPath));
@@ -2267,6 +2323,9 @@ QString VerilogHandler::saveGateLevelIfcn(
     out << "#gate level placement and routing infomation\n";
     out << "#algorithm: " << label << "\n";
     out << "#clock scheme: " << clockScheme << "\n";
+    const auto fixedScheme = FixedClock::scheme(clockScheme);
+    if (fixedScheme)
+        out << "#pattern offset: " << patternOffset.first << "," << patternOffset.second << "\n";
     for (auto it = gridMetadata.cbegin(); it != gridMetadata.cend(); ++it)
         out << "#" << it.key() << ": " << it.value() << "\n";
     out << "#gates number: " << gateNum << "\n";
@@ -2327,23 +2386,31 @@ QString VerilogHandler::saveGateLevelIfcn(
     out << "#paths info\n";
 
     out << "#phase map\n";
-    out << "#phase codec: phase_count=" << phaseCount
-        << ", block_size=" << blockSize
-        << ", encoding=packed_hex_2bit_row_major\n";
-    out << "### tile(x,y) : packed_hex for a "
-        << blockSize << "x" << blockSize << " phase block ###\n";
-
     try {
-        const auto encodedTiles = fcngraph::phase_codec::encodePhaseMapToTiles(
-            normalizedPosPhase,
-            phaseCount,
-            blockSize,
-            normalizedWidth,
-            normalizedHeight
-        );
-        for (const auto &tile : encodedTiles) {
-            out << "tile(" << tile.tileX << "," << tile.tileY << "):0x"
-                << QString::fromStdString(tile.hex) << ";\n";
+        // Heuristic layouts supply every point in the crop. Do not fill
+        // holes or overwrite local phase edits with a nominal template.
+        std::optional<std::string> periodic;
+        if (fixedScheme && posPhase.size() == quint64(normalizedWidth) * normalizedHeight) {
+            periodic = fcngraph::phase_codec::encodeFixedClockTemplate(
+                posPhase, *fixedScheme, phaseCount, patternOffset, {originX, originY});
+        }
+        if (periodic) {
+            out << QString::fromStdString(*periodic);
+        } else {
+            out << "#phase codec: phase_count=" << phaseCount
+                << ", block_size=" << blockSize
+                << ", encoding=packed_hex_2bit_row_major\n";
+            out << "### tile(x,y) : packed_hex for a "
+                << blockSize << "x" << blockSize << " phase block ###\n";
+            std::map<position, int> normalizedPosPhase;
+            for (const auto &[pos, phase] : posPhase)
+                normalizedPosPhase.emplace(normalizePos(pos), phase);
+            const auto encodedTiles = fcngraph::phase_codec::encodePhaseMapToTiles(
+                normalizedPosPhase, phaseCount, blockSize, normalizedWidth, normalizedHeight);
+            for (const auto &tile : encodedTiles) {
+                out << "tile(" << tile.tileX << "," << tile.tileY << "):0x"
+                    << QString::fromStdString(tile.hex) << ";\n";
+            }
         }
     } catch (const std::exception &ex) {
         mainWindow->printToStatusBar(QString("Failed to encode phase map: %1").arg(ex.what()));

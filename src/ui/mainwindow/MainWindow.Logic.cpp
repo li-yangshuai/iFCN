@@ -153,7 +153,7 @@ bool MainWindow::mapIfcnFile(const QString &fileName,
     clearAnalysisResults();
     setCurrentFile(fileName);
     QCADView::rememberDesign(fileName);
-    setDirty(true);
+    setDirty(!gateLevelMapping->overviewOnly());
     resetUndoHistory();
     if (showStatusMessage) {
         customStatusBar->addMessage(tr("Mapped %1").arg(fileName));
@@ -761,6 +761,11 @@ bool MainWindow::saveLayout()
 
 bool MainWindow::slotSaveAs()
 {
+    if (isGatePreview()) {
+        if (editingSource()) return saveVerilogSource(true);
+        printToStatusBar(tr("Only the gate-level preview is available for this large layout. Individual cells are not loaded."));
+        return false;
+    }
     if (curFile.isEmpty() && !isWindowModified() && !currentCanvasHasItemsOrData() &&
         (!verilogSourceFilePath.isEmpty() || !verilogSourceEditor->document()->isEmpty()))
         return saveVerilogSource(true);

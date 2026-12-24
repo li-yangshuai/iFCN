@@ -47,9 +47,11 @@ void checkFamily(QWidget *parent, QTabBar *family, bool sequential)
     assert(LayoutMethods::combinational.size() == 5 && LayoutMethods::sequential.size() == 2);
     const std::array<LayoutMethod, 5> publicationOrder = {
         LayoutMethod::Heuristic, LayoutMethod::Irregular, LayoutMethod::Fixed2DDWave,
-        LayoutMethod::MaxCompaction2DDWave, LayoutMethod::MultiAgent
+        LayoutMethod::Large2DDWave, LayoutMethod::MultiAgent
     };
     assert(LayoutMethods::combinational == publicationOrder);
+    for (auto *button : parent->findChildren<QPushButton *>())
+        assert(button->accessibleName() != "2DDWave-LGD Max");
     for (auto method : LayoutMethods::combinational) {
         auto *choice = methodButton(parent, method);
         assert(choice && choice->isVisible() == !sequential);
@@ -201,17 +203,27 @@ void checkOptions()
     }
     const auto fixed = dialog.options();
     assert(fixed.generateLatex && !fixed.generateVisualizations && !fixed.generateStageSnapshots);
-    methodButton(&dialog, LayoutMethod::MaxCompaction2DDWave)->click();
-    assert(dialog.options().method == LayoutMethod::MaxCompaction2DDWave);
-    assert(dialog.findChild<QLabel *>("heading")->text() == "2DDWave-LGD Max");
-    assert(dialog.findChild<QLabel *>("description")->text().contains("No physical simulation"));
-    assert(dialog.findChild<QLabel *>("backendStatus")->isVisible() && !run->isEnabled());
-    for (auto *box : exports) assert(box->isVisible());
-    assert(dialog.options().generateLatex);
     auto *family = dialog.findChild<QTabBar *>("circuitFamily");
     family->setCurrentIndex(1);
     family->setCurrentIndex(0);
-    assert(dialog.options().method == LayoutMethod::MaxCompaction2DDWave && !run->isEnabled());
+    assert(dialog.options().method == LayoutMethod::Fixed2DDWave);
+    assert(dialog.findChild<QLabel *>("heading")->text() == "2DDWave-LGD");
+    assert(dialog.findChild<QLabel *>("backendStatus")->isVisible() && !run->isEnabled());
+    for (auto *box : exports) assert(box->isVisible());
+    assert(dialog.options().generateLatex);
+    methodButton(&dialog, LayoutMethod::Large2DDWave)->click();
+    assert(dialog.options().method == LayoutMethod::Large2DDWave);
+    assert(dialog.findChild<QLabel *>("heading")->text() == "2DDWave-LGD Large");
+    assert(dialog.findChild<QLabel *>("description")->text().contains("at most once"));
+    assert(!dialog.findChild<QLabel *>("backendStatus")->isVisible());
+    assert(dialog.findChild<QLabel *>("largeBackendStatus")->isVisible() && !run->isEnabled());
+    assert(!dialog.findChild<QLabel *>("exportHeading")->isVisible());
+    for (auto *box : exports) assert(!box->isVisible());
+    assert(!dialog.options().generateLatex);
+    methodButton(&dialog, LayoutMethod::Fixed2DDWave)->click();
+    assert(dialog.options().generateLatex);
+    assert(dialog.findChild<QLabel *>("backendStatus")->isVisible() && !run->isEnabled());
+    for (auto *box : exports) assert(box->isVisible());
     methodButton(&dialog, LayoutMethod::MultiAgent)->click();
     assert(dialog.options().method == LayoutMethod::MultiAgent);
     assert(run->isEnabled());
@@ -298,6 +310,60 @@ void checkSequentialOptions()
     assert(dialog.options().statePairs.isEmpty() && run->isEnabled());
 }
 
+void checkBackendIsolation()
+{
+    // Use this executable as a probe that has only the Large runtime.
+    qputenv("IFCN_LAYOUT_PYTHON", QApplication::applicationFilePath().toLocal8Bit());
+    LayoutOptions options;
+    options.method = LayoutMethod::Fixed2DDWave;
+    LayoutDialog dialog(options, true, "source.v");
+    methodButton(&dialog, LayoutMethod::Large2DDWave)->click();
+    auto *run = dialog.findChild<QPushButton *>("runLayout");
+    const auto probes = dialog.findChildren<QProcess *>();
+    assert(probes.size() == 2);
+    for (auto *probe : probes)
+        if (probe->state() != QProcess::NotRunning) probe->waitForFinished(3000);
+    assert(run->isEnabled());
+    methodButton(&dialog, LayoutMethod::Fixed2DDWave)->click();
+    assert(!run->isEnabled());
+    methodButton(&dialog, LayoutMethod::Large2DDWave)->click();
+    assert(run->isEnabled() && dialog.findChildren<QProcess *>().size() == 2);
+}
+
+void captureLayouts(const QDir &output)
+{
+    assert(output.mkpath("."));
+    qApp->setStyle("Fusion");
+    UiScale::initialize();
+    UiScale::settings().remove("recent/designs");
+    const QFileInfo source(qEnvironmentVariable("IFCN_UI_SCREENSHOT_INPUT"));
+    for (const QString &lang : {QStringLiteral("en"), QStringLiteral("zh_CN")}) {
+        UiScale::setLanguage(lang);
+        const auto suffix = lang == "en" ? QStringLiteral(".png") : QStringLiteral("-zh.png");
+        TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
+        host.resize(1500, 900);
+        host.show();
+        QApplication::processEvents();
+        assert(host.grab().save(output.filePath("start" + suffix)));
+        LayoutOptions options;
+        options.method = LayoutMethod::Large2DDWave;
+        LayoutDialog dialog(options, source.isFile(), source.filePath(), &host);
+        dialog.resize(924, 616);
+        dialog.show();
+        if (auto *probe = dialog.findChild<QProcess *>()) probe->waitForFinished(15000);
+        QApplication::processEvents();
+        assert(dialog.grab().save(output.filePath("large" + suffix)));
+        if (lang == "en") {
+            methodButton(&dialog, LayoutMethod::Heuristic)->click();
+            for (auto *button : dialog.findChildren<QToolButton *>())
+                if (button->text() == "2DDWave") button->click();
+            QApplication::processEvents();
+            assert(dialog.findChild<QLabel *>("lgdShortcut")->isVisible());
+            assert(dialog.grab().save(output.filePath("2ddwave-selection.png")));
+        }
+    }
+}
+
 template<typename Launch>
 void checkLaunch(LayoutMethod method, bool canRun, Launch launch)
 {
@@ -327,8 +393,8 @@ void checkSourceAndLauncher(const QString &path)
     auto *editor = qobject_cast<MainWindow *>(tabs->currentWidget());
     auto *family = editor->view->findChild<QTabBar *>("startCircuitFamily");
     checkFamily(editor->view, family, false);
-    const QStringList scales{"≤ 30 nodes", "119 nodes*", "≤ 237 nodes", "≤ 237 nodes",
-                             "119 nodes*", "48 nodes*", "32 nodes*"};
+    const QStringList scales{"≤ 30 nodes", "119 nodes*", "≤ 237 nodes",
+                             "8201 nodes*", "119 nodes*", "48 nodes*", "32 nodes*"};
     for (size_t i = 0; i < LayoutMethods::all.size(); ++i) {
         auto *choice = methodButton(editor->view, LayoutMethods::all[i]);
         for (auto *id : {"methodHint", "methodLayout", "methodScale"}) {
@@ -350,8 +416,10 @@ void checkSourceAndLauncher(const QString &path)
     };
     checkOrder();
     auto *fixed = methodButton(editor->view, LayoutMethod::Fixed2DDWave);
-    auto *compact = methodButton(editor->view, LayoutMethod::MaxCompaction2DDWave);
-    auto *title = compact->findChild<QLabel *>("methodTitle");
+    auto *large = methodButton(editor->view, LayoutMethod::Large2DDWave);
+    assert(fixed->toolTip().contains("2DDWave-LGD Large"));
+    assert(large->toolTip().contains("8,255") && large->toolTip().contains("at most once"));
+    auto *title = large->findChild<QLabel *>("methodTitle");
     for (QSize size : {QSize(1366, 768), QSize(1024, 600), QSize(740, 520), QSize(1100, 720)}) {
         window.resize(size);
         QApplication::processEvents();
@@ -369,7 +437,7 @@ void checkSourceAndLauncher(const QString &path)
             }
         }
     }
-    checkLaunch(LayoutMethod::MaxCompaction2DDWave, false, [&] { compact->click(); });
+    checkLaunch(LayoutMethod::Large2DDWave, false, [&] { large->click(); });
     family->setCurrentIndex(1);
     QApplication::processEvents();
     checkFamily(editor->view, family, true);
@@ -415,7 +483,7 @@ void checkSourceAndLauncher(const QString &path)
     for (auto method : LayoutMethods::combinational) {
         auto *action = actions[index++];
         assert(action->text() == LayoutMethods::title(method));
-        if (method == LayoutMethod::MaxCompaction2DDWave)
+        if (method == LayoutMethod::Fixed2DDWave || method == LayoutMethod::Large2DDWave)
             checkLaunch(method, false, [&] { action->trigger(); });
     }
     assert(actions[index]->isSeparator() && actions[index]->text() == "Sequential");
@@ -448,10 +516,15 @@ void checkSourceAndLauncher(const QString &path)
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && QByteArray(argv[1]) == "-B" && QByteArray(argv[2]) == "-c") {
+        const QByteArray imports(argv[3]);
+        return imports.contains("solver_executable()") && !imports.contains("NormalGraphDraw") ? 0 : 1;
+    }
     QTemporaryDir dir;
     assert(dir.isValid());
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
     qputenv("IFCN_NONINTERACTIVE", "1");
+    const auto python = qgetenv("IFCN_LAYOUT_PYTHON");
     qputenv("IFCN_LAYOUT_PYTHON", dir.filePath("missing-python").toUtf8());
     QApplication app(argc, argv);
     app.setApplicationName("iFCN-layout-dialog-test");
@@ -469,4 +542,9 @@ int main(int argc, char **argv)
     checkOptions();
     checkSequentialOptions();
     checkSourceAndLauncher(dir.filePath("design.v"));
+    checkBackendIsolation();
+    if (const auto output = qEnvironmentVariable("IFCN_LAYOUT_SCREENSHOTS"); !output.isEmpty()) {
+        qputenv("IFCN_LAYOUT_PYTHON", python);
+        captureLayouts(QDir(output));
+    }
 }

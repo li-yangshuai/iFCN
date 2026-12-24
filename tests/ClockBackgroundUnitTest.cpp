@@ -1,5 +1,6 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/UiScale.h"
+#include "ui/items/QCAPalette.h"
 #include "ui/widgets/CircuitSchematicView.h"
 #include "layout/LayoutPaths.h"
 
@@ -8,7 +9,9 @@
 #include <QDockWidget>
 #include <QEventLoop>
 #include <QFile>
+#include <QGraphicsRectItem>
 #include <QGraphicsSceneMouseEvent>
+#include <QGraphicsSimpleTextItem>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QPainter>
@@ -133,6 +136,26 @@ void rightClickZone(QCADScene *scene, int x, std::optional<int> phase, const QSt
     assert(opened);
 }
 
+void checkRoutedClockPalette()
+{
+    CircuitSchematicView view;
+    // A node outside the supplied clock grid gets an unassigned zone.
+    view.setCircuit("clock palette", {{0, "A", "input", {4, 0}}}, {},
+                    {{{0, 0}, 0}, {{1, 0}, 1}, {{2, 0}, 2}, {{3, 0}, 3}});
+    QImage image(800, 180, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    view.scene()->render(&painter);
+    painter.end();
+    // Count solid fills rather than sampling a font- or DPI-dependent position.
+    QHash<QRgb, int> counts;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            ++counts[image.pixel(x, y)];
+    for (int phase = -1; phase < 4; ++phase)
+        assert(counts.value(qca_palette::zone(phase).rgb()) > 1000);
+}
+
 void checkLogicPreview(const QDir &benchmarks)
 {
     CircuitSchematicView view;
@@ -166,6 +189,59 @@ void checkLogicPreview(const QDir &benchmarks)
     assert(!view.previewSource("module partial;", true) && !available && view.scene()->items().isEmpty());
 }
 
+QString singlePhaseCode(const QTableWidget *table, int period)
+{
+    assert(table->rowCount() == 1 && table->columnCount() == 1 && table->item(0, 0));
+    const auto text = table->item(0, 0)->text();
+    assert(text.startsWith("0x") && text.count('\n') == period);
+    return text.section('\n', 0, 0);
+}
+
+void checkPeriodicPhaseCodes(MainWindow &window)
+{
+    // Both edges of this offset 2DDWave grid end in partial 4x4 blocks.
+    const auto wave = [](int period) {
+        QVector<QCADScene::ClockRegionRecord> regions;
+        for (int y = 0; y < 6; ++y)
+            for (int x = 0; x < 9; ++x)
+                regions.append({740 + x * 100, 240 + y * 100, (x + y) % period});
+        return regions;
+    };
+    auto regions = wave(4);
+    window.scene->restoreClockRegions(regions);
+    window.encodeClockPhasesAction->trigger();
+    auto *table = window.phaseCodecTable;
+    const auto code = singlePhaseCode(table, 4);
+    assert(code == "0xe4394e93");
+    window.phaseCodecShowAllButton->click();
+    int labels = 0;
+    bool fullGrid = false;
+    for (auto *item : window.scene->items()) {
+        if (auto *label = qgraphicsitem_cast<QGraphicsSimpleTextItem *>(item))
+            labels += label->text().contains(code);
+        if (auto *overlay = qgraphicsitem_cast<QGraphicsRectItem *>(item))
+            fullGrid |= overlay->rect() == QRectF(690, 190, 900, 600);
+    }
+    assert(labels == 1 && fullGrid);
+    window.phaseCodecShowAllButton->click();
+    QTemporaryDir output;
+    QFile svg(output.filePath("period.svg"));
+    assert(output.isValid() && window.exportStructure3DLayout(svg.fileName()) && svg.open(QIODevice::ReadOnly));
+    const auto data = svg.readAll();
+    assert(data.count("0x") == 1 && data.contains(code.toLatin1()));
+
+    rightClickZone(window.scene, 1540, 1, "setZonePhase2");
+    assert(table->rowCount() == 2 && table->columnCount() == 3);
+    assert(table->item(1, 2) && table->item(1, 2)->text().startsWith("0x00020000"));
+    rightClickZone(window.scene, 1540, 2, "setZonePhase1");
+    assert(singlePhaseCode(table, 4) == code);
+    regions.removeAt(4 * 9 + 4); // A missing zone must remain distinct from phase 0.
+    window.scene->restoreClockRegions(regions);
+    assert(table->rowCount() == 2 && table->columnCount() == 3);
+    window.scene->restoreClockRegions(wave(3));
+    assert(singlePhaseCode(table, 3) == "0x240912");
+}
+
 void checkPhaseCodes()
 {
     MainWindow window;
@@ -186,9 +262,7 @@ void checkPhaseCodes()
     const bool modified = window.isWindowModified();
     panel->click();
     auto *table = window.phaseCodecTable;
-    assert(table->rowCount() == 1 && table->columnCount() == 1);
-    assert(table->item(0, 0)->text().startsWith("0x"));
-    assert(table->item(0, 0)->text().count('\n') == 4);
+    singlePhaseCode(table, 4);
     table->cellClicked(0, 0);
     window.phaseCodecCancelButton->click();
     assert(!table->rowCount() && window.scene->clockRegions().size() == 2);
@@ -202,6 +276,7 @@ void checkPhaseCodes()
     shorten->click();
     assert(!shorten->isChecked()); // No wires to contract on this empty canvas.
     assert(window.isWindowModified() == modified);
+    checkPeriodicPhaseCodes(window);
 }
 
 void checkGridControls(bool mapped, bool useOverlay)
@@ -475,6 +550,18 @@ void checkBackground(MainWindow &window, const LayoutOptions &options, CLOCK_SCH
     assert(mapping && mapping->metadata.value("clock scheme") == options.clockScheme);
     const auto &metadata = mapping->metadata;
     auto *table = window.layoutInfoTable;
+    auto nodes = table->findItems("Nodes", Qt::MatchExactly);
+    auto gates = table->findItems("Gates", Qt::MatchExactly);
+    assert(nodes.size() == 1 && nodes.first()->row() <= 2);
+    assert(gates.size() == 1 && gates.first()->row() == nodes.first()->row() + 1);
+    assert(table->item(nodes.first()->row(), 1)->text().toInt() == mapping->nodes.size());
+    int logicCount = 0;
+    for (const auto &node : mapping->nodes)
+        if (node.type == "and" || node.type == "or" || node.type == "not" || node.type == "maj")
+            ++logicCount;
+    assert(logicCount > 0 && logicCount < mapping->nodes.size());
+    assert(table->item(gates.first()->row(), 1)->text().toInt() == logicCount);
+    assert(table->findItems("Clock matrix", Qt::MatchExactly).size() == (mapping->clockPeriodSize() ? 1 : 0));
     int row = 0;
     while (row < table->rowCount() && table->item(row, 0)->text() != "Clock scheme") ++row;
     assert(row < table->rowCount() && table->item(row, 1)->text() == options.clockScheme);
@@ -545,6 +632,7 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setApplicationName("iFCN-clock-background-test");
     checkManualPlacement();
+    checkRoutedClockPalette();
     checkPhaseCodes();
     checkGridControls(false, false);
     checkGridControls(true, true);
@@ -590,12 +678,21 @@ int main(int argc, char **argv)
         const auto contents = packed.readAll();
         const auto marker = contents.indexOf("#phase map");
         assert(marker > 0);
+        assert(contents.contains("encoding=periodic_hex_2bit_row_major"));
+        assert(contents.count("\ntile(") == 1 && contents.contains("\ntile(0,0):0x"));
+        assert(window.findChild<GateLevelMapping *>()->clockPeriodSize() == 4);
+        // Even a 3x5 crop must display the full period stored in the file.
+        window.encodeClockPhasesAction->trigger();
+        const auto code = singlePhaseCode(window.phaseCodecTable, 4);
+        assert(contents.contains("\ntile(0,0):" + code.toLatin1() + ";"));
+        window.phaseCodecCancelButton->click();
         QFile legacy(dir.filePath("legacy.ifcn"));
         assert(legacy.open(QIODevice::WriteOnly));
         assert(legacy.write(contents.left(marker)) == marker);
         legacy.close();
         clockGrid->setChecked(false);
         assert(window.mapIfcnFile(legacy.fileName(), false));
+        assert(window.findChild<GateLevelMapping *>()->clockPeriodSize() == 0);
         assert(clockGrid->isChecked());
         checkBackground(window, options, scheme);
     };

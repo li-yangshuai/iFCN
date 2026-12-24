@@ -114,11 +114,6 @@ bool DesktopTray::eventFilter(QObject *watched, QEvent *event)
     }
     host->hide();
     trayCheck->start(5000);
-    if (!notified) {
-        notified = true;
-        icon->showMessage("iFCN", t("iFCN is still running. Use the tray icon to reopen or quit.",
-                                    "iFCN 正在后台运行。可通过托盘图标重新打开或退出。"));
-    }
     return true;
 }
 

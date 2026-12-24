@@ -36,7 +36,8 @@ class QCADCellItem : public QGraphicsItem, public QCACell
 
         QPixmap image(int _clockIdx);
         void drawNormalCell(QPainter* painter, QColor _color);
-        void drawFixedCell(QPainter* painter, std::string _fixed);
+        static void drawFixedCell(QPainter *painter, const QRectF &body, CellType type,
+                                  const QCACell *model = nullptr, bool selected = false);
         void drawHoleCell(QPainter* painter, QColor _color);
         void drawCrossoverCell(QPainter* painter, QColor _color);
 

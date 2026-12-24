@@ -41,6 +41,7 @@ using namespace fcngraph;
 
 class TabbedMainWindow;
 class QTextStream;
+class QTimer;
 class CircuitSchematicView;
 class LayeredStructure3DView;
 class QDockWidget;
@@ -66,6 +67,7 @@ public:
         bool exportCellLevelLayout(const QString &outputPath);
         bool exportStructure3DLayout(const QString &outputPath);
         VerilogHandler *graphLayoutHandler() const { return verilogHandler; }
+        bool isGatePreview() const { return gateLevelMapping && gateLevelMapping->overviewOnly(); }
         void centerViewOnItems(bool fitToView = true);
         void beginSceneBatchUpdate();
         void endSceneBatchUpdate(bool recenter = true);
@@ -194,6 +196,7 @@ public:
         CircuitSchematicView *logicSchematicView = nullptr;
         QTabWidget *schematicTabs = nullptr;
         LayeredStructure3DView *structure3DView = nullptr;
+        QTimer *structureRefresh = nullptr;
         QPlainTextEdit *verilogSourceEditor = nullptr;
         QString verilogSourceFilePath;
 
@@ -416,6 +419,7 @@ private:
 
         QVector<PhaseCodecTilePreview> phaseCodecTiles;
         QPoint phaseCodecOriginGrid;
+        QSize phaseCodecRepeatGrid;
         int phaseCodecBlockSize = 4;
         bool phaseCodecPreviewActive = false;
         QVector<QGraphicsItem*> phaseCodecHighlightItems;
@@ -445,6 +449,8 @@ private:
                                const QCADScene::ClockRegionRecord &rhs) const;
         void ensureLayerExists(int layer);
         void addCellToScene(QCADCellItem *cellItem, int layerIndex);
+        const fcngraph::phase_codec::PhaseMatrix *mappedClockTemplate(
+            const QVector<QCADScene::ClockRegionRecord> &regions) const;
         int selectedPhaseCodecCount(const QVector<QCADScene::ClockRegionRecord> &regions) const;
         QPoint clockRegionGridCoord(const QCADScene::ClockRegionRecord &region) const;
         QRectF phaseCodecTileSceneRect(const PhaseCodecTilePreview &tile) const;

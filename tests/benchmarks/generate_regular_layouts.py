@@ -26,50 +26,17 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'src/layout/python'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ifcn.frontend import normalize_verilog
-from ifcn.layout_validation import dag_from_candidate, export_native_ifcn, validate_candidate
+from ifcn.layout_validation import (FIXED_CLOCK_PHASES as PHASES, dag_from_candidate,
+                                    export_native_ifcn, validate_candidate)
 from ifcn.verify_logic import verify_bytes
 from ifcn.verify_sat import verify_sat_bytes
 from benchmark_irregular_layout import (TIMEOUT_GRACE_SECONDS, command_result, qca_interface,
                                          read_json, sha256, write_json)
 
-PHASES = {
-    'USE': ((1, 2, 3, 4), (4, 3, 2, 1), (3, 4, 1, 2), (2, 1, 4, 3)),
-    'RES': ((4, 1, 2, 3), (1, 2, 1, 4), (2, 3, 4, 1), (1, 4, 3, 2)),
-    '2DDWave': ((1, 2, 3, 4), (2, 3, 4, 1), (3, 4, 1, 2), (4, 1, 2, 3)),
-}
 SAT_LOCK = threading.Lock()
 SCOPE = ('Source equivalence by truth table (up to 11 inputs) or SAT, routed geometry, global clock, '
          'unchanged fixed-phase template, native device mapping DRC, exact QCA terminal labels; '
          'physical waveform behavior is not certified.')
-
-
-def complete_fixed_clock_template(candidate, scheme):
-    """Preserve routed phases and fill only the unoccupied regular-clock tiles."""
-    dx, dy = candidate.get('offset_x', 0), candidate.get('offset_y', 0)
-    if any(type(value) is not int or not 0 <= value < 4 for value in (dx, dy)):
-        raise ValueError('Invalid fixed-clock template offset')
-
-    def phase_at(x, y):
-        return PHASES[scheme][(y + dy) % 4][(x + dx) % 4]
-
-    used = {(node['x'], node['y']) for node in candidate['nodes']}
-    used.update(tuple(point) for route in candidate['routes'] for point in route['path'])
-    if not used:
-        raise ValueError('Cannot export an empty fixed-clock layout')
-    phases = {}
-    for cell in candidate['cells']:
-        point = cell['x'], cell['y']
-        if cell['phase'] != phase_at(*point):
-            raise ValueError(f'Stored phase at {point} disagrees with the {scheme} clock template')
-        phases[point] = cell['phase']
-    if not used <= phases.keys():
-        raise ValueError('Fixed-clock candidate is missing an occupied tile phase')
-    for y in range(min(y for x, y in used), max(y for x, y in used) + 1):
-        for x in range(min(x for x, y in used), max(x for x, y in used) + 1):
-            phases.setdefault((x, y), phase_at(x, y))
-    return {**candidate, 'phase_map_scope': 'board',
-            'cells': [{'x': x, 'y': y, 'phase': phase}
-                      for (x, y), phase in sorted(phases.items())]}
 
 
 def fixed_worker(args):
@@ -166,7 +133,6 @@ def run_case(item, family, scheme, args, binaries, env):
         write_json(directory / 'drc.json', validation)
         if not validation['passed']:
             raise ValueError(f"Global validation failed: {validation['errors']}")
-        export_candidate = complete_fixed_clock_template(candidate, scheme)
         dag = dag_from_candidate(candidate, validation)
         write_json(directory / 'routed_dag.json', dag)
         if candidate.get('parsed_inputs', 0) > 11:
@@ -178,17 +144,10 @@ def run_case(item, family, scheme, args, binaries, env):
         write_json(directory / 'logic.json', logic)
         if logic['status'] != 'equivalent':
             raise ValueError(f'Source-DAG truth mismatch: {logic}')
-        width, height = export_native_ifcn(export_candidate, directory / 'layout.ifcn', family + '_' + scheme)
-        used = {(node['x'], node['y']) for node in candidate['nodes']}
-        used.update(tuple(point) for route in candidate['routes'] for point in route['path'])
-        # This legacy header is the template origin at the cropped top-left tile.
-        origin = (min(x for x, y in used) + candidate.get('offset_x', 0),
-                  min(y for x, y in used) + candidate.get('offset_y', 0))
         path = directory / 'layout.ifcn'
-        text = path.read_text().replace('#clock scheme: irregular', '#clock scheme: ' + scheme)
-        text += ('#fixed clock template original origin: ' + str(origin) + '\n'
-                 '#validation: source truth, global clock and native mapping DRC; physical waveform not characterized\n')
-        path.write_text(text)
+        width, height = export_native_ifcn(candidate, path, family + '_' + scheme, fixed_scheme=scheme)
+        with path.open('a') as f:
+            f.write('#validation: source truth, global clock and native mapping DRC; physical waveform not characterized\n')
         execution = command_result([binaries['ifcn_energy_analysis'], path,
                                     directory / 'mapped', '--qca-only'],
                                    directory, 'mapping', args.mapping_timeout, env)

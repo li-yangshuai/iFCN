@@ -1,10 +1,12 @@
 #include "QCADView.h"
 #include "QCADScene.h"
 #include "mapping/GateLevelMapping.h"
+#include "ui/widgets/PreviewSelector.h"
 
 #include <QPainter>
 #include <QPaintEvent>
 #include <QScopedValueRollback>
+#include <QVarLengthArray>
 #include <algorithm>
 #include <cmath>
 
@@ -14,6 +16,10 @@ using Key = QPair<int, int>;
 using Cell = QCADScene::FastCellRecord;
 constexpr int pitch = CLOCK_SCHEME_SIZE_5;
 constexpr int half = pitch / 2;
+constexpr qreal labelThreshold = 42;
+constexpr qreal laneOffset = .12;
+constexpr int typesPerLayer = 8;
+constexpr int sitesPerTile = 25;
 
 Key centerFor(const Cell &cell)
 {
@@ -29,7 +35,7 @@ int cellCode(const Cell &cell, Key center)
 {
     const int x = (cell.x - center.first) / GRID_SIZE + 2;
     const int y = (cell.y - center.second) / GRID_SIZE + 2;
-    return (cell.layer * 8 + int(cell.type)) * 25 + y * 5 + x;
+    return (cell.layer * typesPerLayer + int(cell.type)) * sitesPerTile + y * 5 + x;
 }
 
 struct Block {
@@ -50,6 +56,85 @@ QString routeLabel(const Logic &logic)
     return mask == (West | East) || mask == (North | South) ? "WIRE" : "TURN";
 }
 
+// The mapper may put two routes in one clock zone without either passing
+// over the other. A vertical stack is one wire changing layers.
+void resolveTracks(Logic &logic, const QVector<int> &footprint)
+{
+    quint32 main = 0, bridge = 0;
+    for (int code : footprint) {
+        const quint32 site = 1u << (code % sitesPerTile);
+        const int layer = code / sitesPerTile / typesPerLayer;
+        const auto type = CellType(code / sitesPerTile % typesPerLayer);
+        if (type == CellType::CrossoverCell) bridge |= site;
+        else if (layer == 0 && type != CellType::VerticalCell) main |= site;
+        logic.trackSites |= site;
+    }
+    if (main & bridge) {
+        logic.label = "CROSS";
+        logic.trackSites = 0;
+    }
+}
+
+// Draw the projected cell runs, leaving room at the edges for the same
+// direction markers as ordinary gates. Do not join both runs at the center.
+QPainterPath trackPath(const Logic &logic, const QRectF &box)
+{
+    const qreal step = box.width() * laneOffset;
+    const auto occupied = [&](QPoint p) { return logic.trackSites & (1u << (5 * p.y() + p.x())); };
+    // Center the two physical lanes on their shared edge. A single
+    // port uses the site nearest the middle of its edge.
+    struct Lead { QPoint site, dir, lane; };
+    QVarLengthArray<Lead, 4> leads;
+    QPointF center(2, 2);
+    for (const auto dir : {QPoint(-1, 0), QPoint(1, 0), QPoint(0, -1), QPoint(0, 1)}) {
+        const int port = side(dir);
+        if (!((logic.inputs | logic.outputs) & port)) continue;
+        const QPoint tangent(-dir.y(), dir.x());
+        const QPoint boundary = QPoint(2, 2) + dir * 2;
+        int low = 3, high = -3, nearest = 3;
+        for (int offset = -2; offset <= 2; ++offset) {
+            if (!occupied(boundary + tangent * offset)) continue;
+            low = qMin(low, offset);
+            high = qMax(high, offset);
+            if (std::abs(offset) < std::abs(nearest)) nearest = offset;
+        }
+        if (low > high) continue;
+        if ((logic.parallel & port) && low != high) {
+            const auto middle = boundary + QPointF(tangent) * ((low + high) / 2.);
+            if (dir.x()) center.setY(middle.y());
+            else center.setX(middle.x());
+            leads.append({boundary + tangent * low, dir, -tangent});
+            leads.append({boundary + tangent * high, dir, tangent});
+        } else {
+            leads.append({boundary + tangent * nearest, dir, {}});
+        }
+    }
+    const auto point = [&](QPoint p) { return box.center() + (QPointF(p) - center) * step; };
+    QPainterPath path;
+    for (int y = 0; y < 5; ++y) {
+        for (int x = 0; x < 5; ++x) {
+            const QPoint cell(x, y);
+            if (!occupied(cell)) continue;
+            for (auto delta : {QPoint(1, 0), QPoint(0, 1)}) {
+                const auto next = cell + delta;
+                if (next.x() < 5 && next.y() < 5 && occupied(next)) {
+                    path.moveTo(point(cell));
+                    path.lineTo(point(next));
+                }
+            }
+        }
+    }
+    for (const auto &lead : leads) {
+        const QPointF dir(lead.dir);
+        const auto from = point(lead.site);
+        const auto edge = box.center() + dir * (box.width() / 2) + QPointF(lead.lane) * step;
+        const auto control = dir * (QPointF::dotProduct(edge - from, dir) / 2);
+        path.moveTo(from);
+        path.cubicTo(from + control, edge - control, edge);
+    }
+    return path;
+}
+
 void paintBlock(QPainter &p, const QRectF &box, const Logic &logic, int phase, const QString &name)
 {
     const qreal side = box.width();
@@ -63,28 +148,49 @@ void paintBlock(QPainter &p, const QRectF &box, const Logic &logic, int phase, c
     p.drawRect(box.adjusted(1.5, 1.5, -1.5, -1.5));
     if (phase >= 0 && phase < 4)
         p.fillRect(QRectF(box.left() + 2, box.top() + 2, side * .15, 2), phases[phase]);
-    const qreal mark = qBound(3., side * .052, 5.);
+    const qreal mark = side < labelThreshold ? side * .08 : qBound(3., side * .052, 7.);
     p.setRenderHint(QPainter::Antialiasing);
+    const QPen wire(QColor("#90abc2"), qBound(1.3, side * .027, 2.5), Qt::SolidLine,
+                    logic.trackSites ? Qt::RoundCap : Qt::FlatCap);
+    if (logic.trackSites) {
+        p.setPen(wire);
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(trackPath(logic, box));
+    }
     for (const auto dir : {QPoint(-1, 0), QPoint(1, 0), QPoint(0, -1), QPoint(0, 1)}) {
         const int port = qca_tile::side(dir);
         if (!((logic.inputs | logic.outputs | logic.undirected) & port)) continue;
         const QPointF arm(dir), tangent(-dir.y(), dir.x());
-        const auto edge = mid + arm * (side / 2);
-        p.setPen(QPen(QColor("#90abc2"), qBound(1.3, side * .027, 2.5)));
-        p.drawLine(mid, edge);
-        if (logic.undirected & port) continue;
-        const bool in = logic.inputs & port;
-        const auto point = edge - arm * (mark + 1.5);
-        const auto forward = arm * (in ? -mark : mark);
-        const QPointF triangle[] = {point + forward, point - forward * .75 + tangent * mark,
-                                    point - forward * .75 - tangent * mark};
-        p.setPen(Qt::NoPen);
-        p.setBrush(in ? input : output);
-        p.drawPolygon(triangle, 3);
+        const auto drawTrack = [&](int lane) {
+            const auto start = mid + tangent * (lane * side * laneOffset);
+            const auto edge = start + arm * (side / 2);
+            if (!logic.trackSites) {
+                p.setPen(wire);
+                p.drawLine(start, edge);
+            }
+            if (logic.undirected & port) return;
+            const bool in = logic.inputs & port;
+            const auto point = edge - arm * (mark + 1.5);
+            const auto forward = arm * (in ? -mark : mark);
+            const QPointF triangle[] = {point + forward, point - forward * .75 + tangent * mark,
+                                        point - forward * .75 - tangent * mark};
+            p.setPen(Qt::NoPen);
+            p.setBrush(in ? input : output);
+            p.drawPolygon(triangle, 3);
+        };
+        if (logic.parallel & port) {
+            drawTrack(-1);
+            drawTrack(1);
+        } else {
+            drawTrack(0);
+        }
     }
+    // A pinned gate view can be zoomed out past the point where text fits.
+    // Preserve the routes, direction markers and phase at those scales.
+    if (logic.trackSites || side < labelThreshold) return;
     QFont font = p.font();
     font.setBold(true);
-    font.setPixelSize(qBound(8, qRound(side * .158), 15));
+    font.setPixelSize(qBound(8, qRound(side * .158), 24));
     const qreal available = side - 4 * mark - 7;
     const bool terminal = logic.label == "IN" || logic.label == "OUT";
     auto label = logic.label;
@@ -92,10 +198,11 @@ void paintBlock(QPainter &p, const QRectF &box, const Logic &logic, int phase, c
         label = QString("FO%1").arg(logic.fanOut);
     while (font.pixelSize() > 7 && QFontMetricsF(font).horizontalAdvance(label) > available)
         font.setPixelSize(font.pixelSize() - 1);
+    label = QFontMetricsF(font).elidedText(label, Qt::ElideRight, available);
     p.setFont(font);
     const QFontMetricsF mainFont(font);
     QFont sub = font;
-    sub.setPixelSize(qBound(9, qRound(side * .137), 12));
+    sub.setPixelSize(qBound(9, qRound(side * .137), 18));
     sub.setWeight(QFont::DemiBold);
     const QFontMetricsF subFont(sub);
     QString detail;
@@ -119,37 +226,52 @@ void paintBlock(QPainter &p, const QRectF &box, const Logic &logic, int phase, c
 }
 } // namespace
 
-void QCADView::setTileDesignActive(bool active)
+void QCADView::setPreviewMode(PreviewMode mode)
 {
-    if (active == tileDesignActive) return;
-    tileDesignActive = active;
+    if (mode == preview) return;
+    preview = mode;
+    updateClockHighlight();
     viewport()->update();
 }
 
 bool QCADView::tileOverviewVisible() const
 {
     const qreal side = pitch * std::abs(transform().m11());
-    return tileDesignActive && side >= 42 && side < 110;
+    // At extreme zoom-out the scene renders aggregate density buckets.
+    // Do not enumerate individual gates there, even when Gates is pinned.
+    if (preview == PreviewMode::Gates) return side >= 12;
+    return preview == PreviewMode::Auto && side >= labelThreshold && side < 110;
 }
 
 void QCADView::setTileMapping(const GateLevelMapping &mapping)
 {
+    if (auto *selector = findChild<PreviewSelector *>())
+        selector->setGatesOnly(mapping.overviewOnly());
     mappedTiles.clear();
+    tileBins.clear();
     auto *canvas = qobject_cast<QCADScene *>(scene());
     if (!canvas || !canvas->usesFastCells()) return;
-    // A route can share several tiles with another sink of the same net.
-    // Count distinct physical arms. Independent nets in a tile are crossings.
-    QHash<Key, int> drivers;
+    // Match the mapper's shared-prefix rule. Two branches of the same net
+    // can diverge, cross again and even run alongside each other for a while.
+    // Intern each prefix once per source (routes are ordered by source, sink).
+    QHash<QPair<int, Key>, int> prefixes;
+    int driver = 0;
     for (auto route = mapping.routes.cbegin(); route != mapping.routes.cend(); ++route) {
         const auto &path = route.value();
         const int source = route.key().first;
+        if (source != driver) {
+            prefixes.clear();
+            driver = source;
+        }
+        int prefix = 0;
+        Key previous;
         for (int i = 0; i < path.size(); ++i) {
             // GateLevelMapping leaves two clock zones before the first cell.
             constexpr int origin = 2 * pitch + (pitch - GRID_SIZE) / 2;
             const auto c = path[i] * pitch + QPoint(origin, origin);
             const Key key{c.x(), c.y()};
             auto &logic = mappedTiles[key].logic;
-            if (i) logic.inputs |= side(path[i - 1] - path[i]);
+            const int entrance = i ? side(path[i - 1] - path[i]) : 0;
             if (i + 1 < path.size()) logic.outputs |= side(path[i + 1] - path[i]);
             if (!i || i == path.size() - 1) {
                 const int node = !i ? source : route.key().second;
@@ -157,11 +279,24 @@ void QCADView::setTileMapping(const GateLevelMapping &mapping)
                 if (logic.label == "INPUT") logic.label = "IN";
                 if (logic.label == "OUTPUT") logic.label = "OUT";
                 if (logic.label == "NOT") logic.label = "INV";
-            } else if (drivers.value(key, source) != source) {
-                logic.label = "CROSS";
             } else {
-                drivers.insert(key, source);
+                auto &next = prefixes[{prefix, key}];
+                if (!next) {
+                    next = prefixes.size(); // zero is the root
+                    if (logic.inputs && (logic.label.isEmpty() || logic.label == "PAIR")) {
+                        logic.label = "PAIR";
+                        // One side mask alone would make these look like a
+                        // merge followed by a fanout. Mark both ends of the link.
+                        if (logic.inputs & entrance) {
+                            logic.parallel |= entrance;
+                            mappedTiles[previous].logic.parallel |= side(path[i] - path[i - 1]);
+                        }
+                    }
+                }
+                prefix = next;
             }
+            logic.inputs |= entrance;
+            previous = key;
         }
     }
     for (const auto &layer : canvas->fastCellsByLayer())
@@ -173,6 +308,7 @@ void QCADView::setTileMapping(const GateLevelMapping &mapping)
     for (auto &tile : mappedTiles) {
         std::sort(tile.footprint.begin(), tile.footprint.end());
         auto &logic = tile.logic;
+        if (logic.label == "PAIR") resolveTracks(logic, tile.footprint);
         logic.fanIn = qPopulationCount(unsigned(logic.inputs));
         logic.fanOut = qPopulationCount(unsigned(logic.outputs));
         // A logical fork can travel along a common stem before it splits.
@@ -183,10 +319,8 @@ void QCADView::setTileMapping(const GateLevelMapping &mapping)
     viewport()->update();
 }
 
-void QCADView::paintWithTiles(QPaintEvent *event, QCADScene *canvas)
+QCADScene::TileOverlay QCADView::recognizeTiles(const QCADScene *canvas, const QRectF &rect) const
 {
-    // Include the neighboring pins whose text can extend into the dirty area.
-    const auto rect = mapToScene(event->rect()).boundingRect().adjusted(-pitch, -pitch, pitch, pitch);
     QHash<Key, Block> visible;
     canvas->visitTileCells(rect, [&](const Cell &cell) {
         const auto center = centerFor(cell);
@@ -205,12 +339,6 @@ void QCADView::paintWithTiles(QPaintEvent *event, QCADScene *canvas)
         block.sites.append({QPoint(cell.x - center.first, cell.y - center.second) / GRID_SIZE, cell.type});
         if (!mappedTiles.isEmpty()) block.footprint.append(cellCode(cell, center));
     });
-    // A selected cell must remain visible and draggable at any scale.
-    for (const auto *item : canvas->selectedItems()) {
-        const auto center = canvas->clockZoneRectAt(item->scenePos()).center().toPoint();
-        auto it = visible.find({center.x(), center.y()});
-        if (it != visible.end()) it->keepCells = true;
-    }
     QCADScene::TileOverlay overlay;
     overlay.reserve(visible.size());
     for (auto it = visible.begin(); it != visible.end(); ++it) {
@@ -232,6 +360,61 @@ void QCADView::paintWithTiles(QPaintEvent *event, QCADScene *canvas)
             logic = recognize(block.sites);
         }
     }
+    return overlay;
+}
+
+void QCADView::paintWithTiles(QPaintEvent *event, QCADScene *canvas)
+{
+    // Include the neighboring pins whose text can extend into the dirty area.
+    const auto rect = mapToScene(event->rect()).boundingRect().adjusted(-pitch, -pitch, pitch, pitch);
+    QCADScene::TileOverlay overlay;
+    if (!canvas->usesFastCells()) {
+        // Freehand graphics items may move independently of the model.
+        overlay = recognizeTiles(canvas, rect);
+    } else {
+        // Cache recognition, not pixels. A pan only decodes newly exposed bins
+        // and zooming reuses the same gates, including paired route footprints.
+        if (cachedScene != canvas || cachedRevision != canvas->fastCellRevision() ||
+            !cachedDeclarations.isSharedWith(canvas->declaredTiles)) {
+            tileBins.clear();
+            cachedScene = canvas;
+            cachedRevision = canvas->fastCellRevision();
+            cachedDeclarations = canvas->declaredTiles;
+        }
+        constexpr int span = 8 * pitch;
+        const auto bin = [](qreal coordinate) { return int(std::floor((coordinate + GRID_SIZE / 2.) / span)); };
+        const auto area = rect.adjusted(-half, -half, half, half);
+        const int left = bin(rect.left()), right = bin(rect.right());
+        const int top = bin(rect.top()), bottom = bin(rect.bottom());
+        // Keep enough bins for a full-screen gate view plus a pan in either
+        // axis. A cache smaller than one frame would evict every row in turn.
+        const int needed = qMin(2048, (right - left + 2) * (bottom - top + 2));
+        if (needed > tileBins.maxCost()) tileBins.setMaxCost(needed);
+        for (int x = left; x <= right; ++x) {
+            for (int y = top; y <= bottom; ++y) {
+                const Key key{x, y};
+                auto *tiles = tileBins.object(key);
+                if (!tiles) {
+                    // visitTileCells expands the two corners to whole tiles.
+                    const QRectF region(x * span, y * span, span - pitch, span - pitch);
+                    tiles = new QCADScene::TileOverlay(recognizeTiles(canvas, region));
+                    tileBins.insert(key, tiles);
+                }
+                for (auto it = tiles->cbegin(); it != tiles->cend(); ++it)
+                    if (area.contains(it.key().first, it.key().second)) overlay.insert(it.key(), it.value());
+            }
+        }
+    }
+
+    // Selection and the single-cell brush reveal physical sites for this paint
+    // only. Never modify the cached tiles while editing or hovering.
+    const auto reveal = [&](QPoint center) {
+        auto it = overlay.find({center.x(), center.y()});
+        if (it != overlay.end()) *it = {};
+    };
+    for (const auto *item : canvas->selectedItems())
+        reveal(canvas->clockZoneRectAt(item->scenePos()).center().toPoint());
+    if (cellBrush && !clockHighlight.isEmpty()) reveal(clockHighlight.center().toPoint());
     QScopedValueRollback<const QCADScene::TileOverlay *> scope(canvas->tileOverlay, &overlay);
     QGraphicsView::paintEvent(event);
 }
@@ -240,21 +423,30 @@ void QCADView::drawTileOverview(QPainter *painter, const QCADScene *canvas, cons
 {
     painter->save();
     const auto transform = painter->worldTransform();
-    painter->resetTransform();
-    // Keep the clock pattern visible, with lower contrast on unoccupied tiles.
-    const bool fade = canvas->isClockGridVisible();
-    const auto first = canvas->clockZoneRectAt(rect.topLeft()).center().toPoint();
-    const auto last = canvas->clockZoneRectAt(rect.bottomRight()).center().toPoint();
-    for (int x = first.x(); x <= last.x(); x += pitch) {
-        for (int y = first.y(); y <= last.y(); y += pitch) {
-            const auto it = canvas->tileOverlay->constFind({x, y});
-            const auto box = transform.mapRect(QRectF(x - half, y - half, pitch, pitch));
-            if (it == canvas->tileOverlay->cend()) {
-                if (fade) painter->fillRect(box, QColor(255, 255, 255, 219));
-            } else if (!it->logic.label.isEmpty()) {
-                paintBlock(*painter, box, it->logic, it->phase, it->name);
+    // Soften the clock backdrop only for mapped circuits. Base this decision on
+    // layer visibility, not on how many gates happen to be in the dirty rect.
+    if (!mappedTiles.isEmpty() && canvas->usesFastCells() && canvas->isClockGridVisible()) {
+        const auto &layers = canvas->fastCellsByLayer();
+        for (int layer = 0; layer < layers.size(); ++layer) {
+            if (layers[layer].isEmpty() || !canvas->isFastLayerVisible(layer)) continue;
+            QPainterPath backdrop;
+            backdrop.addRect(rect);
+            // Odd-even fill leaves holes for freehand cells and editing targets.
+            for (auto it = canvas->tileOverlay->cbegin(); it != canvas->tileOverlay->cend(); ++it) {
+                if (!it->logic.label.isEmpty()) continue;
+                const QRectF zone(it.key().first - half, it.key().second - half, pitch, pitch);
+                if (zone.intersects(rect)) backdrop.addRect(zone.intersected(rect));
             }
+            painter->fillPath(backdrop, QColor(255, 255, 255, 215));
+            break;
         }
+    }
+    painter->resetTransform();
+    for (auto it = canvas->tileOverlay->cbegin(); it != canvas->tileOverlay->cend(); ++it) {
+        if (it->logic.label.isEmpty()) continue;
+        const QRectF zone(it.key().first - half, it.key().second - half, pitch, pitch);
+        if (zone.intersects(rect))
+            paintBlock(*painter, transform.mapRect(zone), it->logic, it->phase, it->name);
     }
     painter->restore();
 }

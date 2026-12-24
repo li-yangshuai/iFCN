@@ -91,7 +91,9 @@ int main(int argc, char **argv)
 
     const std::regex nodePattern(
         R"(^\s*(\d+)\s*,\s*[^,]+\s*,\s*([^,]+)\s*,\s*\((-?\d+),(-?\d+)\)\s*;)");
-    const std::regex routePattern(R"(^\s*\((\d+),(\d+)\)\s*:\s*(.*);)");
+    // Never match a whole multi-thousand-tile path with .* . libstdc++'s
+    // recursive regex engine can exhaust the desktop process stack.
+    const std::regex routePattern(R"(^\s*\((\d+),(\d+)\)\s*:)");
     const std::regex coordPattern(R"(\((-?\d+),(-?\d+)\))");
     const std::regex mappingModePattern(
         R"(^\s*#\s*mapping\s+mode\s*:\s*(.*?)\s*$)",
@@ -166,8 +168,10 @@ int main(int argc, char **argv)
             }
         } else if (section == "paths" && std::regex_search(line, match, routePattern)) {
             std::vector<position> path;
-            const std::string routeText = match[3].str();
-            for (auto it = std::sregex_iterator(routeText.begin(), routeText.end(), coordPattern);
+            const auto end = line.find(';', match.length());
+            if (end == std::string::npos)
+                throw std::runtime_error("unterminated IFCN route");
+            for (auto it = std::sregex_iterator(match[0].second, line.cbegin() + end, coordPattern);
                  it != std::sregex_iterator();
                  ++it) {
                 position pos;

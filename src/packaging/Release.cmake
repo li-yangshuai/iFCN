@@ -18,6 +18,7 @@ endif()
 
 foreach(IFCN_RUNTIME_TOOL IN ITEMS
         ifcn_mapping_metrics
+        ifcn_large_2ddwave
         ifcn_combinational_pnr
         ifcn_sequential_pnr
         ifcn_paper_cyclic_pnr
@@ -49,6 +50,7 @@ if(IFCN_BUILD_LAYOUT_BINDINGS)
     install(FILES "${PROJECT_SOURCE_DIR}/src/layout/backend/requirements.txt"
         DESTINATION src/layout/backend)
     install(FILES "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/logic.py"
+        "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/layout_validation.py"
         "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/__init__.py"
         DESTINATION src/layout/python/ifcn)
 endif()

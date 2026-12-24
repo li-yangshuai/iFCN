@@ -29,14 +29,20 @@
 #include <QTabBar>
 #include <QTimer>
 #include <QToolButton>
+#include <iterator>
 
 namespace LayoutMethods {
+static bool usesFixedBackend(LayoutMethod method)
+{
+    return method == LayoutMethod::Fixed2DDWave || method == LayoutMethod::Large2DDWave;
+}
+
 QString title(LayoutMethod method)
 {
     switch (method) {
     case LayoutMethod::Irregular: return QObject::tr("Circuit Placement and Routing Algorithm Design for Random Clocking");
     case LayoutMethod::Fixed2DDWave: return QObject::tr("2DDWave-LGD");
-    case LayoutMethod::MaxCompaction2DDWave: return QObject::tr("2DDWave-LGD Max");
+    case LayoutMethod::Large2DDWave: return QObject::tr("2DDWave-LGD Large");
     case LayoutMethod::Heuristic: return QObject::tr("Heuristic (GA+A*)");
     case LayoutMethod::MultiAgent: return QObject::tr("Multi-agent");
     case LayoutMethod::RegisterCut: return QObject::tr("Register cut");
@@ -50,7 +56,7 @@ static QString subtitle(LayoutMethod method)
     switch (method) {
     case LayoutMethod::Irregular: return QObject::tr("Flexible clock phases");
     case LayoutMethod::Fixed2DDWave: return QObject::tr("Aligned inputs");
-    case LayoutMethod::MaxCompaction2DDWave: return QObject::tr("Relaxed input timing");
+    case LayoutMethod::Large2DDWave: return QObject::tr("Track planning");
     case LayoutMethod::Heuristic: return QObject::tr("USE · RES · 2DDWave");
     case LayoutMethod::MultiAgent: return QObject::tr("Cooperative search");
     case LayoutMethod::RegisterCut: return QObject::tr("Separate D and Q ports");
@@ -67,9 +73,9 @@ QString description(LayoutMethod method)
     case LayoutMethod::Fixed2DDWave:
         return QObject::tr("Choose Layered Graph Drawing for 2DDWave circuits that require aligned inputs. "
                            "It places gates in layers, routes right and down, then removes spare rows and columns.");
-    case LayoutMethod::MaxCompaction2DDWave:
-        return QObject::tr("Use Max Compaction to explore smaller 2DDWave layouts with relaxed input timing. "
-                           "Check Input sync. Misaligned layouts are for preview only. No physical simulation runs.");
+    case LayoutMethod::Large2DDWave:
+        return QObject::tr("Plan the row and column order and assign ports before routing. "
+                           "All inputs start together. Routes from each pair of sources may cross at most once.");
     case LayoutMethod::Heuristic:
         return QObject::tr("A genetic algorithm places gates on the selected clock grid. A* routes the connections.");
     case LayoutMethod::MultiAgent:
@@ -91,24 +97,22 @@ QIcon icon(LayoutMethod method)
     p.scale(2, 2);
     const QColor blue("#2563eb"), teal("#08847e"), violet("#7953bd"), amber("#ce7215");
     const QColor colors[] = { blue, teal, violet, amber, QColor("#326ca8"), QColor("#087762"), teal };
+    static_assert(std::size(colors) == all.size());
     const QColor color = colors[static_cast<int>(method)];
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(color.red(), color.green(), color.blue(), 23));
     p.drawRoundedRect(QRectF(0, 0, 48, 48), 10, 10);
     p.setPen(QPen(color, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     p.setBrush(Qt::white);
-    if (method == LayoutMethod::Fixed2DDWave || method == LayoutMethod::MaxCompaction2DDWave) {
-        const bool compact = method == LayoutMethod::MaxCompaction2DDWave;
-        if (compact) {
-            p.drawPolyline(QPolygon({{6, 20}, {10, 24}, {6, 28}}));
-            p.drawPolyline(QPolygon({{42, 20}, {38, 24}, {42, 28}}));
-            p.drawPolyline(QPolygon({{20, 6}, {24, 10}, {28, 6}}));
-            p.drawPolyline(QPolygon({{20, 42}, {24, 38}, {28, 42}}));
-            p.translate(14, 14);
-            p.scale(0.75, 0.75);
-        } else {
-            p.translate(10.5, 10.5);
+    if (usesFixedBackend(method)) {
+        if (method == LayoutMethod::Large2DDWave) {
+            for (int i = 0; i < 4; ++i) {
+                p.drawPolyline(QPolygon({{6, 14}, {6, 6}, {14, 6}}));
+                p.translate(48, 0);
+                p.rotate(90);
+            }
         }
+        p.translate(10.5, 10.5);
         p.setPen(Qt::NoPen);
         for (int y = 0; y < 4; ++y)
             for (int x = 0; x < 4; ++x) {
@@ -188,7 +192,7 @@ void scaleCard(QWidget *button, LayoutMethod method, int scale)
     auto *grid = static_cast<QGridLayout *>(button->layout());
     auto *image = button->findChild<QLabel *>("methodIcon");
     const auto px = [scale](int n) { return UiScale::px(n, scale); };
-    grid->setContentsMargins(px(12), px(8), px(12), px(8));
+    grid->setContentsMargins(px(12), px(6), px(12), px(6));
     grid->setHorizontalSpacing(px(9));
     grid->setVerticalSpacing(px(2));
     image->setPixmap(icon(method).pixmap(px(40), px(40)));
@@ -436,7 +440,7 @@ void LayoutDialog::applyScale(int scale)
         "QToolButton#clockPreview { border: 1px solid #dbe3ed; border-radius: 4px; }"
         "QToolButton#clockPreview:checked { border: 2px solid @primary; font-weight: 600; }"
         "QLabel#description { color: #52647a; }"
-        "QLabel#sequentialGuide { color: #52647a; background: #eaf1fb; border-radius: 4px; padding: 8px; }"
+        "QLabel#sequentialGuide, QLabel#largeResultHint { color: #52647a; background: #eaf1fb; border-radius: 4px; padding: 8px; }"
         "QLabel#exportHeading { font-weight: 500; color: #142b49; padding-top: 6px; }"
         "QTabBar#circuitFamily::tab { min-width: 0; padding: 6px 5px; background: #e7edf5; color: #52647a; border: none; border-radius: 3px; }"
         "QTabBar#circuitFamily::tab:selected { background: @primary; color: white; }"
@@ -468,8 +472,10 @@ void LayoutDialog::applyScale(int scale)
         scheme->setIconSize(QSize(side, side));
         scheme->setMinimumHeight(side + px(14) + scheme->fontMetrics().height());
     }
-    backendStatus->setMargin(px(8));
-    backendStatus->setMinimumHeight(backendStatus->fontMetrics().height() + px(16));
+    for (auto *status : {lgdBackend.status, largeBackend.status}) {
+        status->setMargin(px(8));
+        status->setMinimumHeight(status->fontMetrics().height() + px(16));
+    }
 }
 
 void LayoutDialog::resizeEvent(QResizeEvent *event)
@@ -505,7 +511,8 @@ LayoutDialog::~LayoutDialog()
 {
     // QProcess can emit a final error during destruction, after the labels
     // it updates have been deleted by the dialog.
-    if (probe && probe->state() != QProcess::NotRunning) {
+    for (auto *probe : {lgdBackend.probe, largeBackend.probe}) {
+        if (!probe || probe->state() == QProcess::NotRunning) continue;
         probe->disconnect(this);
         probe->kill();
         probe->waitForFinished(1000);
@@ -517,6 +524,18 @@ QString LayoutDialog::selectedFile() const
     return source->currentData().toString();
 }
 
+LayoutOptions LayoutDialog::options() const
+{
+    // Keep LGD export preferences when browsing methods in the dialog.
+    auto selected = settings;
+    if (selected.method == LayoutMethod::Large2DDWave) {
+        selected.generateVisualizations = false;
+        selected.generateLatex = false;
+        selected.generateStageSnapshots = false;
+    }
+    return selected;
+}
+
 void LayoutDialog::updateRunButton()
 {
     const bool hasInput = hasEditor || !selectedFile().isEmpty();
@@ -525,12 +544,12 @@ void LayoutDialog::updateRunButton()
         ? SequentialLayout::validate(settings) : QString();
     validationError->setText(issue);
     validationError->setVisible(!issue.isEmpty());
-    const bool needsBackend = pages->currentWidget() == fixedPage && !backendReady;
+    const bool needsBackend = pages->currentWidget() == fixedPage && !selectedBackend().ready;
     runButton->setEnabled(hasInput && issue.isEmpty() && !needsBackend);
     QString hint;
     if (!hasInput) hint = tr("Choose a Verilog file before starting placement and routing.");
     else if (!issue.isEmpty()) hint = issue;
-    else if (needsBackend) hint = backendStatus->text();
+    else if (needsBackend) hint = selectedBackend().status->text();
     else hint = tr("Place gates and route connections for the selected Verilog source.");
     runButton->setToolTip(hint);
     runButton->setAccessibleDescription(hint);
@@ -548,9 +567,15 @@ void LayoutDialog::selectMethod(LayoutMethod method)
         sequentialClock->setCurrentIndex(feedback ? 1 : 0);
         feedbackOptions->setVisible(feedback);
         pages->setCurrentWidget(sequentialPage);
-    } else if (method == LayoutMethod::Fixed2DDWave || method == LayoutMethod::MaxCompaction2DDWave) {
+    } else if (LayoutMethods::usesFixedBackend(method)) {
         pages->setCurrentWidget(fixedPage);
-        if (!probe) checkBackend();
+        const bool large = method == LayoutMethod::Large2DDWave;
+        lgdBackend.status->setVisible(!large);
+        largeBackend.status->setVisible(large);
+        largeResultHint->setVisible(large);
+        for (auto *option : fixedExports) option->setVisible(!large);
+        auto &backend = selectedBackend();
+        if (!backend.probe) checkBackend(backend);
     } else {
         pages->setCurrentWidget(method == LayoutMethod::Heuristic ? heuristicPage : searchPage);
     }
@@ -804,16 +829,20 @@ QWidget *LayoutDialog::fixedClockOptions()
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, px(4), 0, 0);
-    backendStatus = new QLabel(page);
-    backendStatus->setObjectName("backendStatus");
-    backendStatus->setWordWrap(true);
-    backendStatus->setTextFormat(Qt::PlainText);
-    layout->addWidget(backendStatus);
+    for (auto *backend : {&lgdBackend, &largeBackend}) {
+        auto *status = backend->status = new QLabel(page);
+        status->setObjectName(backend == &lgdBackend ? "backendStatus" : "largeBackendStatus");
+        status->setWordWrap(true);
+        status->setTextFormat(Qt::PlainText);
+        layout->addWidget(status);
+    }
     auto *exports = new QLabel(tr("Optional exports"), page);
     exports->setObjectName("exportHeading");
+    fixedExports.append(exports);
     layout->addWidget(exports);
     const auto addExport = [this, page, layout](const QString &text, const QString &hint, bool &value) {
         auto *check = new QCheckBox(text, page);
+        fixedExports.append(check);
         check->setToolTip(hint);
         check->setChecked(value);
         connect(check, &QCheckBox::toggled, this, [&value](bool on) { value = on; });
@@ -825,15 +854,28 @@ QWidget *LayoutDialog::fixedClockOptions()
               settings.generateLatex);
     addExport(tr("Intermediate layouts (TeX)"), tr("Save TeX snapshots to compare the stages of placement and routing."),
               settings.generateStageSnapshots);
+    largeResultHint = new QLabel(tr("After validation, iFCN saves the .ifcn layout and a JSON summary. "
+                                    "Layout Info lists both total and repeat crossings. "
+                                    "Very large layouts open in gate preview only."), page);
+    largeResultHint->setObjectName("largeResultHint");
+    largeResultHint->setWordWrap(true);
+    layout->addWidget(largeResultHint);
     layout->addStretch();
     return page;
 }
 
-void LayoutDialog::checkBackend()
+LayoutDialog::Backend &LayoutDialog::selectedBackend()
 {
-    probe = new QProcess(this);
-    const auto finish = [this](bool ready, const QString &text) {
-        backendReady = ready;
+    return settings.method == LayoutMethod::Large2DDWave ? largeBackend : lgdBackend;
+}
+
+void LayoutDialog::checkBackend(Backend &backend)
+{
+    auto *probe = backend.probe = new QProcess(this);
+    auto *backendStatus = backend.status;
+    const bool large = &backend == &largeBackend;
+    const auto finish = [this, &backend, backendStatus](bool ready, const QString &text) {
+        backend.ready = ready;
         backendStatus->setStyleSheet(UiScale::style(ready
             ? "color: #116552; background: #e6f7f1; border-radius: 6px;"
             : "color: #92400e; background: #fff4de; border-radius: 6px;", controlScale));
@@ -853,20 +895,27 @@ void LayoutDialog::checkBackend()
             finish(false, tr("Cannot start Python. Check IFCN_LAYOUT_PYTHON."));
     });
     connect(probe, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, finish](int code, QProcess::ExitStatus status) {
+            [probe, backendStatus, finish, large](int code, QProcess::ExitStatus status) {
         if (code == 0 && status == QProcess::NormalExit) {
             finish(true, tr("Python backend ready · iFCN_Lab"));
         } else {
             const QString error = QString::fromLocal8Bit(probe->readAllStandardError()).trimmed();
             backendStatus->setToolTip(probe->program() + "\n" + error);
-            finish(false, error.contains("iFCN_Lab")
-                ? tr("Build iFCN_Lab with IFCN_BUILD_LAYOUT_BINDINGS=ON or set IFCN_LAYOUT_BINDINGS_DIR.")
-                : tr("Check the Python dependencies. %1").arg(error.section('\n', -1).left(100)));
+            const QString reason = error.section('\n', -1).left(160);
+            if (reason.contains("iFCN_Lab"))
+                finish(false, tr("Build iFCN_Lab with IFCN_BUILD_LAYOUT_BINDINGS=ON or set IFCN_LAYOUT_BINDINGS_DIR."));
+            else if (large)
+                finish(false, tr("2DDWave-LGD Large backend unavailable. %1").arg(reason));
+            else
+                finish(false, tr("Check the Python dependencies. %1").arg(reason));
         }
     });
-    probe->setArguments({"-B", "-c", "from lib import iFCN_Lab; from src.normalGraphDraw import NormalGraphDraw"});
+    const auto imports = large
+        ? QStringLiteral("from lib import iFCN_Lab; from main.large_2ddwave import solver_executable; solver_executable()")
+        : QStringLiteral("from lib import iFCN_Lab; from src.normalGraphDraw import NormalGraphDraw");
+    probe->setArguments({"-B", "-c", imports});
     probe->start();
-    QTimer::singleShot(15000, probe, [this] {
+    QTimer::singleShot(15000, probe, [probe] {
         if (probe->state() == QProcess::Running) probe->kill();
     });
 }

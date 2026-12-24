@@ -40,6 +40,8 @@ struct Logic {
     int inputs = 0, outputs = 0; // Side masks
     int undirected = 0; // Signals with no provable direction in an old file
     int fanIn = 0, fanOut = 0;
+    int parallel = 0; // Sides carrying two separate tracks
+    quint32 trackSites = 0; // 5 × 5 projection for shared tiles without a crossing
 };
 Logic describe(const Declaration &tile);
 Logic recognize(const QVector<Site> &geometry);

@@ -68,6 +68,22 @@ if (!$generated) { throw 'Classical backend produced no IFCN circuit' }
 & "$package\bin\ifcn_mapping_metrics.exe" $generated.FullName
 if ($LASTEXITCODE -ne 0) { throw 'Generated IFCN mapping failed' }
 
+# Exercise the packaged Python front end, native rank optimizer and strict DRC.
+$large = "$evidence\large"
+& "$package\runtime\python\bin\python.exe" `
+    "$package\src\layout\backend\src\algorithm\main\large_2ddwave.py" `
+    --benchmark "$package\benchmarks\ISCAS85\c17.v" --output-dir $large
+if ($LASTEXITCODE -ne 0) { throw 'Bundled 2DDWave-LGD Large layout failed' }
+$circuit = Get-Item -LiteralPath "$large\c17_large_2ddwave.ifcn"
+$report = Get-Content -Raw -LiteralPath "$large\c17_large_2ddwave_summary.json" | ConvertFrom-Json
+if (!$circuit.Length -or $report.algorithm -ne '2ddwave_lgd_large' -or
+    !$report.layout_legal -or !$report.input_sync_ok -or $report.repeat_crossings -ne 0 -or
+    $report.checks -notcontains 'source_aware_crossings') {
+    throw 'Bundled 2DDWave-LGD Large backend failed c17 validation'
+}
+& "$package\bin\ifcn_mapping_metrics.exe" $circuit.FullName --no-io-contraction
+if ($LASTEXITCODE -ne 0) { throw 'Bundled c17 mapping failed' }
+
 # Exercise Qt plugin loading, IFCN import, QCA mapping, and actual rendering.
 $sample = Get-Item -LiteralPath "$package\results\Combinational\04-Fixed-2DDWave\TOY\xor2_demo\Fixed-2DDWave__TOY__xor2_demo.ifcn"
 $env:IFCN_UI_SCREENSHOT_INPUT = $sample.FullName

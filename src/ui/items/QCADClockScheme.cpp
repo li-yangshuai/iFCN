@@ -1,4 +1,5 @@
 #include"QCADClockScheme.h"
+#include "ui/items/QCAPalette.h"
 
 QCADClockScheme::QCADClockScheme(ClockPhaseType _clockPhaseType){
     setFlags(ItemIsFocusable);
@@ -44,46 +45,21 @@ void QCADClockScheme::setPhase(int _phase)
     setClockPhaseType(phaseTypeFromInt(_phase));
 }
 
-void QCADClockScheme ::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget){
-    Q_UNUSED(option);
-    Q_UNUSED(widget);
-    QColor zoneColor;
-    const bool isNoPhase = myClockPhaseType == Phase_None;
-    switch(myClockPhaseType){
-        case Phase_None:
-            zoneColor = QColor(255, 255, 255, 0);
-            break;
-        case 0:
-            zoneColor = CLOCK_ZONE_0;
-            break;
-        case 1:
-            zoneColor = CLOCK_ZONE_1;
-            break;
-        case 2:
-            zoneColor = CLOCK_ZONE_2;
-            break;
-        case 3:
-            zoneColor = CLOCK_ZONE_3;
-            break;
+void QCADClockScheme::paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *)
+{
+    constexpr int size = CLOCK_SCHEME_SIZE_5;
+    const QRectF zone(-size / 2, -size / 2, size, size);
+    if (myClockPhaseType != Phase_None) {
+        painter->fillRect(zone, qca_palette::zone(phase()));
+        return;
     }
-
-    QPainterPath rectPath;
-    rectPath.addRect(-CLOCK_SCHEME_SIZE_5/2, -CLOCK_SCHEME_SIZE_5/2, CLOCK_SCHEME_SIZE_5 , CLOCK_SCHEME_SIZE_5);
-    // rectPath.addRect( twoGirdSize,  -twoGirdSize, GRID_SIZE, threeGridSize);
-    // rectPath.addRect( -twoGirdSize, twoGirdSize, threeGridSize, GRID_SIZE);
-    if (isNoPhase) {
-        painter->setPen(QPen(QColor(80, 80, 80, 150), 1, Qt::DashLine));
-    } else {
-        painter->setPen(Qt::NoPen);
-    }
-    painter->setBrush(QBrush(zoneColor));
-    painter->drawPath(rectPath);
-    if (isNoPhase) {
-        painter->drawLine(QPointF(-CLOCK_SCHEME_SIZE_5 / 2, -CLOCK_SCHEME_SIZE_5 / 2),
-                          QPointF(CLOCK_SCHEME_SIZE_5 / 2, CLOCK_SCHEME_SIZE_5 / 2));
-    }
+    painter->save();
+    painter->setPen(QPen(QColor(80, 80, 80, 150), 1, Qt::DashLine));
+    painter->setBrush(Qt::NoBrush);
+    painter->drawRect(zone);
+    painter->drawLine(zone.topLeft(), zone.bottomRight());
+    painter->restore();
 }
-
 
 QRectF QCADClockScheme ::boundingRect() const{
     qreal penwidth = 0.5;

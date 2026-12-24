@@ -1,9 +1,12 @@
 #include "CustomStatusBar.h"
+#include "ui/mainwindow/WorkbenchIcons.h"
+#include <QAction>
 #include <QDesktopServices>
 #include <QFrame>
 #include <QMenu>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QSizePolicy>
 #include <QStyle>
@@ -15,6 +18,25 @@
 namespace {
 
 constexpr int maxLogEntries = 100;
+
+class StatusBadge final : public QLabel
+{
+public:
+    using QLabel::QLabel;
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QLabel::paintEvent(event);
+        // The dot shares the state's text color and sits inside the left padding.
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(palette().windowText());
+        const int side = UiScale::px(7);
+        painter.drawEllipse(QRectF(0, (height() - side) / 2.0, side, side));
+    }
+};
 
 QString escapedStatusText(const QString &text)
 {
@@ -84,18 +106,15 @@ QList<StatusLink> existingPaths(const QString &message)
     return links;
 }
 
-QString statusHtml(const QString &text, const QList<StatusLink> &links, bool summary = false)
+QString statusHtml(const QString &text, const QList<StatusLink> &links)
 {
-    // The light theme has a blue status strip. The log uses the normal palette.
-    const QString style = summary && !UiScale::isDark()
-        ? QStringLiteral(" style=\"color: #ffffff\"") : QString();
     QString html;
     int copyFrom = 0;
     for (const auto &link : links) {
         if (link.start >= link.end) continue;
         html += escapedStatusText(text.mid(copyFrom, link.start - copyFrom));
-        html += QStringLiteral("<a href=\"%1\"%2>%3</a>")
-                    .arg(link.href, style, escapedStatusText(text.mid(link.start, link.end - link.start)));
+        html += QStringLiteral("<a href=\"%1\">%2</a>")
+                    .arg(link.href, escapedStatusText(text.mid(link.start, link.end - link.start)));
         copyFrom = link.end;
     }
     html += escapedStatusText(text.mid(copyFrom));
@@ -213,7 +232,7 @@ private:
                 if (link.end > left) link.end = link.end > right + removed ? link.end - removed : left;
             }
         }
-        setText(statusHtml(shown, visibleLinks, true));
+        setText(statusHtml(shown, visibleLinks));
     }
 
     QString original;
@@ -234,11 +253,10 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     summaryWidget->setObjectName(QStringLiteral("statusSummary"));
     summaryWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
-    summaryBadgeLabel = new QLabel(tr("Ready"), summaryWidget);
+    summaryBadgeLabel = new StatusBadge(tr("Ready"), summaryWidget);
     summaryBadgeLabel->setObjectName(QStringLiteral("statusBadge"));
     summaryBadgeLabel->setProperty("state", QStringLiteral("ready"));
-    summaryBadgeLabel->setAlignment(Qt::AlignCenter);
-
+    summaryBadgeLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 
     auto *messageArea = new QWidget(summaryWidget);
     messageArea->setObjectName("statusMessageArea");
@@ -248,42 +266,56 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     latestMessageLabel->setObjectName(QStringLiteral("latestStatusMessage"));
     enablePathOpening(latestMessageLabel);
 
-    detailsButton = new QToolButton(summaryWidget);
-    detailsButton->setObjectName(QStringLiteral("statusDetailsButton"));
-    detailsButton->setText(tr("Log"));
-    detailsButton->setToolTip(tr("Show or hide the operation log"));
-    detailsButton->setCheckable(true);
-    detailsButton->setAutoRaise(true);
-
     auto *summaryLayout = new QHBoxLayout(summaryWidget);
-    summaryLayout->setContentsMargins(5, 1, 5, 1);
-    summaryLayout->setSpacing(8);
+    summaryLayout->setContentsMargins(9, 1, 5, 1);
+    summaryLayout->setSpacing(3);
+    const auto divider = [summaryLayout] {
+        auto *line = new QFrame;
+        line->setObjectName("statusDivider");
+        line->setFixedWidth(1);
+        summaryLayout->addWidget(line);
+        return line;
+    };
+    const auto command = [this](const QString &name, const QString &text,
+                                const QString &tip, const char *path) {
+        auto *button = new QToolButton(summaryWidget);
+        button->setObjectName(name);
+        auto *action = new QAction(text, button);
+        action->setToolTip(tip);
+        WorkbenchIcons::line(action, path);
+        button->setDefaultAction(action);
+        return button;
+    };
+    detailsButton = command("statusDetailsButton", tr("Log"), tr("Show or hide the operation log"),
+                            "M3 5h2M9 5h12M3 12h2M9 12h12M3 19h2M9 19h12");
+    detailsButton->defaultAction()->setCheckable(true);
     summaryLayout->addWidget(summaryBadgeLabel);
     summaryLayout->addWidget(messageArea, 1);
     summaryLayout->addWidget(detailsButton);
 
+    canvasDivider = divider();
     canvasZoom = new QToolButton(summaryWidget);
     canvasZoom->setObjectName("canvasZoom");
     canvasZoom->setToolTip(tr("Choose a layout zoom level or scroll over the canvas to zoom."));
     auto *scales = new QMenu(canvasZoom);
-    for (int percent : {25, 50, 75, 100, 150, 200, 400}) {
+    for (qreal percent : {0.5, 1., 2., 5., 10., 25., 50., 75., 100., 150., 200., 400.}) {
         auto *scale = scales->addAction(QString::number(percent) + "%");
+        scale->setData(percent / 100.0);
         connect(scale, &QAction::triggered, this, [this, percent] {
             emit canvasScaleRequested(percent / 100.0);
         });
     }
     canvasZoom->setMenu(scales);
     canvasZoom->setPopupMode(QToolButton::InstantPopup);
-    fitCanvas = new QToolButton(summaryWidget);
-    fitCanvas->setObjectName("fitCanvas");
-    fitCanvas->setText(tr("Fit"));
-    fitCanvas->setToolTip(tr("Center the entire layout and fit it in the canvas."));
+    fitCanvas = command("fitCanvas", tr("Fit"), tr("Center the entire layout and fit it in the canvas."),
+                        "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6M8 9h8v6H8z");
     connect(fitCanvas, &QToolButton::clicked, this, &CustomStatusBar::fitRequested);
     summaryLayout->addWidget(canvasZoom);
     summaryLayout->addWidget(fitCanvas);
     setCanvasScale(1);
     showCanvasControls(false);
 
+    divider();
     auto zoomButton = [&](QString text, QString tip, int step) {
         auto *button = new QToolButton(summaryWidget);
         button->setText(text);
@@ -326,19 +358,34 @@ CustomStatusBar::CustomStatusBar(QWidget *parent) : QWidget(parent)
     connect(detailsButton, &QToolButton::toggled, this, [this](bool visible) {
         if (visible) flushLog();
         scrollArea->setVisible(visible);
-        detailsButton->setText(visible ? tr("Hide Log") : tr("Log"));
+        detailsButton->defaultAction()->setText(visible ? tr("Hide Log") : tr("Log"));
         updateGeometry();
     });
 }
 
-void CustomStatusBar::setCanvasScale(qreal scale)
+void CustomStatusBar::resizeEvent(QResizeEvent *event)
 {
-    const auto percent = QString::number(100 * scale, 'f', scale < 0.1 ? 1 : 0);
+    QWidget::resizeEvent(event);
+    // Reserve space for the filename before decorating the commands.
+    const bool narrow = width() < 600;
+    const int side = qBound(12, fontMetrics().height() - 1, 20);
+    for (auto *button : {detailsButton, fitCanvas}) {
+        button->setToolButtonStyle(narrow ? Qt::ToolButtonTextOnly : Qt::ToolButtonTextBesideIcon);
+        button->setIconSize(QSize(side, side));
+    }
+}
+
+void CustomStatusBar::setCanvasScale(qreal scale, qreal minimum)
+{
+    for (auto *action : canvasZoom->menu()->actions())
+        action->setVisible(action->data().toDouble() >= minimum);
+    const auto percent = QString::number(100 * scale, 'f', scale < 0.01 ? 2 : scale < 0.1 ? 1 : 0);
     canvasZoom->setText(tr("Canvas %1%").arg(percent));
 }
 
 void CustomStatusBar::showCanvasControls(bool show)
 {
+    canvasDivider->setVisible(show);
     canvasZoom->setVisible(show);
     fitCanvas->setVisible(show);
 }
@@ -490,7 +537,7 @@ void CustomStatusBar::ensureOperationWidget()
     operationProgressBar->setMinimumWidth(120);
     const int scale = UiScale::workspacePercent(window()->size());
     for (auto *label : {operationTitleLabel, operationCountLabel, operationDetailLabel})
-        label->setFont(UiScale::workspaceFont(scale));
+        label->setFont(UiScale::statusFont(scale));
     operationProgressBar->setFixedHeight(UiScale::px(10, scale));
 
     auto *operationLayout = new QHBoxLayout(operationWidget);

@@ -4,6 +4,7 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/DesignFile.h"
 #include "ui/mainwindow/DesignHome.h"
+#include "ui/widgets/PreviewSelector.h"
 #include <QApplication>
 #include <QDialog>
 #include <QCloseEvent>
@@ -48,6 +49,7 @@ void fitMenus(QMenuBar *bar, QMainWindow *editor, int width, int padding)
             more = new QMenu(QObject::tr("More"), bar);
             more->setObjectName("menuOverflow");
         }
+        if (more->font() != bar->font()) more->setFont(bar->font());
         room -= itemWidth(more->title());
         while (room < 0 && !visible.isEmpty()) room += itemWidth(visible.takeLast()->text());
         auto hidden = actions.mid(visible.size());
@@ -224,7 +226,9 @@ void TabbedMainWindow::alignDocumentTabs()
     // when the two documents have different side panels.
     if (tabPressed) return;
     const auto origin = view->mapTo(this, QPoint());
-    documentTabs->setGeometry(QRect(origin, QSize(view->width(), height)));
+    auto *preview = view->findChild<PreviewSelector *>(QString(), Qt::FindDirectChildrenOnly);
+    const int reserved = preview ? preview->fitToTabRow(height, documentTabs->font()) : 0;
+    documentTabs->setGeometry(QRect(origin, QSize(view->width() - reserved, height)));
     documentTabs->raise();
 }
 

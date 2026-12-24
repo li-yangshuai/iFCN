@@ -80,7 +80,9 @@ void MainWindow::setupWorkspace()
         }
     });
 
-    connect(view, &QCADView::canvasScaleChanged, customStatusBar, &CustomStatusBar::setCanvasScale);
+    connect(view, &QCADView::canvasScaleChanged, this, [this](qreal scale) {
+        customStatusBar->setCanvasScale(scale, view->minimumCanvasScale());
+    });
     connect(customStatusBar, &CustomStatusBar::canvasScaleRequested, this, [this](qreal scale) {
         view->setCanvasScale(scale, view->viewport()->rect().center());
     });
@@ -138,6 +140,14 @@ void MainWindow::refreshWorkspace()
         panelsNeedLayout = true;
     }
     const bool canvas = workspace == Workspace::Manual || workspace == Workspace::Mapped;
+    // A gate overview has no editable QCA layers. Keep navigation and the
+    // Verilog editor available without offering a blank device for export.
+    const bool preview = isGatePreview();
+    insertModeButton->setEnabled(!preview);
+    toolBox->setEnabled(!preview);
+    generateCellLevelLayoutGraph->setEnabled(!preview);
+    if (preview && (currentMode == EditMode::Insert || currentMode == EditMode::ClockScheme))
+        dragModeButton->setChecked(true);
     view->setSourceReady(workspace == Workspace::Source);
     view->setStartPanelEnabled(!canvas && currentMode == EditMode::Select && placeRouteButton->isEnabled());
     customStatusBar->showCanvasControls(canvas);
@@ -239,8 +249,13 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
     const bool showCircuit = inspectorRoom && (design || mapped || (source && sourcePreview &&
         (layoutPreviewActive || verilogSourceDock->isHidden() || room >= 1060)));
     const bool showInfo = inspectorRoom && (mapped || design);
+    // At a fit scale below 20%, a 20-unit cell occupies less than four
+    // pixels. Keep the palette available on demand and bring it back for
+    // insertion. Measure the editor, not the viewport changed by folding.
+    const auto bounds = scene->fastRenderBounds();
+    const bool largeMap = mapped && (isGatePreview() || bounds.width() > 5 * width() || bounds.height() > 5 * height());
     const bool showLibrary = (design && room >= 560) ||
-        (mapped && (room >= 1150 || (currentMode == EditMode::Insert && room >= 750)));
+        (mapped && ((room >= 1150 && !largeMap) || (currentMode == EditMode::Insert && room >= 750)));
     const bool showSource = source || (design && room >= 1000 && width() >= 960)
         || (mapped && !verilogSourceEditor->document()->isEmpty() && room >= 1550);
 
@@ -312,13 +327,24 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
         // Size all pages together so switching between palettes
         // never resizes the canvas. Each column fits its own longest label.
         int twoColumns = 0;
+        int pairedWidth = 0;
         for (int i = 0; i < toolBox->count(); ++i) {
             auto *page = qobject_cast<QScrollArea *>(toolBox->widget(i));
-            const auto grid = page->widget()->layout()->sizeHint();
+            const auto *layout = page->widget()->layout();
+            const auto grid = layout->sizeHint();
             // Scroll the entire tile page before squeezing the rotation row.
             if (page == tilePage && layoutPanels) page->widget()->setMinimumHeight(grid.height());
             const bool scrolls = grid.height() + toolBox->tabBar()->sizeHint().height() > splitter->height();
-            twoColumns = qMax(twoColumns, grid.width() + (scrolls ? page->verticalScrollBar()->sizeHint().width() : 0));
+            const int scrollWidth = scrolls ? page->verticalScrollBar()->sizeHint().width() : 0;
+            twoColumns = qMax(twoColumns, grid.width() + scrollWidth);
+            // Balance the cell pairs without imposing a wider minimum on a resized palette.
+            if (i == 0 && !libraryWidth) {
+                int widest = 0;
+                for (auto *button : buttonGroup->buttons())
+                    widest = qMax(widest, button->sizeHint().width());
+                const auto margins = layout->contentsMargins();
+                pairedWidth = 2 * widest + margins.left() + margins.right() + layout->spacing() + scrollWidth;
+            }
         }
         const auto metrics = toolBox->tabBar()->fontMetrics();
         const int tabs = metrics.horizontalAdvance(tr("Cells")) + metrics.horizontalAdvance(tr("Tiles"))
@@ -327,7 +353,8 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
         // A height-only resize can add or remove a vertical scrollbar.
         if (!layoutPanels && twoColumns == toolBox->minimumWidth()) return;
         toolBox->setMinimumWidth(twoColumns);
-        const int target = libraryWidth ? UiScale::px(libraryWidth, tileScale) : twoColumns;
+        const int target = libraryWidth ? UiScale::px(libraryWidth, tileScale)
+                                        : qMax(twoColumns, qMin(pairedWidth, UiScale::px(160, tileScale)));
         const int library = qMin(target, qRound(width() * 0.28));
         const int sourcePart = qRound(1000 * sourceFraction);
         splitter->setSizes({library, sourcePart, 1000 - sourcePart});

@@ -110,6 +110,7 @@ public:
     void clearFastRender();
     bool hasFastRender() const;
     bool usesFastCells() const { return fastRenderEnabled; }
+    quint64 fastCellRevision() const { return cellRevision; }
     QRectF fastRenderBounds() const;
     QRectF exportContentBounds() const;
     const QVector<QVector<FastCellRecord>>& fastCellsByLayer() const;
@@ -147,6 +148,7 @@ protected:
 private:
     static quint64 packTileKey(int x, int y);
     void appendInteractiveFastCell(QCADCellItem *item);
+    void rebuildFastLayerIndex(int layer);
     void rebuildInteractiveFastLayer();
     void clearInteractiveFastLayer();
     bool shouldUseInteractiveFastLayer() const;
@@ -157,6 +159,7 @@ private:
     void drawFastCell(QPainter *painter, const FastCellRecord &cell, qreal lod);
     QColor colorForPhase(int phase) const;
     QPointF clockCenterForPosition(const QPointF &pos) const;
+    QRectF cellZoneRect(int x, int y) const;
     struct ClockHit {
         QCADClockScheme *item = nullptr;
         int fastIndex = -1;
@@ -192,7 +195,17 @@ private:
     QRectF fastBounds;
     QVector<QVector<FastCellRecord>> fastCellsPerLayer;
     QVector<bool> fastLayerVisible;
-    QVector<QHash<quint64, QVector<int>>> fastCellTilesPerLayer;
+    struct CellBin {
+        QVector<int> indices;
+        QVector<QPoint> points; // Same order as indices, ready for batched overview drawing.
+        void append(int index, const FastCellRecord &cell)
+        {
+            indices.append(index);
+            points.append({cell.x, cell.y});
+        }
+    };
+    quint64 cellRevision = 0;
+    QVector<QHash<quint64, CellBin>> fastCellTilesPerLayer;
     QVector<QSet<quint64>> fastCellOccupancyPerLayer;
     QVector<ClockRegionRecord> fastClocks;
     QHash<quint64, QVector<int>> fastClockTiles;

@@ -150,9 +150,12 @@ void initialize()
     initializeLanguage();
     const auto available = qApp->primaryScreen()->availableGeometry().size();
     s.zoom = qBound(70, settings().value("appearance/zoom", defaultPercent(available)).toInt(), 150);
-    s.libraryPixels = qBound(defaultLibraryFontSize,
-                             settings().value("appearance/libraryFontSize", defaultLibraryFontSize).toInt(),
-                             maxLibraryFontSize);
+    // 0.12.2 saved its 11 px default even when only the window zoom changed.
+    // Follow the new default, but keep a later explicit choice of 11 px.
+    const int oldDefault = settings().value("appearance/libraryFontDefault", 11).toInt();
+    const int saved = settings().value("appearance/libraryFontSize", oldDefault).toInt();
+    s.libraryPixels = saved == oldDefault ? defaultLibraryFontSize
+                                         : qBound(defaultLibraryFontSize, saved, maxLibraryFontSize);
     s.scheme = settings().value("appearance/theme", "dark").toString();
     apply();
 }
@@ -212,7 +215,14 @@ QFont uiFont(int scale)
 QFont workspaceFont(int scale)
 {
     auto result = uiFont(scale);
-    // Trim a single logical pixel without changing zoom or control dimensions.
+    // Keep menus and panels compact even when a narrow window caps the zoom.
+    result.setPixelSize(qMax(11, result.pixelSize() - 2));
+    return result;
+}
+
+QFont statusFont(int scale)
+{
+    auto result = uiFont(scale);
     result.setPixelSize(qMax(12, result.pixelSize() - 1));
     return result;
 }
@@ -293,19 +303,24 @@ QString style(const QString &css, int scale)
     if (result.contains('@')) {
         const bool dark = isDark();
         result.replace("@uiFont", QString::number(uiFontPixels(scale)) + "px")
-              .replace("@accent", dark ? "#528bff" : "#007acc")
-              .replace("@primaryHover", dark ? "#2f6ae0" : "#007fd0")
-              .replace("@primary", dark ? "#3668c6" : "#006bb1")
-              .replace("@tabs", dark ? "#1d1f23" : "#e9edf2")
+              .replace("@accent", dark ? "#679cff" : "#1972cb")
+              .replace("@primaryHover", dark ? "#436fc5" : "#105ca9")
+              .replace("@primary", dark ? "#3464b9" : "#156bc1")
+              .replace("@activeInk", dark ? "#92c4ff" : "#105ca9")
+              .replace("@activeFill", dark ? "#293f5a" : "#e6f1fe")
+              .replace("@activeLine", dark ? "#416c99" : "#aecff4")
+              .replace("@panel", dark ? "#232730" : "#f6f8fb")
+              .replace("@line", dark ? "#373e49" : "#dbe2eb")
+              .replace("@tabs", dark ? "#1d1f23" : "#edf1f6")
               .replace("@tabActive", dark ? "#383e4a" : "#ffffff")
               .replace("@tabInactive", dark ? "#21252b" : "#eff1f4")
               .replace("@input", dark ? "#1d1f23" : "#ffffff")
-              .replace("@statusHover", dark ? "#383e4a" : "#117abd")
-              .replace("@statusText", dark ? "#c2c8d2" : "#ffffff")
-              .replace("@statusBadge", dark ? "#98c379" : "#ffffff")
-              .replace("@statusError", dark ? "#ff818c" : "#ffe4e4")
-              .replace("@statusRunning", dark ? "#e5c07b" : "#fff1b5")
-              .replace("@status", dark ? "#21252b" : "#0063a3");
+              .replace("@statusHover", dark ? "#383e4a" : "#e5edf6")
+              .replace("@statusText", dark ? "#c2c8d2" : "#41556d")
+              .replace("@statusBadge", dark ? "#98c379" : "#08765c")
+              .replace("@statusError", dark ? "#ff818c" : "#ba3240")
+              .replace("@statusRunning", dark ? "#e5c07b" : "#1269ad")
+              .replace("@status", dark ? "#21252b" : "#f6f8fb");
     }
     return result;
 }
@@ -319,6 +334,7 @@ void setAppearance(const QString &themeName, int zoom, int libraryPixels)
     // if this screen's first-run default happens to be the same value.
     settings().setValue("appearance/zoom", zoom);
     settings().setValue("appearance/theme", themeName);
+    settings().setValue("appearance/libraryFontDefault", defaultLibraryFontSize);
     settings().setValue("appearance/libraryFontSize", libraryPixels);
     const bool libraryChanged = s.libraryPixels != libraryPixels;
     s.libraryPixels = libraryPixels;

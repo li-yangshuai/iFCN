@@ -64,7 +64,9 @@ def package(stage: Path, version: str, output: Path) -> Path:
     for entry in ("bin/fcnx_gui", "bin/ifcn_mapping_metrics", "bin/ifcn_sequential_pnr",
                   "bin/ifcn_combinational_pnr", "bin/ifcn_physical_benchmark",
                   "bin/ifcn_energy_analysis", "bin/ifcn_physical_state_layout",
-                  "bin/ifcn_paper_cyclic_pnr", extension,
+                  "bin/ifcn_paper_cyclic_pnr", "bin/ifcn_large_2ddwave", extension,
+                  "src/layout/python/ifcn/layout_validation.py",
+                  "src/layout/backend/src/algorithm/main/large_2ddwave.py",
                   "src/layout/backend/src/algorithm/main/test_normal_graph_draw.py"):
         if not (stage / entry).is_file():
             raise FileNotFoundError(f"Missing runtime file: {entry}")

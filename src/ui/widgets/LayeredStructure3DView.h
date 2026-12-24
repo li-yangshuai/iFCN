@@ -80,9 +80,8 @@ private:
                         bool bold = true);
     void addClockGenerator(const QRectF &bounds);
     void addClockPattern(qreal z);
-    void addEncodedPattern(qreal z);
+    class PatternItem;
     void addCellLayer(int layerIndex, qreal z);
-    void addCellBridge(const CellRecord &cell, qreal z);
     void rebuildScene();
     qreal fittedScale() const;
     void zoomBy(qreal factor);

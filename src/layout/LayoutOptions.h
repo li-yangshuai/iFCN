@@ -4,7 +4,7 @@
 
 enum class LayoutMethod {
     Irregular, Fixed2DDWave, Heuristic, MultiAgent, RegisterCut, CyclicFeedback,
-    MaxCompaction2DDWave
+    Large2DDWave
 };
 
 struct LayoutOptions {

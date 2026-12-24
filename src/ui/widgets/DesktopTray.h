@@ -32,6 +32,6 @@ private:
     QAction *openAction, *quitAction;
     QPointer<QWidget> task, hiddenDialog;
     QTimer *trayCheck;
-    bool closing = false, background = false, quitOnClose = true, notified = false;
+    bool closing = false, background = false, quitOnClose = true;
     std::function<void()> pending;
 };

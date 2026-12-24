@@ -194,7 +194,15 @@ def dag_from_candidate(candidate, validation):
             'output_count':sum(bool(n['is_output']) for n in nodes)}
 
 
-def export_native_ifcn(candidate, output, algorithm):
+# One-based phase numbers, indexed by [y][x] as in the native chessboard.
+FIXED_CLOCK_PHASES = {
+    'USE': ((1, 2, 3, 4), (4, 3, 2, 1), (3, 4, 1, 2), (2, 1, 4, 3)),
+    'RES': ((4, 1, 2, 3), (1, 2, 1, 4), (2, 3, 4, 1), (1, 4, 3, 2)),
+    '2DDWave': ((1, 2, 3, 4), (2, 3, 4, 1), (3, 4, 1, 2), (4, 1, 2, 3)),
+}
+
+
+def export_native_ifcn(candidate, output, algorithm, *, fixed_scheme=None):
     """Serialize the actual C++ routing using the existing combinational IFCN format.
 
     Native phases are 1..N; the shared IFCN/QCA mapping reader expects 0..N-1.
@@ -222,6 +230,20 @@ def export_native_ifcn(candidate, output, algorithm):
     phase_scope = candidate.get('phase_map_scope', 'occupied')
     if phase_scope not in ('occupied', 'board'):
         raise ValueError('IFCN phase_map_scope must be occupied or board')
+    period = None
+    if fixed_scheme is not None:
+        if phase_count == 3 and fixed_scheme == '2DDWave':
+            period = ((1, 2, 3), (2, 3, 1), (3, 1, 2))
+        elif phase_count == 4 and fixed_scheme in FIXED_CLOCK_PHASES:
+            period = FIXED_CLOCK_PHASES[fixed_scheme]
+        else:
+            raise ValueError(f'Unsupported {phase_count}-phase clock template: {fixed_scheme}')
+        dx, dy = candidate.get('offset_x', 0), candidate.get('offset_y', 0)
+        if any(type(value) is not int or not 0 <= value < phase_count for value in (dx, dy)):
+            raise ValueError('Invalid fixed-clock template offset')
+        for (x, y), phase in phases.items():
+            if phase != period[(y + dy) % phase_count][(x + dx) % phase_count]:
+                raise ValueError(f'Stored phase at {(x, y)} disagrees with the {fixed_scheme} clock template')
     phase_points = used
     if phase_scope == 'board':
         phase_points = {(x, y) for y in range(min_y, max_y + 1)
@@ -232,26 +254,34 @@ def export_native_ifcn(candidate, output, algorithm):
         return f'({p[0]-min_x},{p[1]-min_y})'
     lines = [f'#circuit name: {output.stem}', f'#algorithm: {algorithm}', '#mapping mode: combinational',
              '#primary output nodes: ' + ','.join(str(n['id']) for n in candidate['nodes'] if n.get('is_output')),
-             f'#phase count: {phase_count}', '#clock scheme: irregular', '#clock scheme consistency: success',
+             f'#phase count: {phase_count}', f'#clock scheme: {fixed_scheme or "irregular"}', '#clock scheme consistency: success',
              f'#layout area: width: {width}, height: {height}, area: {width*height}',
-             '#nodes info', '### nodeIndex, nodeName, nodeType, nodePosition ###']
+             ]
+    if period:
+        lines += [f'#phase origin: top-left=({min_x},{min_y})', f'#pattern offset: {dx},{dy}']
+    lines += ['#nodes info', '### nodeIndex, nodeName, nodeType, nodePosition ###']
     for node in candidate['nodes']:
         lines.append(f"{node['id']}, {node['name']}, {node['type']}, {coord((node['x'],node['y']))};")
     lines += ['#nodes info', '#paths info', '### {node1, node2} : path ###']
     for route in candidate['routes']:
         lines.append(f"({route['source']},{route['target']}): "+','.join(coord(p) for p in route['path'])+';')
+    size = phase_count if period else 4
+    encoding = 'periodic_hex_2bit_row_major' if period else 'packed_hex_2bit_row_major'
     lines += ['#paths info', '#phase map',
-              f'#phase codec: phase_count={phase_count}, block_size=4, encoding=packed_hex_2bit_row_major']
-    for tile_y in range((height + 3) // 4):
-        for tile_x in range((width + 3) // 4):
+              f'#phase codec: phase_count={phase_count}, block_size={size}, encoding={encoding}']
+    for tile_y in range(1 if period else (height + size - 1) // size):
+        for tile_x in range(1 if period else (width + size - 1) // size):
             code = 0
-            for local_y in range(4):
-                for local_x in range(4):
-                    point = (min_x + 4 * tile_x + local_x, min_y + 4 * tile_y + local_y)
-                    phase = phases[point] - 1 if point in phase_points else 0
+            for local_y in range(size):
+                for local_x in range(size):
+                    x, y = min_x + size * tile_x + local_x, min_y + size * tile_y + local_y
+                    if period:
+                        phase = period[(y + dy) % size][(x + dx) % size] - 1
+                    else:
+                        phase = phases[x, y] - 1 if (x, y) in phase_points else 0
                     # Each row is one byte, column zero is that byte's LSB.
-                    code |= phase << (8 * (3 - local_y) + 2 * local_x)
-            lines.append(f'tile({tile_x},{tile_y}):0x{code:08x};')
+                    code |= phase << (8 * (size - 1 - local_y) + 2 * local_x)
+            lines.append(f'tile({tile_x},{tile_y}):0x{code:0{2*size}x};')
     lines += ['#phase map', '']
     output.write_text('\n'.join(lines))
     return width,height

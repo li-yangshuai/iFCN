@@ -4,13 +4,25 @@ Use **File → Open** to load a layout from [results](../results/). Try [XOR2](.
 
 The Start page lets you choose **FCN** or **MolFCN**. Each project opens in a separate tab. Use **File → Start Page** or **Ctrl+Alt+Home** to return. Under MolFCN, choose **New MolFCN Design** for the SIM(7) library or **2×2 Switch** for a populated circuit.
 
-Use **Edit → Preferences → Appearance → Tile library font size** to adjust the text inside the QCA and MolFCN **Tiles** panels. The default is 11 px at 100% window zoom. **Apply** saves the new size, and **Restore Defaults** resets it when applied.
+Use **Edit → Preferences → Appearance → Tile library font size** to adjust the text inside the QCA and MolFCN **Tiles** panels. The default is 10 px at 100% window zoom. **Apply** saves the new size, and **Restore Defaults** resets it when applied.
+
+## Canvas preview
+
+QCA and MolFCN share the preview controls to the right of the document tabs. On narrow windows use the dropdown or **View → Preview**. The setting applies to the current tab and leaves the circuit, zoom and placement tool unchanged.
+
+- **Auto** shows individual cells up close and recognized gates at overview scale. Use the mouse wheel over the canvas to change the scale.
+- **Cells** keeps the physical view while zooming.
+- **Gates** keeps the schematic view while zooming. Areas without a recognized gate still show cells. Selecting an individual cell reveals its tile for editing.
+
+At very small scales, labels disappear where they would overlap and dense QCA layouts use a density view. Zoom back in to see details.
 
 ## FCN
 
 Under FCN, start a manual layout with **QCA Canvas** or load source with **Import Verilog**. Select **Verilog Source** in the left sidebar to open the editor. Drag file tabs to reorder them, or press Ctrl+Tab to switch designs.
 
-In **Tiles**, try 80% zoom to read gate names and fan-in → fan-out counts. Blue arrows enter a tile, orange arrows leave. Switch to **Cells** or zoom in to inspect the physical cells.
+In **Auto** preview, try 80% zoom to read gate names and fan-in → fan-out counts. Blue arrows enter a tile, orange arrows leave. Choose **Cells** in the preview controls or zoom in to inspect the physical cells.
+
+In a mapped `.ifcn` layout, `CROSS` marks a bridge passing over a main-layer wire. A vertical stack only changes the layer of one track. The preview draws separate tracks in the same zone using their cell positions. Paired arrows indicate two tracks along a shared edge. **Layout Info** counts crossover segments, which can differ in number from the marked zones.
 
 Use **Pan** to move the canvas and **Fit** to see the entire layout. **View → Reset Workspace Layout** restores the default panels.
 
@@ -22,6 +34,10 @@ Opening a saved layout by itself shows the recorded routing. Run **Place & Route
 
 Changing the whole scheme preserves existing cell phases. Choose **Sync Cell Phases to Zones** to update them in one undoable step.
 
+For a regular clock, **Layout Info → Clock matrix** shows the size of the pattern saved in the `.ifcn` file. The `periodic_hex_2bit_row_major` encoding stores one complete 3×3 or 4×4 matrix in `tile(0,0)`. Each byte represents one row, with the first column in the low two bits. For a period of size `N`, tile `(x,y)` uses `matrix[y % N][x % N]`. The matrix already includes the crop and pattern offsets. A four-phase 2DDWave layout starting at phase zero uses `0xe4394e93`.
+
+Irregular clock maps use `packed_hex_2bit_row_major` with a separate code for each block. Older expanded and packed files still load. The **Phase Codes** tool displays the expanded layout so you can inspect individual blocks.
+
 Choose **Tools → Encode Clock Phases** to preview the hexadecimal code and phase matrix for each 3×3 or 4×4 block of clock zones. Click a block in **Phase Codes** to highlight it on the layout. **Clear** removes the preview and preserves the clock zones.
 
 Choose **Simulation → Edit Input Vectors…** (Ctrl+F). Each column is one clock cycle. Toggle a bit, press 0 or 1, or paste one binary vector per line in the input order shown. **All Combinations** enumerates up to 10 unlocked inputs. Locked rows use the first cycle’s value during enumeration.
@@ -32,7 +48,11 @@ Choose **Bistable** or **Coherence** and press Ctrl+Enter. The solver takes a sn
 
 **Simulation** and **Energy Analysis** each open a results window when a run finishes. Ctrl+click the path in the status bar to open its folder. Each menu keeps the last three runs for the current design tab. After a layout edit, use **Run Again** to refresh a result.
 
-Under **Place & Route → Combinational**, choose **2DDWave-LGD** (Layered Graph Drawing) to keep input launch cycles aligned. Choose **2DDWave-LGD Max** to try removing more rows and columns. Check **Input sync** before using a Max layout.
+Under **Place & Route → Combinational**, choose **2DDWave-LGD** (Layered Graph Drawing) for smaller circuits. It removes spare rows and columns while keeping primary inputs in the same launch cycle.
+
+For larger scalar netlists, choose **2DDWave-LGD Large**. Try [c432.v](../benchmarks/ISCAS85/c432.v). iFCN plans tracks and ports, then checks the routed layout and maps it to QCA cells. **Layout Info → Repeat crossings** counts additional crossings between the same pair of sources. The total appears under **Cross**. Layouts above the interactive cell limit open in gate preview. Use the wheel to inspect gates and **Fit** to return to the full layout.
+
+Both LGD methods require synchronized inputs. Older [LGD Max layouts](../results/Combinational/04-Fixed-2DDWave-Max-Compaction/) still open with their original algorithm name. If **Layout Info → Input sync** reads **Misaligned**, inspect the geometry only. To regenerate a synchronized layout, open the source Verilog and run LGD or Large.
 
 **Random Clocking** and **Multi-agent** try up to 200 candidate layouts by default. Adjust **Search attempts** and **Time budget** to control the search.
 
@@ -70,7 +90,7 @@ Choose a mode, select a circuit and click **Run simulation**.
 
 ## Background tasks
 
-Closing the main window moves iFCN to the system tray by default. While PULSE, native DB17 simulation or molecular routing is running, closing the task window also hides the workspace and leaves the calculation running. Use **Cancel** to stop the calculation. Click the tray icon or choose **Open iFCN** to return to the same session. Task notifications depend on your desktop settings.
+Closing the main window silently moves iFCN to the system tray by default. While PULSE, native DB17 simulation or molecular routing is running, closing the task window also hides the workspace and leaves the calculation running. Use **Cancel** to stop the calculation. Click the tray icon or choose **Open iFCN** to return to the same session. Task notifications depend on your desktop settings.
 
 After the task finishes, choose **Quit iFCN** from the tray menu to exit. iFCN prompts you to save modified designs. To restore normal close behavior, turn the option off in **Edit → Preferences… → Window behavior**. Desktops without a system tray use normal close behavior automatically.
 

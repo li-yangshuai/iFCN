@@ -86,12 +86,15 @@ void QCADView::setCellGridVisible(bool visible)
     viewport()->update();
 }
 
-void QCADView::setZonePreview(bool active)
+void QCADView::setZonePreview(bool active, bool singleCell)
 {
+    cellBrush = singleCell;
+    active = active || singleCell;
     placedHere = false;
     if (zonePreview == active) {
         if (active && !clockHighlight.isEmpty())
             viewport()->update(mapFromScene(clockHighlight).boundingRect().adjusted(-3, -3, 3, 3));
+        updateClockHighlight();
         return;
     }
     zonePreview = active;
@@ -120,7 +123,8 @@ void QCADView::setClockMenuTarget(const QRectF &region)
 void QCADView::updateClockHighlight()
 {
     QRectF next = clockMenuTarget;
-    if (next.isEmpty() && zonePreview && viewport()->rect().contains(clockPointer)) {
+    if (next.isEmpty() && zonePreview && (!cellBrush || tileOverviewVisible()) &&
+        viewport()->rect().contains(clockPointer)) {
         if (auto *canvas = qobject_cast<QCADScene *>(scene()))
             next = canvas->clockZoneRectAt(mapToScene(clockPointer));
     }
@@ -153,11 +157,14 @@ void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
 {
     QGraphicsView::drawForeground(painter, rect);
     auto *canvas = qobject_cast<QCADScene *>(scene());
+    // Opaque gates cover the guides only inside recognized tiles.
+    if (cellGridVisible && !rect.isEmpty())
+        drawGrid(painter, rect);
     if (canvas && canvas->tileOverlay)
         drawTileOverview(painter, canvas, rect);
     if (canvas && !canvas->tileSites().isEmpty() && clockMenuTarget.isEmpty() && !clockHighlight.isEmpty()) {
         if (!placedHere) canvas->drawTilePreview(painter, clockHighlight);
-    } else if (!clockHighlight.isEmpty()) {
+    } else if (!clockHighlight.isEmpty() && (!cellBrush || !clockMenuTarget.isEmpty())) {
         painter->save();
         painter->setBrush(Qt::NoBrush);
         QPen pen(Qt::white, 4);
@@ -170,8 +177,10 @@ void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
         painter->drawRect(clockHighlight);
         painter->restore();
     }
-    if (!cellGridVisible || rect.isEmpty()) return;
+}
 
+void QCADView::drawGrid(QPainter *painter, const QRectF &rect) const
+{
     // Cell centers snap to multiples of GRID_SIZE. Outline their boundaries
     // and emphasize every 5 x 5 clock tile, including at negative coordinates.
     // Draw in the view only, so guides never enter the document or its exports.
@@ -179,7 +188,7 @@ void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
     if (scale <= 0) return;
     constexpr qreal origin = -GRID_SIZE / 2.0;
     constexpr int cellsPerZone = CLOCK_SCHEME_SIZE_5 / GRID_SIZE;
-    qreal step = tileOverviewVisible() ? CLOCK_SCHEME_SIZE_5 : GRID_SIZE;
+    qreal step = GRID_SIZE;
     while (step * scale < 9) step *= cellsPerZone;
     QVector<QLineF> minor, major;
     const auto lines = [&](qreal from, qreal to, bool vertical) {
@@ -278,8 +287,20 @@ void QCADView::resizeEvent(QResizeEvent *event)
     // (such as centering a selected gate) all change the viewport transform.
     if (fittedBounds.isValid() && fittedViewport != viewportTransform())
         fittedBounds = {};
+    // Maximizing the window can expose more space than the old scroll range
+    // allows, especially after zooming near a corner. Keep the same scene
+    // point under the centre even when Qt would clamp to the nearest edge.
+    const auto oldSize = event->oldSize();
+    const bool preserveCenter = scene() && !emptyStateVisible && !fittedBounds.isValid()
+        && !oldSize.isEmpty() && !event->size().isEmpty();
+    const auto center = viewportTransform().inverted().map(QPointF(oldSize.width() / 2., oldSize.height() / 2.));
     QGraphicsView::resizeEvent(event);
-    if (fittedBounds.isValid()) fitLayout(fittedBounds);
+    if (fittedBounds.isValid()) {
+        fitLayout(fittedBounds);
+    } else if (preserveCenter) {
+        ensurePanTargetVisible(center);
+        centerOn(center);
+    }
     if (zonePreview) updateClockHighlight();
     updateStartPanel();
 }
@@ -359,11 +380,21 @@ void QCADView::wheelEvent(QWheelEvent *event)
     event->accept();
 }
 
+qreal QCADView::minimumCanvasScale() const
+{
+    // A routed circuit can already fit below 5%. Keep a stable lower bound
+    // after zooming in, independent of scroll range and prior wheel events.
+    auto *canvas = qobject_cast<QCADScene *>(scene());
+    if (!canvas || !canvas->hasFastRender()) return 0.05;
+    const auto size = canvas->fastRenderBounds().size();
+    // Keep at least a thumbnail visible even on the smallest workspace.
+    return qMin<qreal>(0.05, 160.0 / qMax(size.width(), size.height()));
+}
+
 void QCADView::setCanvasScale(qreal requestedScale, QPoint viewportPos)
 {
     const qreal currentScale = transform().m11();
-    // Very large circuits can already be fitted below the normal wheel limit.
-    const qreal clampedScale = qBound(qMin(currentScale, qreal(0.05)), requestedScale, qreal(48.0));
+    const qreal clampedScale = qBound(qMin(currentScale, minimumCanvasScale()), requestedScale, qreal(48.0));
 
     if (!qFuzzyCompare(currentScale, clampedScale)) {
         fittedBounds = {};

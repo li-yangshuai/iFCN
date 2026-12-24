@@ -2,28 +2,35 @@
 #define GATELEVELMAPPING_H
 
 #include <QObject>
+#include <QGraphicsObject>
+#include <QPointer>
 #include <QString>
 #include <QMap>
 #include <QPair>
 #include <QPoint>
+#include <QSet>
 #include <QVector>
 #include <QHash>
 #include <QStringList>
 #include "ui/view/QCADScene.h"
 #include <map>
+#include <optional>
 #include <set>
 #include <tuple>
 #include <vector>
 #include <utility>
 #include <mapping/mapping.h>
 #include <mapping/io/ifcnPrimaryOutputs.h>
+#include <layout/algorithms/phase_codec.h>
 using namespace fcngraph;
 class MainWindow;  // 前向声明
 
 
 inline uint qHash(const QPoint &key, uint seed = 0) noexcept
 {
-    return qHash((static_cast<quint64>(key.x()) << 32) ^ quint64(key.y()), seed);
+    // Qt 5 folds a packed quint64 down to (2*x) XOR y. A large square
+    // grid then puts millions of tiles into only a few thousand buckets.
+    return (uint(key.x()) * 0x9e3779b1u) ^ (uint(key.y()) * 0x85ebca77u) ^ seed;
 }
 
 class GateLevelMapping : public QObject
@@ -55,6 +62,17 @@ public:
 
     MappingMode resolvedMappingMode() const noexcept { return mappingMode; }
     bool hasExplicitMappingMode() const noexcept { return mappingModeExplicit; }
+    int logicGateCount() const;
+    bool overviewOnly() const noexcept { return !overview.isNull(); }
+    static QVector<QPoint> previewPath(const QVector<QPoint> &path);
+    int clockPeriodSize() const noexcept { return phasePeriod ? phaseCodecBlockSize : 0; }
+    // Both stored and reconstructed templates begin at file coordinate (0, 0).
+    const fcngraph::phase_codec::PhaseMatrix *clockTemplate() const noexcept
+    {
+        if (phasePeriod) return &*phasePeriod;
+        return legacyPhasePeriod ? &*legacyPhasePeriod : nullptr;
+    }
+    static QPoint clockGridOrigin() { return {2, 2}; }
     void resetForCellLayout(const QStringList &layerNames);
 
 public slots:
@@ -83,12 +101,16 @@ private:
     void parsePhaseLine(const QString &line);
     bool parsePhysicalPhaseLine(const QString &line, QString *errorMessage);
     void parsePhaseCodecLine(const QString &line);
+    QString expandPeriodicPhases(const QSet<QPoint> &occupied);
     void applyClockSchemePhaseTemplate();
     QString validateParsedRouteGeometry() const;
     MainWindow *mainWindow;
+    QPointer<QGraphicsObject> overview; // Owned by the scene, never an editable cell.
     int phaseCodecPhaseCount = 4;
     int phaseCodecBlockSize = 4;
     bool phaseCodecDeclared = false;
+    std::optional<fcngraph::phase_codec::PhaseMatrix> phasePeriod;
+    std::optional<fcngraph::phase_codec::PhaseMatrix> legacyPhasePeriod;
     bool packedPhasesSeen = false;
     bool legacyEncodedPhaseMap = false;
     MappingMode mappingMode = MappingMode::Combinational;

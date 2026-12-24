@@ -15,7 +15,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DIFCN_BUILD_LAYOUT_BINDINGS=ON \
   -DPython3_EXECUTABLE="$IFCN_LAYOUT_PYTHON" \
   -Dpybind11_DIR="$("$IFCN_LAYOUT_PYTHON" -m pybind11 --cmakedir)"
-cmake --build build --target iFCN_Lab ifcn_mapping_metrics -j2
+cmake --build build --target iFCN_Lab ifcn_mapping_metrics ifcn_large_2ddwave fcnx_gui -j2
 ```
 
 The defaults are `build/venv` and `build/python/lib`. Set `IFCN_LAYOUT_ROOT` for a relocated GUI backend. The parser accepts `auto`, `compact` and `layered` through `IFCN_LAYOUT_PARSE_MODE`.
@@ -39,11 +39,24 @@ For aligned inputs, choose **Place & Route → Combinational → 2DDWave-LGD**. 
 
 A legal route passes the layout and clock checks. Verify physical waveforms separately.
 
-### 2DDWave-LGD Max
+### 2DDWave-LGD Max (legacy CLI)
 
-Choose **Place & Route → Combinational → 2DDWave-LGD Max** or add `--max-compaction` to the single-circuit command. This mode starts with aligned inputs, then allows different input launch cycles while contracting the grid. Routes must still follow the four-phase 2DDWave template and pass topology and gate port checks.
+To reproduce archived Max runs, add `--max-compaction` to the single-circuit command. This option is available only on the command line. It starts with aligned inputs, then allows different input launch cycles while contracting the grid. Routes must still follow the four-phase 2DDWave template and pass topology and gate port checks.
 
 The `<circuit>_max_compaction` directory keeps previews separate from fixed-clock runs. **Area reduction** compares the final grid with the initial routed grid in that run. **Input sync** reports the final launch alignment. **Misaligned** layouts are geometry previews with `layout_legal=false`. Neither mode runs a physical simulation.
+
+### 2DDWave-LGD Large
+
+Choose **Place & Route → Combinational → 2DDWave-LGD Large** for scalar combinational Verilog. Large uses the compact parser with explicit fanout nodes and accepts up to 8,255 parsed nodes. It generates several initial orders, assigns tracks and ports, repairs repeated crossings, and compacts the grid while preserving a common input wave. It needs the Python extension and both native tools in the build above. It does not use Graphviz or require a saved plan.
+
+```bash
+"$IFCN_LAYOUT_PYTHON" src/layout/backend/src/algorithm/main/large_2ddwave.py \
+  --benchmark benchmarks/ISCAS85/c432.v --output-dir build/runs/c432_large_2ddwave
+```
+
+The GUI uses a separate `<circuit>_large_2ddwave` folder. The CLI writes to the requested output directory. Both produce `<circuit>_large_2ddwave.ifcn` and `<circuit>_large_2ddwave_summary.json` after route, clock and QCA mapping checks pass. A rejected plan leaves earlier results intact. The report lists the checks and the correspondence between original and normalized identifiers. Critical path length counts tiles from the common input wave through the last output, including both endpoints. Divide it by four to obtain clock cycles. No simulation runs during placement and routing.
+
+For a nonstandard build, set `IFCN_MAPPING_METRICS_EXE` to the absolute path of `ifcn_mapping_metrics` and keep `ifcn_large_2ddwave` alongside it. The default interactive limit is 500,000 cells. To change it, set `IFCN_MAX_INTERACTIVE_MAPPING_CELLS` before opening the layout. Zero disables this limit and can require several gigabytes of memory.
 
 ### 16-input parity
 

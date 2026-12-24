@@ -2,14 +2,15 @@
 """Check fixed-clock GA search results against the exported geometry and phases."""
 import argparse
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "benchmarks"))
-from generate_regular_layouts import complete_fixed_clock_template, ga_grid_options
-from ifcn.layout_validation import validate_candidate
+from generate_regular_layouts import ga_grid_options
+from ifcn.layout_validation import export_native_ifcn, validate_candidate
 
 
 BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
@@ -42,6 +43,23 @@ def run(binary, scheme, case, *options, suite="TOY", expected=0):
         assert candidate["auto_grid"] == ("--auto-grid" in options)
         assert candidate["stop_after_first"] == ("--stop-after-first" in options)
         return candidate
+
+
+def check_clock_export(candidate, scheme, origin, width, height):
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "layout.ifcn"
+        assert export_native_ifcn(candidate, output, "heuristic", fixed_scheme=scheme) == (width, height)
+        text = output.read_text()
+    assert f"#clock scheme: {scheme}\n" in text and "encoding=periodic_hex_2bit_row_major" in text
+    assert text.count("\ntile(") == 1
+    rows = bytes.fromhex(re.search(r"tile\(0,0\):0x([0-9a-f]{8});", text)[1])
+    # Validate the entire repeat even on a board narrower than four tiles.
+    dx = origin[0] + candidate["offset_x"]
+    dy = origin[1] + candidate["offset_y"]
+    for y in range(max(height, 4)):
+        for x in range(max(width, 4)):
+            phase = (rows[y % 4] >> (2 * (x % 4))) & 3
+            assert phase + 1 == PHASES[scheme][(y + dy) % 4][(x + dx) % 4]
 
 
 def validate(candidate):
@@ -96,10 +114,7 @@ def validate(candidate):
     width, height = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
     assert (width, height) == (candidate["used_width"], candidate["used_height"])
     assert width * height == candidate["used_area"]
-    board = complete_fixed_clock_template(candidate, candidate["scheme"])
-    assert len(board["cells"]) == width * height
-    for tile in board["cells"]:
-        assert tile["phase"] == template[(tile["y"] + dy) % 4][(tile["x"] + dx) % 4]
+    check_clock_export(candidate, candidate["scheme"], (min(xs), min(ys)), width, height)
 
 
 def check_benchmark_grid():
@@ -114,16 +129,15 @@ def check_benchmark_grid():
     # Exercise both axes, including empty tiles, even for a zero-offset GA winner.
     for scheme in ("USE", "RES"):
         pattern = PHASES[scheme]
-        nodes = [{"x": 2, "y": 1}, {"x": 4, "y": 3}]
+        nodes = [dict(id=0, name="a", type="input", x=2, y=1),
+                 dict(id=1, name="y", type="output", x=4, y=3)]
         candidate = {"nodes": nodes, "routes": [], "offset_x": 1, "offset_y": 2,
                      "cells": [dict(p, phase=pattern[(p["y"] + 2) % 4][(p["x"] + 1) % 4])
                                for p in nodes]}
-        board = complete_fixed_clock_template(candidate, scheme)
-        assert len(board["cells"]) == 9
-        assert all(c["phase"] == pattern[(c["y"] + 2) % 4][(c["x"] + 1) % 4] for c in board["cells"])
+        check_clock_export(candidate, scheme, (2, 1), 3, 3)
         candidate["cells"][0]["phase"] = candidate["cells"][0]["phase"] % 4 + 1
         try:
-            complete_fixed_clock_template(candidate, scheme)
+            check_clock_export(candidate, scheme, (2, 1), 3, 3)
         except ValueError as error:
             assert "disagrees" in str(error)
         else:

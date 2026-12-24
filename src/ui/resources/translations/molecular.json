@@ -141,7 +141,7 @@
     "SIM(7) molecular AND gate": "SIM(7) 分子与门",
     "QCA AND gate": "QCA 与门",
     "Build SIM(7) molecular circuits and simulate them with DB17 or PULSE.": "搭建 SIM(7) 分子电路，使用 DB17 或 PULSE 进行仿真。",
-    "Place QCA cells or route Verilog circuits, then simulate and analyze energy.": "手动放置 QCA 元胞，或从 Verilog 自动布局布线，进行电路仿真与功耗分析。",
+    "Design and simulate QCA circuits. Route large Verilog netlists with 2DDWave-LGD Large.": "设计和仿真 QCA 电路，用 2DDWave-LGD Large 对大规模 Verilog 网表自动布局布线。",
     "New MolFCN Design": "新建 MolFCN 设计",
     "New FCN Design": "新建 FCN 设计",
     "2×2 Switch": "2×2 交换块",

@@ -11,19 +11,99 @@
 #include <QShowEvent>
 #include <QResizeEvent>
 #include <QSignalBlocker>
+#include <QPainter>
+#include <QStyleOptionGraphicsItem>
 #include <QWindow>
 #include <algorithm>
+#include <charconv>
+#include <iterator>
 #include <unordered_map>
 #include <unordered_set>
 #include <limits>
 #include <exception>
 #include <string>
-#include <layout/algorithms/phase_codec.h>
 #include "layout/FixedClock.h"
 #include <mapping/io/ifcnMappingMetadata.h>
 #include "ui/mainwindow/MainWindow.h"
 
 namespace {
+// A single scene item keeps Fit, pan, zoom and node highlighting usable
+// without allocating a graphics item (or a cell) for every occupied site.
+class GatePreview final : public QGraphicsObject
+{
+    static constexpr int pitch = CLOCK_SCHEME_SIZE_5;
+    struct Gate {
+        QRectF rect;
+        QColor color;
+        QString label;
+    };
+    QVector<QLineF> segments;
+    QVector<Gate> gates;
+    QRectF bounds;
+
+    static QPointF center(const QPoint &tile)
+    {
+        const auto origin = GateLevelMapping::clockGridOrigin();
+        const qreal offset = (pitch - GRID_SIZE) / 2.0;
+        return (QPointF(tile) + QPointF(origin)) * pitch + QPointF(offset, offset);
+    }
+
+public:
+    GatePreview(const GateLevelMapping &mapping, const std::set<int> &outputs)
+    {
+        setAcceptedMouseButtons(Qt::NoButton);
+        setFlag(ItemUsesExtendedStyleOption);
+        setZValue(-1);
+        for (const auto &path : mapping.routes) {
+            // Preserve every bend, including those of legacy multi-bend files.
+            int start = 0;
+            for (int i = 1; i < path.size(); ++i) {
+                if (i + 1 < path.size() && path[i+1] - path[i] == path[i] - path[i-1]) continue;
+                const QLineF line(center(path[start]), center(path[i]));
+                segments.append(line);
+                bounds |= QRectF(line.p1(), line.p2()).normalized().adjusted(-5, -5, 5, 5);
+                start = i;
+            }
+        }
+        for (const auto &node : mapping.nodes) {
+            const QPointF p = center(node.pos);
+            const bool output = outputs.count(node.index) || node.type == "output";
+            const bool input = node.type == "input";
+            const QColor color = output ? QColor(196, 65, 92) : input ? QColor(0, 116, 185)
+                : node.type == "not" ? QColor(109, 83, 174) : QColor(20, 117, 110);
+            const QString label = input ? "IN" : node.type == "output" ? "OUT"
+                : node.type == "fanout" ? "FAN" : node.type.toUpper();
+            const QRectF rect(p.x() - 43, p.y() - 34, 86, 68);
+            gates.append({rect, color, label});
+            bounds |= rect;
+        }
+    }
+
+    QRectF boundingRect() const override { return bounds; }
+    void paint(QPainter *p, const QStyleOptionGraphicsItem *opt, QWidget *) override
+    {
+        const qreal side = pitch * QStyleOptionGraphicsItem::levelOfDetailFromTransform(p->worldTransform());
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, side >= 5);
+        p->setPen(QPen(QColor(55, 101, 144, side < 2 ? 60 : 190), side < 14 ? 0 : 7));
+        p->drawLines(segments);
+        p->setPen(Qt::NoPen);
+        QFont font = p->font();
+        font.setBold(true);
+        font.setPixelSize(22);
+        p->setFont(font);
+        for (const auto &gate : gates) {
+            if (!opt->exposedRect.intersects(gate.rect)) continue;
+            p->fillRect(gate.rect, gate.color);
+            if (side >= 44) {
+                p->setPen(Qt::white);
+                p->drawText(gate.rect, Qt::AlignCenter, gate.label);
+            }
+        }
+        p->restore();
+    }
+};
+
 QScreen *screenForWidget(QWidget *widget)
 {
     if (widget != nullptr) {
@@ -96,6 +176,13 @@ qulonglong lastUnsignedNumber(const QString &text)
 bool exceedsInteractiveLimit(qulonglong value, qulonglong limit)
 {
     return limit > 0 && value > limit;
+}
+
+QSize phaseLayoutSize(const QString &area)
+{
+    static const QRegularExpression width(QStringLiteral("width\\s*:\\s*(\\d+)"));
+    static const QRegularExpression height(QStringLiteral("height\\s*:\\s*(\\d+)"));
+    return {width.match(area).captured(1).toInt(), height.match(area).captured(1).toInt()};
 }
 
 class CenteredMessageBox : public QMessageBox
@@ -235,13 +322,17 @@ void GateLevelMapping::resetForCellLayout(const QStringList &layerNames)
 
 void GateLevelMapping::swapMappingData(GateLevelMapping &other)
 {
+    delete overview.data();
+    overview = other.overview;
+    other.overview = nullptr;
     // Keep the QObject and its signal connections attached to the editor.
     const auto data = [](GateLevelMapping &m) {
         return std::tie(m.circuitName, m.nodes, m.routes, m.routeIterationDistances,
                         m.mappedRouteCells, m.coordPhaseMap, m.physicalPhaseMap,
                         m.hasPhysicalPhaseMap, m.exactPhysicalPhaseTrace, m.metadata,
                         m.currentMappingFilePath, m.phaseCodecPhaseCount, m.phaseCodecBlockSize,
-                        m.phaseCodecDeclared, m.packedPhasesSeen, m.legacyEncodedPhaseMap,
+                        m.phaseCodecDeclared, m.phasePeriod, m.legacyPhasePeriod,
+                        m.packedPhasesSeen, m.legacyEncodedPhaseMap,
                         m.mappingMode, m.mappingModeExplicit, m.emittedPhysicalSites,
                         m.primaryOutputs, m.primaryOutputCellNames);
     };
@@ -257,8 +348,10 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath, bool s
     GateLevelMapping candidate;
     candidate.mainWindow = mainWindow;
     if (!candidate.loadCandidate(filePath, showDialogs)) return false;
+    const bool refit = overviewOnly() || candidate.overviewOnly();
     swapMappingData(candidate);
     mainWindow->view->setTileMapping(*this);
+    if (refit) mainWindow->centerViewOnItems();
     mainWindow->updateLayoutInfoFromMapping(*this);
     emit mappingLoaded();
     if (showDialogs) {
@@ -272,6 +365,18 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath, bool s
             .arg(coordPhaseMap.size()));
     }
     return true;
+}
+
+QVector<QPoint> GateLevelMapping::previewPath(const QVector<QPoint> &path)
+{
+    // Keep the true pin neighbours for schematic port ordering. Straight
+    // runs are bounded by their endpoints, so this preserves all extrema.
+    QVector<QPoint> result;
+    for (int i = 0; i < path.size(); ++i) {
+        if (i < 2 || i + 2 >= path.size() || path[i] - path[i-1] != path[i+1] - path[i])
+            result.append(path[i]);
+    }
+    return result;
 }
 
 bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
@@ -353,7 +458,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
         QString line = in.readLine().trimmed();
         if (line.isEmpty()) continue;
         try {
-            if (primaryOutputs.observeLine(line.toStdString())) {
+            if (line.startsWith('#') && primaryOutputs.observeLine(line.toStdString())) {
                 if (nodeSection || pathSection || phaseSection || physicalPhaseSection)
                     throw std::runtime_error("IFCN primary output declaration must precede data sections");
                 continue;
@@ -571,7 +676,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             pendingIterationDistance = 0;
             hasPendingIterationDistance = false;
         }
-        else if (phaseSection && line.contains(':')) {
+        else if (phaseSection && (line.contains(':') || phasePeriod)) {
             try {
                 parsePhaseLine(line);
             } catch (const std::exception &error) {
@@ -589,15 +694,32 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     if (parseError.isEmpty() && physicalPhaseSection) {
         parseError = QStringLiteral("IFCN physical phase map section is not closed");
     }
+    const qulonglong cellCount = firstUnsignedNumber(metadataValue({QStringLiteral("cell count")}));
+    const qulonglong layoutArea = lastUnsignedNumber(metadataValue({QStringLiteral("layout area")}));
+    const qulonglong cellLimit = environmentLimit("IFCN_MAX_INTERACTIVE_MAPPING_CELLS", 500000);
+    const qulonglong areaLimit = environmentLimit("IFCN_MAX_INTERACTIVE_LAYOUT_AREA", 300000);
+    const bool skipByCellCount = cellCount > 0 && exceedsInteractiveLimit(cellCount, cellLimit);
+    const bool skipByArea = cellCount == 0 && layoutArea > 0 && exceedsInteractiveLimit(layoutArea, areaLimit);
     if (parseError.isEmpty() && (packedPhasesSeen || phaseCodecDeclared || legacyEncodedPhaseMap)) {
         QSet<QPoint> occupied;
         for (const auto &node : nodes) occupied.insert(node.pos);
-        for (const auto &path : routes) for (const auto &point : path) occupied.insert(point);
-        for (const auto &point : occupied) {
-            if (!coordPhaseMap.contains(point)) {
-                parseError = QStringLiteral("packed phase map is missing occupied tile (%1,%2)")
-                    .arg(point.x()).arg(point.y());
-                break;
+        // The period defines all phases. A gate preview only draws clock
+        // markers at pins and bends. Keep full paths for geometry checks.
+        const bool compact = phasePeriod && (skipByCellCount || skipByArea)
+            && metadata.value("mapping mode") == "combinational";
+        for (const auto &path : std::as_const(routes)) {
+            const auto points = compact ? previewPath(path) : path;
+            for (const auto &point : points) occupied.insert(point);
+        }
+        if (phasePeriod) {
+            parseError = expandPeriodicPhases(occupied);
+        } else {
+            for (const auto &point : occupied) {
+                if (!coordPhaseMap.contains(point)) {
+                    parseError = QStringLiteral("packed phase map is missing occupied tile (%1,%2)")
+                        .arg(point.x()).arg(point.y());
+                    break;
+                }
             }
         }
     }
@@ -742,7 +864,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             for (auto it = coordPhaseMap.begin(); it != coordPhaseMap.end(); ++it) {
                 const auto p = it.key();
                 const int phase = board.getCoorPos_Phase(p.x(), p.y()) - 1;
-                if (occupiedTiles.contains(p)) {
+                if (phasePeriod || occupiedTiles.contains(p)) {
                     if (it.value() != phase) {
                         tilePhaseDrcError = tr("USE phase mismatch at (%1,%2).").arg(p.x()).arg(p.y());
                         break;
@@ -808,15 +930,11 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
         metadata.insert(QStringLiteral("tile phase drc"), QStringLiteral("passed"));
     }
 
-    applyClockSchemePhaseTemplate();
-    const qulonglong cellCount = firstUnsignedNumber(metadataValue({QStringLiteral("cell count")}));
-    const qulonglong layoutArea = lastUnsignedNumber(metadataValue({QStringLiteral("layout area")}));
-    const qulonglong cellLimit = environmentLimit("IFCN_MAX_INTERACTIVE_MAPPING_CELLS", 500000);
-    const qulonglong areaLimit = environmentLimit("IFCN_MAX_INTERACTIVE_LAYOUT_AREA", 300000);
-    const bool skipByCellCount = cellCount > 0 && exceedsInteractiveLimit(cellCount, cellLimit);
-    const bool skipByArea = cellCount == 0 && layoutArea > 0 && exceedsInteractiveLimit(layoutArea, areaLimit);
+    if (!phasePeriod) applyClockSchemePhaseTemplate();
     if (skipByCellCount || skipByArea) {
         resetSceneLayers(mainWindow);
+        overview = new GatePreview(*this, primaryOutputs.nodes());
+        mainWindow->scene->addItem(overview.data());
         const QString reason = skipByCellCount
             ? QStringLiteral("cell count %1 exceeds interactive limit %2").arg(cellCount).arg(cellLimit)
             : QStringLiteral("layout area %1 exceeds interactive limit %2").arg(layoutArea).arg(areaLimit);
@@ -943,6 +1061,16 @@ QString GateLevelMapping::metadataValue(const QStringList &keys) const
     return QString();
 }
 
+int GateLevelMapping::logicGateCount() const
+{
+    // The historical "gates number" field includes routing nodes in some writers.
+    return std::count_if(nodes.cbegin(), nodes.cend(), [](const NodeInfo &node) {
+        const auto &type = node.type;
+        return type == "and" || type == "or" || type == "not" || type == "maj" ||
+               type == "majority" || type == "majoritygate";
+    });
+}
+
 QString GateLevelMapping::buildMappingStatusMessage() const
 {
     QStringList parts;
@@ -963,10 +1091,8 @@ QString GateLevelMapping::buildMappingStatusMessage() const
     }
     parts << QStringLiteral("Feedback routes: %1").arg(feedbackRoutes);
 
-    const QString gates = metadataValue({QStringLiteral("gates number")});
-    if (!gates.isEmpty()) {
-        parts << QStringLiteral("Gates: %1").arg(gates);
-    }
+    parts << QStringLiteral("Nodes: %1").arg(nodes.size());
+    parts << QStringLiteral("Gates: %1").arg(logicGateCount());
 
     const QString io = metadataValue({QStringLiteral("input/output")});
     if (!io.isEmpty()) {
@@ -1062,7 +1188,7 @@ void GateLevelMapping::parseNodeLine(const QString &line)
     node.name  = parts[1].trimmed();
     node.type  = parts[2].trimmed().toLower();
 
-    QRegularExpression posPattern("\\((\\d+),(\\d+)\\)");
+    static const QRegularExpression posPattern("\\((\\d+),(\\d+)\\)");
     QRegularExpressionMatch match = posPattern.match(line);
     if (match.hasMatch()) {
         node.pos = QPoint(match.captured(1).toInt(), match.captured(2).toInt());
@@ -1077,7 +1203,7 @@ bool GateLevelMapping::parsePathLine(const QString &line,
                                      QString *errorMessage)
 {
     // 格式: (1,2): (10,10),(11,10),(12,10);
-    QRegularExpression header("\\((\\d+),(\\d+)\\):");
+    static const QRegularExpression header("\\((\\d+),(\\d+)\\):");
     QRegularExpressionMatch headMatch = header.match(line);
     if (!headMatch.hasMatch()) {
         if (errorMessage != nullptr) {
@@ -1098,14 +1224,26 @@ bool GateLevelMapping::parsePathLine(const QString &line,
     }
 
     QVector<QPoint> path;
-    QRegularExpression coordPattern("\\((\\d+),(\\d+)\\)");
-    QRegularExpressionMatchIterator it = coordPattern.globalMatch(line);
-
-    bool first = true;  // ✅ 用于跳过第一个坐标
-    while (it.hasNext()) {
-        QRegularExpressionMatch m = it.next();
-        if (first) { first = false; continue; } // 跳过 (u,v)
-        path.append(QPoint(m.captured(1).toInt(), m.captured(2).toInt()));
+    // Routes may contain millions of coordinates in total. Parse the
+    // unsigned (x,y) pairs without allocating a match and two strings per tile.
+    const QByteArray bytes = line.toLatin1();
+    const char *cursor = bytes.constData() + headMatch.capturedEnd();
+    const char *end = bytes.constData() + bytes.size();
+    while (cursor != end) {
+        if (*cursor != '(') { ++cursor; continue; }
+        int x, y;
+        auto a = std::from_chars(cursor + 1, end, x);
+        if (a.ec != std::errc{} || a.ptr == end || *a.ptr != ',' || x < 0) {
+            if (errorMessage) *errorMessage = QStringLiteral("malformed route x coordinate");
+            return false;
+        }
+        auto b = std::from_chars(a.ptr + 1, end, y);
+        if (b.ec != std::errc{} || b.ptr == end || *b.ptr != ')' || y < 0) {
+            if (errorMessage) *errorMessage = QStringLiteral("malformed route y coordinate");
+            return false;
+        }
+        path.append(QPoint(x, y));
+        cursor = b.ptr + 1;
     }
 
     routes.insert(edge, path);
@@ -1120,25 +1258,7 @@ bool GateLevelMapping::parsePathLine(const QString &line,
 void GateLevelMapping::parsePhaseLine(const QString &line)
 {
     if (line.startsWith('#')) return;
-    int layoutWidth = 0;
-    int layoutHeight = 0;
-    const QString layoutArea = metadataValue({QStringLiteral("layout area")});
-    const QRegularExpression widthPattern(QStringLiteral("width\\s*:\\s*(\\d+)"));
-    const QRegularExpression heightPattern(QStringLiteral("height\\s*:\\s*(\\d+)"));
-    const QRegularExpressionMatch widthMatch = widthPattern.match(layoutArea);
-    const QRegularExpressionMatch heightMatch = heightPattern.match(layoutArea);
-    if (widthMatch.hasMatch()) {
-        layoutWidth = widthMatch.captured(1).toInt();
-    }
-    if (heightMatch.hasMatch()) {
-        layoutHeight = heightMatch.captured(1).toInt();
-    }
-    auto inLayoutBounds = [layoutWidth, layoutHeight](const QPoint &pt) {
-        if (layoutWidth <= 0 || layoutHeight <= 0) {
-            return true;
-        }
-        return pt.x() >= 0 && pt.y() >= 0 && pt.x() < layoutWidth && pt.y() < layoutHeight;
-    };
+    const QRect bounds(QPoint(0, 0), phaseLayoutSize(metadata.value("layout area")));
 
     // Packed files can place several blocks on one line. Historical encoded
     // files omit the tile prefix and declare "#block size: 3x3" instead.
@@ -1189,13 +1309,22 @@ void GateLevelMapping::parsePhaseLine(const QString &line)
                 || !xOk || !yOk || tileX > (maxCoordinate - originX - size + 1) / size
                 || tileY > (maxCoordinate - originY - size + 1) / size)
                 throw std::runtime_error("packed phase tile coordinate is out of range");
+            if (phasePeriod) {
+                if (tileX != 0 || tileY != 0 || !phasePeriod->empty())
+                    throw std::runtime_error("periodic phase map requires exactly one tile(0,0)");
+                if (match.capturedLength(4) != 2 * size)
+                    throw std::runtime_error("periodic phase matrix requires one byte per row");
+                *phasePeriod = fcngraph::phase_codec::decodePackedHexToMatrix(
+                    match.captured(4).toStdString(), count, size);
+                continue;
+            }
             const auto matrix = fcngraph::phase_codec::decodePackedHexToMatrix(
                 match.captured(4).toStdString(), count, size);
             for (int row = 0; row < size; ++row) {
                 for (int column = 0; column < size; ++column) {
                     const QPoint point(static_cast<int>(tileX * size + column + originX),
                                        static_cast<int>(tileY * size + row + originY));
-                    if (!legacy && !inLayoutBounds(point)) continue;
+                    if (!legacy && bounds.isValid() && !bounds.contains(point)) continue;
                     if (coordPhaseMap.contains(point))
                         throw std::runtime_error("duplicate or overlapping packed phase tile");
                     coordPhaseMap.insert(point, matrix[row][column]);
@@ -1304,9 +1433,46 @@ void GateLevelMapping::parsePhaseCodecLine(const QString &line)
     if ((phaseCodecPhaseCount != 3 && phaseCodecPhaseCount != 4)
         || (phaseCodecBlockSize != 3 && phaseCodecBlockSize != 4))
         throw std::runtime_error("phase codec phase_count and block_size must be 3 or 4");
-    if (encoding.captured(1) != QStringLiteral("packed_hex_2bit_row_major"))
+    if (encoding.captured(1) == QStringLiteral("periodic_hex_2bit_row_major")) {
+        if (phaseCodecPhaseCount != phaseCodecBlockSize)
+            throw std::runtime_error("periodic phase block_size must equal phase_count");
+        if (!coordPhaseMap.isEmpty())
+            throw std::runtime_error("mixed periodic and expanded phase map entries");
+        phasePeriod.emplace();
+    } else if (encoding.captured(1) != QStringLiteral("packed_hex_2bit_row_major")) {
         throw std::runtime_error("unsupported phase codec encoding");
+    }
     phaseCodecDeclared = true;
+}
+
+QString GateLevelMapping::expandPeriodicPhases(const QSet<QPoint> &occupied)
+{
+    if (phasePeriod->empty()) return QStringLiteral("periodic phase map is missing tile(0,0)");
+    if (metadata.contains("phase count") && metadata.value("phase count").toInt() != phaseCodecPhaseCount)
+        return QStringLiteral("periodic phase count conflicts with IFCN phase count");
+    metadata.insert("phase count", QString::number(phaseCodecPhaseCount));
+
+    // The writer already applied the crop and pattern offset. The matrix's
+    // top-left entry is the phase of file coordinate (0,0), even on small boards.
+    const auto phaseAt = [this](QPoint p) {
+        return (*phasePeriod)[p.y() % phaseCodecBlockSize][p.x() % phaseCodecBlockSize];
+    };
+    const QSize size = phaseLayoutSize(metadata.value("layout area"));
+    const QRect bounds(QPoint(0, 0), size);
+    for (const auto &p : occupied) {
+        if (p.x() < 0 || p.y() < 0 || (bounds.isValid() && !bounds.contains(p)))
+            return QStringLiteral("occupied tile (%1,%2) outside periodic phase map").arg(p.x()).arg(p.y());
+    }
+    // Very large and unbounded layouts only need node and route phases.
+    const auto limit = environmentLimit("IFCN_MAX_INTERACTIVE_LAYOUT_AREA", 300000);
+    if (!bounds.isValid() || exceedsInteractiveLimit(qulonglong(size.width()) * size.height(), limit)) {
+        for (const auto &p : occupied) coordPhaseMap.insert(p, phaseAt(p));
+    } else {
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x)
+                coordPhaseMap.insert({x, y}, phaseAt({x, y}));
+    }
+    return {};
 }
 
 void GateLevelMapping::applyClockSchemePhaseTemplate()
@@ -1371,6 +1537,16 @@ void GateLevelMapping::applyClockSchemePhaseTemplate()
                 coordPhaseMap.insert(point, phaseAt(point));
         }
     }
+
+    // A named scheme can include explicit phase overrides. Only offer a
+    // complete period for preview when it reproduces every mapped zone.
+    for (auto it = coordPhaseMap.cbegin(); it != coordPhaseMap.cend(); ++it) {
+        if (it.key().x() < 0 || it.key().y() < 0 || it.value() != phaseAt(it.key())) return;
+    }
+    auto &period = legacyPhasePeriod.emplace(count, std::vector<int>(count));
+    for (int y = 0; y < count; ++y)
+        for (int x = 0; x < count; ++x)
+            period[y][x] = phaseAt({x, y});
 }
 
 QString GateLevelMapping::validateParsedRouteGeometry() const
@@ -1610,8 +1786,8 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
                 throw std::runtime_error("mapped primary output observation cell is unavailable: " + output.second);
         }
     }
-    auto crossexample = mapping.crossline_list;
-    auto nodeexample = mapping.nodecell_list;
+    const auto &crossexample = mapping.crossline_list;
+    const auto &nodeexample = mapping.nodecell_list;
     if(nodeexample.empty())
     {
         QString message = "nodeexample empty!";
@@ -1644,7 +1820,7 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
     }
     for(auto &cell : nodeexample)
     {
-        auto cellpos_list = cell.second;
+        const auto &cellpos_list = cell.second;
         if(cell.first == "input")
         {
             for(auto &cellpos : cellpos_list)
@@ -1734,21 +1910,25 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
     updateMappingMetrics(static_cast<qulonglong>(total_count),
                          static_cast<qulonglong>(total_cross));
 
-    {
-        std::map<position, std::set<int>> layersByXy;
-        for (const PhysicalCellSite &site : validatedPhysicalSites) {
-            layersByXy[site.xy].insert(site.layer);
+    // PhysicalCellSite sorts by (xy, layer). Validate and emit each stack
+    // together without constructing a separate tree for each coordinate.
+    if (total_count <= static_cast<size_t>(std::numeric_limits<int>::max()))
+        cells.reserve(static_cast<int>(total_count));
+    for (auto first = validatedPhysicalSites.begin(); first != validatedPhysicalSites.end();) {
+        auto end = first;
+        bool isPillar = false;
+        while (end != validatedPhysicalSites.end() && end->xy == first->xy) {
+            if (end->layer == 1) isPillar = true;
+            ++end;
         }
-        for (const auto &entry : layersByXy) {
-            const std::set<int> &layers = entry.second;
-            if (layers.count(1) != 0 && layers != std::set<int>{0, 1, 2}) {
-                throw std::runtime_error(
-                    "invalid mapped vertical stack at (" +
-                    std::to_string(entry.first.first) + "," +
-                    std::to_string(entry.first.second) + ")");
-            }
+        if (isPillar && (first->layer != 0 || std::prev(end)->layer != 2)) {
+            throw std::runtime_error(
+                "invalid mapped vertical stack at (" +
+                std::to_string(first->xy.first) + "," +
+                std::to_string(first->xy.second) + ")");
         }
-        for (const PhysicalCellSite &site : validatedPhysicalSites) {
+        for (; first != end; ++first) {
+            const auto &site = *first;
             const auto exactKey = std::make_tuple(
                 site.xy.first, site.xy.second, site.layer);
             // Node templates were emitted first so their I/O/fixed function is
@@ -1756,7 +1936,6 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
             if (emittedPhysicalSites.count(exactKey) != 0) {
                 continue;
             }
-            const bool isPillar = layersByXy.at(site.xy).count(1) != 0;
             const CellType cellType = isPillar
                                           ? CellType::VerticalCell
                                           : (site.layer == 2
@@ -1873,6 +2052,7 @@ void GateLevelMapping::appendCell(QVector<QCADScene::FastCellRecord> &cells,
 }
 
 void GateLevelMapping::putClock(){
+    const QPoint origin = clockGridOrigin();
     std::map<position, int> positionPhaseMap;
     for (auto it = coordPhaseMap.begin(); it != coordPhaseMap.end(); ++it)
     {
@@ -1886,8 +2066,8 @@ void GateLevelMapping::putClock(){
     for(auto &v : positionPhaseMap)
     {
         auto pos = v.first;
-        int x = ((pos.first*5) + 2) * 20 + 200; 
-        int y = ((pos.second*5) + 2) * 20 + 200;
+        const int x = (pos.first + origin.x()) * CLOCK_SCHEME_SIZE_5 + 2 * GRID_SIZE;
+        const int y = (pos.second + origin.y()) * CLOCK_SCHEME_SIZE_5 + 2 * GRID_SIZE;
         if((v.second >= 0) && (v.second <= 3))
         {
             mainWindow->scene->addFastClock(x, y, v.second);

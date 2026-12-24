@@ -4,6 +4,8 @@
 
 iFCN is a Qt desktop application for field-coupled nanocircuit design. Choose **FCN** for QCA cells, Verilog placement and routing, simulation and energy analysis. Choose **MolFCN** to design SIM(7) molecular circuits and simulate them with the native DB17 solver or PULSE. Use **File → Start Page** to return at any time. Open **Edit → Preferences…** (`Ctrl+,`) to change the theme, language or interface scale.
 
+The current source tree adds **2DDWave-LGD Large** for large combinational circuits. [Try it with c432](#route-a-large-combinational-circuit).
+
 ## Download and install
 
 | System | Latest stable release | Installation |
@@ -12,15 +14,17 @@ iFCN is a Qt desktop application for field-coupled nanocircuit design. Choose **
 | Ubuntu 24.04 · amd64 | [Download DEB](https://github.com/li-yangshuai/iFCN/releases/latest/download/iFCN-ubuntu-24.04-amd64.deb) | In your download folder, run `sudo apt install ./iFCN-ubuntu-24.04-amd64.deb` |
 | macOS 15 or later · Apple Silicon | [Download DMG](https://github.com/li-yangshuai/iFCN/releases/latest/download/iFCN-macos-arm64.dmg) | Open the disk image and drag `iFCN.app` to Applications |
 
-On macOS, the Python backend for 2DDWave-LGD and LGD Max is separate. Apple has not notarized the app, so macOS may ask for approval on first launch.
+On macOS, the Python backend for the 2DDWave-LGD family is separate. Apple has not notarized the app, so macOS may ask for approval on first launch.
 
-**Background tasks**  On desktops with a system tray, closing the main window or a running PULSE window keeps your designs open and calculations running. Click the tray icon to restore iFCN. Finish or cancel active tasks before choosing **Quit iFCN** in the tray menu. To disable this behavior, open **Edit → Preferences… → Window behavior**. Without a tray, the main window closes normally.
+**Background tasks**  On desktops with a system tray, closing the main window or a running PULSE window silently moves iFCN to the tray. Your designs stay open and calculations continue. You can still receive notifications when tasks finish or stop. Click the tray icon to restore iFCN. Finish or cancel active tasks before choosing **Quit iFCN** in the tray menu. To disable this behavior, open **Edit → Preferences… → Window behavior**. Without a tray, the main window closes normally.
 
 **Updates**  By default, iFCN checks GitHub for a newer stable release in the background at startup, at most once every 24 hours. A new version opens a notification. Failed checks are silent. Turn off automatic checks under **Edit → Preferences… → Updates** or check manually anytime with **Help → Check for Updates…**.
 
 Save your work before clicking **Download and Install**. The installed app downloads the package, verifies its SHA-256 checksum and installs it. Ubuntu requires system authorization. On macOS, you need write access to the installation folder. Portable builds require manual installation.
 
-**Tile library font size**  In **Edit → Preferences → Appearance**, choose 11 px (default) to 16 px. Select **Apply** or **OK** to save. This changes only the text inside the **Tiles** sidebar in QCA and MolFCN.
+**Tile library font size**  In **Edit → Preferences → Appearance**, choose a size from 10 px (default) to 16 px. Select **Apply** or **OK** to save. This changes only the text inside the **Tiles** sidebar in QCA and MolFCN.
+
+**Canvas preview**  In QCA and MolFCN, use **Auto** at the top right of the canvas to see gates at overview scale and cells as you zoom in with the wheel. Choose **Cells** or **Gates** to keep that view while zooming. On narrow windows, use the dropdown or **View → Preview**. Each tab has its own setting. Switching views leaves your tools and circuit unchanged. Unrecognized areas keep their individual cells.
 
 **Feedback**  Open **Help → Contact Us** to file a [GitHub issue](https://github.com/li-yangshuai/iFCN/issues). Click the [email address](mailto:2023010123@mail.hfut.edu.cn) in the footer to start a draft, or select **Copy email**.
 
@@ -28,7 +32,21 @@ Save your work before clicking **Download and Install**. The installed app downl
 
 Open **FCN → QCA Canvas** from the start page. Choose a gate or wire in **Tiles** and click a 5×5 clock zone. Press `R` to rotate, `F` to mirror or `Esc` to finish. Enable **I/O pins** to simulate a single gate. For a larger circuit, leave it off and place **Input** and **Output** tiles at the terminals. Switch to **Cells** to edit individual cells and save as `.qca`.
 
-In **Tiles**, set the canvas zoom to about 80% to see gate names. Blue arrows point into a tile and orange arrows point out. A label such as `3 → 1` means three inputs and one output. Zoom in or switch to **Cells** to inspect the individual sites. Older layouts without gate declarations keep the cell view wherever several gates share a shape.
+In **Auto** preview, set the QCA canvas zoom to about 80% to see gate names. Blue arrows point into a tile and orange arrows point out. A label such as `3 → 1` means three inputs and one output. Choose **Cells** in the preview controls to inspect individual sites at the same zoom. Older layouts without gate declarations keep the cell view wherever several gates share a shape.
+
+In mapped `.ifcn` layouts, `CROSS` marks a bridge passing over a main-layer wire. Separate tracks in the same clock zone follow their cell positions. Two arrows on one side indicate parallel tracks. The layout panel counts physical crossover segments, so its total can differ from the number of marked zones.
+
+At the top of **Layout Info**, **Nodes** includes inputs and fanouts. **Gates** counts AND, OR, MAJ and NOT gates. Regular 2DDWave, USE and RES layouts store a single repeating clock matrix in `.ifcn`. Irregular layouts retain per-block phase codes. The new reader opens older files. Collaborators using older builds need to update before opening a periodic file.
+
+## Route a large combinational circuit
+
+Open [c432.v](benchmarks/ISCAS85/c432.v) in **FCN** and choose **Place & Route → Combinational → 2DDWave-LGD Large**. This mode plans row and column order and assigns ports before routing. All primary inputs start on the same clock wave. The parser accepts scalar combinational netlists with up to 8,255 nodes, including inputs and fanouts.
+
+After routing, clock and QCA mapping checks pass, iFCN opens the layout and saves an `.ifcn` file and JSON report under `<circuit>_large_2ddwave`. In **Layout Info**, zero **Repeat crossings** means that routes from the same pair of sources cross at most once. **Cross** gives the total number of crossings. The workflow does not run physical simulation.
+
+The 8,201-node example on the start page is the [EPFL bar circuit](benchmarks/EPFL/bar.v). Layouts with more than 500,000 cells open in a zoomable gate preview by default.
+
+For smaller circuits, **2DDWave-LGD** compacts rows and columns while keeping inputs synchronized. Choose **2DDWave-LGD Large** to prevent repeat crossings between the same two sources. The two methods save results separately. You can still open archived **LGD Max** files. If **Input sync** reads **Misaligned**, use the layout for geometry inspection only.
 
 ## Try XOR2
 
@@ -112,7 +130,7 @@ cmake --build build -j2
 ./build/fcnx_gui
 ```
 
-For 2DDWave-LGD or LGD Max, follow the [backend guide](src/layout/backend/README.md) to build the Python extension.
+For 2DDWave-LGD or 2DDWave-LGD Large, follow the [backend guide](src/layout/backend/README.md) to build the Python extension and routing tools.
 
 </details>
 

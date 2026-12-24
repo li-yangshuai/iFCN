@@ -44,6 +44,7 @@ signals:
 private:
     void runHeuristicLayoutForFile(const QString &filePath, const LayoutOptions &options);
     void runNormalGraphDrawLayoutForFile(const QString &filePath, const LayoutOptions &options);
+    void runLarge2DDWave(const QString &filePath);
     void runGraphRender(const QString &filePath, const LayoutOptions &options);
 
     void finishGraphRender(const QString &filePath, const LayoutOptions &settings,
@@ -54,6 +55,7 @@ private:
     bool isOptimizeNOTNode = false;
     bool heuristicLayoutRunning = false;
     bool sequentialLayoutRunning = false;
+    bool largeWaveRunning = false;
     int optimizeNOTNode_time = 1;
 
     void mappingCellItem(std::map<unsigned int, position>& _node_pos, 
@@ -83,7 +85,8 @@ private:
                               const QString &clockScheme,
                               const QString &outputDirSuffix,
                               const QString &outputFileSuffix,
-                              const QMap<QString, QString> &gridMetadata = {});
+                              const QMap<QString, QString> &gridMetadata = {},
+                              position patternOffset = {});
     void saveGraphRenderLatex(const QString &sourceFilePath,
                               Parse &parse,
                               const std::map<unsigned int, position> &nodePositions,

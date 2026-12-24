@@ -32,8 +32,11 @@ QString algorithmTitle(const QString &raw)
         return LayoutMethods::title(LayoutMethod::MultiAgent);
     if (id.startsWith("regular_heuristic_") || id == "heuristic p&r algorithm")
         return LayoutMethods::title(LayoutMethod::Heuristic);
+    // Preserve the provenance of archived layouts with relaxed input timing.
     if (id == "2ddwave_max_compaction")
-        return LayoutMethods::title(LayoutMethod::MaxCompaction2DDWave);
+        return QStringLiteral("2DDWave-LGD Max");
+    if (id == "2ddwave_lgd_large")
+        return LayoutMethods::title(LayoutMethod::Large2DDWave);
     if (id == "regular_2ddwave_2ddwave" || id == "normal_2ddwave" ||
         id.startsWith("normal graph draw algorithm based on graphviz"))
         return LayoutMethods::title(LayoutMethod::Fixed2DDWave);
@@ -72,6 +75,12 @@ void appendIfPresent(QVector<QPair<QString, QString>> &rows,
     if (!value.isEmpty()) {
         rows.push_back({label, value});
     }
+}
+
+void appendNodeCounts(QVector<QPair<QString, QString>> &rows, const GateLevelMapping &mapping)
+{
+    rows.push_back({MainWindow::tr("Nodes"), QString::number(mapping.nodes.size())});
+    rows.push_back({MainWindow::tr("Gates"), QString::number(mapping.logicGateCount())});
 }
 
 void appendSequentialInfo(QVector<QPair<QString, QString>> &rows,
@@ -147,6 +156,8 @@ bool MainWindow::refreshCellCount()
         auto *value = layoutInfoTable->item(row, 1);
         if (!metric || !value) continue;
         if (metric->text() != tr("Cell count") && metric->text() != tr("Current cells")) continue;
+        if (metric->text() == tr("Current cells") && gateLevelMapping && gateLevelMapping->overviewOnly())
+            return true;
         const QString count = QString::number(currentSceneCellCount());
         if (count == value->text()) return true;
         // This numeric row never wraps. Ordinary model notifications cause
@@ -181,6 +192,21 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
         QString tooltip = raw;
         if (metric == tr("Algorithm")) {
             valueItem->setText(algorithmTitle(raw));
+        } else if (metric == tr("Nodes")) {
+            tooltip = tr("All nodes in the mapped circuit, including inputs and fanouts.");
+        } else if (metric == tr("Gates")) {
+            tooltip = tr("AND, OR, MAJ and NOT gates in the mapped circuit.");
+        } else if (metric == tr("Current cells") && raw == tr("Gate preview")) {
+            tooltip = tr("Only the gate-level preview is available for this large layout. Individual cells are not loaded.");
+        } else if (metric == tr("Clock matrix")) {
+            tooltip = tr("The file stores one matrix that repeats across the layout.");
+        } else if (metric == tr("Repeat crossings")) {
+            tooltip = tr("Counts only crossings after the first between routes from the same pair of sources.");
+        } else if (metric == tr("Circuit") || metric == tr("File") || metric == tr("Source")) {
+            // IFCN files can refer to a source on a different operating system.
+            // Keep the original path in the model and tooltip, showing just its filename.
+            const QString name = QFileInfo(QString(raw).replace('\\', '/')).fileName();
+            valueItem->setData(Qt::UserRole, name);
         } else if (metric == tr("Clock scheme") && raw.compare("irregular", Qt::CaseInsensitive) == 0) {
             valueItem->setText(tr("Random Clocking"));
         } else if (metric == tr("Area")) {
@@ -219,8 +245,8 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
         valueItem->setToolTip(QStringLiteral("<qt>%1</qt>").arg(tooltip.toHtmlEscaped()));
         metricItem->setFlags(metricItem->flags() & ~Qt::ItemIsEditable);
         valueItem->setFlags(valueItem->flags() & ~Qt::ItemIsEditable);
-        metricItem->setTextAlignment(Qt::AlignLeft | Qt::AlignTop);
-        valueItem->setTextAlignment(Qt::AlignLeft | Qt::AlignTop);
+        metricItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        valueItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         layoutInfoTable->setItem(row, 0, metricItem);
         layoutInfoTable->setItem(row, 1, valueItem);
     }
@@ -228,13 +254,14 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
     // Restyle the existing rows without discarding the current mapping or I/O preview.
     const auto refresh = [table = layoutInfoTable] {
         for (int row = 0; row < table->rowCount(); ++row) {
-            const auto metric = table->item(row, 0)->text();
+            auto *metric = table->item(row, 0);
+            metric->setForeground(UiScale::color(QColor("#52647a")));
             auto *value = table->item(row, 1);
-            if (metric == tr("Input sync") && value->text() == tr("Misaligned")) {
+            if (metric->text() == tr("Input sync") && value->text() == tr("Misaligned")) {
                 value->setForeground(UiScale::color(QColor("#c44929")));
             }
         }
-        table->verticalHeader()->setMinimumSectionSize(UiScale::px(25));
+        table->verticalHeader()->setMinimumSectionSize(UiScale::px(22));
         table->resizeRowsToContents();
     };
     if (firstPopulation) UiScale::onChanged(layoutInfoTable, refresh);
@@ -244,13 +271,17 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
 
 void MainWindow::refreshLayoutInfoPanel()
 {
+    if (isGatePreview()) {
+        updateLayoutInfoFromMapping(*gateLevelMapping);
+        return;
+    }
     if (view != nullptr) {
         view->setEmptyStateVisible(!currentCanvasHasItemsOrData());
     }
     QVector<QPair<QString, QString>> rows;
     rows.push_back({tr("Mode"), tr("Manual design")});
     if (!curFile.isEmpty() && curFile != tr("Unnamed")) {
-        rows.push_back({tr("File"), QFileInfo(curFile).fileName()});
+        rows.push_back({tr("File"), curFile});
     }
     rows.push_back({tr("Cell count"), QString::number(currentSceneCellCount())});
     rows.push_back({tr("Layers"), QString::number(layers.size())});
@@ -273,14 +304,18 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
     int feedbackRoutes = 0;
     for (auto distance : mapping.routeIterationDistances)
         if (distance > 0) ++feedbackRoutes;
-    if (sequential) appendSequentialInfo(rows, mapping.metadata, feedbackRoutes);
     appendIfPresent(rows, tr("Circuit"), mapping.circuitName);
+    appendNodeCounts(rows, mapping);
+    if (sequential) appendSequentialInfo(rows, mapping.metadata, feedbackRoutes);
     appendIfPresent(rows, tr("Area"), mappingMetadataValue(mapping.metadata, {QStringLiteral("layout area")}));
     appendIfPresent(rows, tr("Area reduction"), mapping.metadata.value("area reduction"));
     appendIfPresent(rows, tr("Input sync"), mapping.metadata.value("input sync"));
     appendIfPresent(rows, tr("Physical check"), mapping.metadata.value("physical output check"));
-    rows.push_back({tr("Current cells"), QString::number(currentSceneCellCount())});
+    rows.push_back({tr("Current cells"), mapping.overviewOnly()
+                    ? tr("Gate preview") : QString::number(currentSceneCellCount())});
     if (!sequential) appendIfPresent(rows, tr("Clock scheme"), mapping.metadata.value("clock scheme"));
+    if (const int period = mapping.clockPeriodSize())
+        rows.push_back({tr("Clock matrix"), tr("%1 × %1").arg(period)});
     appendIfPresent(rows, tr("Grid mode"), mappingMetadataValue(mapping.metadata, {"grid mode"}));
     appendIfPresent(rows, tr("Search grid"), mappingMetadataValue(mapping.metadata, {"search grid"}));
     appendIfPresent(rows, tr("Pattern offset"), mappingMetadataValue(mapping.metadata, {"pattern offset", "use pattern offset"}));
@@ -296,7 +331,6 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
     }
     rows.push_back({tr("Mapping mode"), mappingMode});
     if (!sequential) rows.push_back({tr("Feedback routes"), QString::number(feedbackRoutes)});
-    appendIfPresent(rows, tr("Gates"), mappingMetadataValue(mapping.metadata, {QStringLiteral("gates number")}));
     appendIfPresent(rows, tr("I/O"), mappingMetadataValue(mapping.metadata, {QStringLiteral("input/output")}));
     appendIfPresent(rows, tr("Edges"), mappingMetadataValue(mapping.metadata, {QStringLiteral("edges number")}));
     appendIfPresent(rows, tr("Layers"), mappingMetadataValue(mapping.metadata, {QStringLiteral("total layers")}));
@@ -306,6 +340,7 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
         QStringLiteral("cell count"),
     }));
     appendIfPresent(rows, tr("Cross"), mappingMetadataValue(mapping.metadata, {QStringLiteral("cross count")}));
+    appendIfPresent(rows, tr("Repeat crossings"), mapping.metadata.value("repeat crossings"));
     appendIfPresent(rows, tr("Critical path"), mappingMetadataValue(mapping.metadata, {QStringLiteral("critical path")}));
     appendIfPresent(rows, tr("Clocks"), mappingMetadataValue(mapping.metadata, {QStringLiteral("clocks")}));
 
@@ -330,9 +365,9 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
         rows.push_back({tr("Clock check"), value});
     }
 
-    rows.push_back({tr("Parsed nodes"), QString::number(mapping.nodes.size())});
     rows.push_back({tr("Routes"), QString::number(mapping.routes.size())});
-    rows.push_back({tr("Phase entries"), QString::number(mapping.coordPhaseMap.size())});
+    if (!mapping.overviewOnly() || !mapping.clockPeriodSize())
+        rows.push_back({tr("Clock tiles"), QString::number(mapping.coordPhaseMap.size())});
 
     setLayoutInfoRows(rows);
 }
@@ -346,7 +381,7 @@ void MainWindow::updateLayoutInfoAfterIoContraction(const CellLevelIoContraction
     QVector<QPair<QString, QString>> rows;
     rows.push_back({tr("Mode"), tr("Cell-level IO contracted")});
     if (!curFile.isEmpty() && curFile != tr("Unnamed")) {
-        rows.push_back({tr("Source"), QFileInfo(curFile).fileName()});
+        rows.push_back({tr("Source"), curFile});
     }
     const bool mappedSource = gateLevelMapping != nullptr &&
         QFileInfo(curFile).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0 &&
@@ -356,6 +391,7 @@ void MainWindow::updateLayoutInfoAfterIoContraction(const CellLevelIoContraction
             QStringLiteral("algorithm"), QStringLiteral("flow"), QStringLiteral("designed by")
         }));
         appendIfPresent(rows, tr("Circuit"), gateLevelMapping->circuitName);
+        appendNodeCounts(rows, *gateLevelMapping);
         QString mappingMode =
             gateLevelMapping->resolvedMappingMode() == MappingMode::Sequential
                 ? tr("Sequential") : tr("Combinational");
@@ -363,8 +399,6 @@ void MainWindow::updateLayoutInfoAfterIoContraction(const CellLevelIoContraction
             mappingMode += tr(" (legacy)");
         }
         rows.push_back({tr("Mapping mode"), mappingMode});
-        appendIfPresent(rows, tr("Gates"), mappingMetadataValue(
-                            gateLevelMapping->metadata, {QStringLiteral("gates number")}));
         appendIfPresent(rows, tr("Edges"), mappingMetadataValue(
                             gateLevelMapping->metadata, {QStringLiteral("edges number")}));
     }

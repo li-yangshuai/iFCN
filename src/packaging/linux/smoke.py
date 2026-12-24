@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -49,16 +50,31 @@ def check(package: Path, version: str, python: Path) -> None:
         if not sample.is_file() or not screenshot.stat().st_size:
             raise RuntimeError("The installed GUI could not render the example")
         output = work / "layout"
+        main = bundle / "src/layout/backend/src/algorithm/main"
+        mapper = bundle / "bin/ifcn_mapping_metrics"
+        layout_env = dict(env, IFCN_LAYOUT_BINDINGS_DIR=str(bundle / "python/lib"),
+                          IFCN_MAPPING_METRICS_EXE=str(mapper))
         subprocess.run([
-            python, bundle / "src/layout/backend/src/algorithm/main/test_normal_graph_draw.py",
+            python, main / "test_normal_graph_draw.py",
             "--benchmark", bundle / "benchmarks/TOY/xor2_demo.v", "--output-dir", output,
             "--skip-figures", "--skip-latex", "--skip-stage-snapshots",
-        ], cwd=work, check=True, timeout=120,
-            env=dict(env, IFCN_LAYOUT_BINDINGS_DIR=str(bundle / "python/lib"),
-                     IFCN_MAPPING_METRICS_EXE=str(bundle / "bin/ifcn_mapping_metrics")))
+        ], cwd=work, check=True, timeout=120, env=layout_env)
         if not any(file.stat().st_size for file in output.rglob("*.ifcn")):
             raise RuntimeError("The installed layout backend did not route XOR2")
-        print(f"Verified {reported}: package metadata, updates, TLS, GUI and layout backend")
+        large = output / "large"
+        subprocess.run([
+            python, main / "large_2ddwave.py",
+            "--benchmark", bundle / "benchmarks/ISCAS85/c17.v", "--output-dir", large,
+        ], cwd=work, check=True, timeout=120, env=layout_env)
+        circuit = large / "c17_large_2ddwave.ifcn"
+        report = json.loads((large / "c17_large_2ddwave_summary.json").read_text(encoding="utf-8"))
+        if (not circuit.stat().st_size or report["algorithm"] != "2ddwave_lgd_large"
+                or not report["layout_legal"] or not report["input_sync_ok"]
+                or report["repeat_crossings"] != 0 or "source_aware_crossings" not in report["checks"]):
+            raise RuntimeError("The installed 2DDWave-LGD Large backend failed c17 validation")
+        subprocess.run([mapper, circuit, "--no-io-contraction"], cwd=work, check=True,
+                       timeout=30, env=layout_env)
+        print(f"Verified {reported}: package metadata, updates, TLS, GUI, XOR2 and c17 layouts")
 
 
 if __name__ == "__main__":

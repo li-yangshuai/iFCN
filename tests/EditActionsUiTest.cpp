@@ -7,11 +7,13 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QFileDialog>
+#include <QGraphicsPathItem>
 #include <QGraphicsSceneMouseEvent>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPaintEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -106,6 +108,25 @@ void checkWheelZoom()
     assert(cell->cacheMode() == QGraphicsItem::DeviceCoordinateCache &&
            added->cacheMode() == QGraphicsItem::DeviceCoordinateCache);
 
+    QCADScene large;
+    large.beginFastRenderBuild(1);
+    large.addFastClock(240, 240, 0);
+    large.addFastClock(32540, 28340, 1);
+    large.finalizeFastRenderBuild();
+    canvas.setScene(&large);
+    canvas.fitLayout(large.fastRenderBounds());
+    const auto fit = canvas.transform().m11();
+    assert(fit < 0.05);
+    const auto zoomedOut = scroll(canvas, -120);
+    assert(zoomedOut < fit);
+    canvas.setCanvasScale(0.25, cursor);
+    for (int i = 0; i < 16; ++i) scroll(canvas, -120);
+    assert(canvas.transform().m11() < fit);
+    canvas.setCanvasScale(0, cursor);
+    assert(canvas.transform().m11() > 0.0 && canvas.transform().m11() < 0.01);
+    assert(scroll(canvas, 120) > canvas.minimumCanvasScale());
+    canvas.setScene(&scene);
+
     CircuitSchematicView schematic;
     LayeredStructure3DView structure;
     for (QGraphicsView *view : QList<QGraphicsView *>{&schematic, &structure}) {
@@ -117,6 +138,115 @@ void checkWheelZoom()
         assert(qFuzzyCompare(scroll(*view, 120), fit * 1.25));
         assert(qFuzzyCompare(scroll(*view, -120), fit));
     }
+}
+
+void checkLargeSchematic()
+{
+    CircuitSchematicView view;
+    QVector<CircuitSchematicView::ClockRecord> clocks;
+    QVector<QPoint> horizontal, vertical;
+    for (int x = 0; x < 324; ++x) {
+        horizontal.append(QPoint(x, 140));
+        for (int y = 0; y < 282; ++y) clocks.append({{x, y}, (x + y) % 4});
+    }
+    for (int y = 0; y < 282; ++y) vertical.append(QPoint(160, y));
+    view.setCircuit("cross", {{0, "a", "input", horizontal.first()}, {1, "y", "output", horizontal.last()},
+                              {2, "b", "input", vertical.first()}, {3, "z", "output", vertical.last()}},
+                    {{0, 1, horizontal}, {2, 3, vertical}}, clocks);
+    // Neither clock rectangles nor their labels should become individual scene items.
+    const auto items = view.scene()->items();
+    assert(items.size() < 20);
+    int wires = 0;
+    for (auto *item : items) {
+        auto *wire = qgraphicsitem_cast<QGraphicsPathItem *>(item);
+        if (!wire || !wire->flags().testFlag(QGraphicsItem::ItemIsSelectable)) continue;
+        assert(wire->path().elementCount() == 2);
+        assert(wire->shape().contains(wire->path().pointAtPercent(0.5)));
+        ++wires;
+    }
+    assert(wires == 2);
+    view.selectNode(3);
+    assert(view.scene()->selectedItems().size() == 1);
+    view.clearSelectionState();
+    QImage image(320, 240, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    view.scene()->render(&painter);
+    painter.end();
+    int visiblePixels = 0;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (qGray(image.pixel(x, y)) < 220) ++visiblePixels;
+    assert(visiblePixels > 200);
+
+    // Sparse clock grids retain the first explicit phase and mark missing cells.
+    view.setCircuit("sparse", {{0, "a", "input", {-1, 0}}, {1, "y", "output", {1, 0}}},
+                    {{0, 1, {{-1, 0}, {0, 0}, {1, 0}}}}, {{{-1, 0}, 3}, {{-1, 0}, 2}});
+    QTemporaryDir output;
+    QFile svg(output.filePath("sparse.svg"));
+    assert(output.isValid() && view.exportToSvg(svg.fileName()) && svg.open(QIODevice::ReadOnly));
+    const auto data = svg.readAll();
+    assert(data.contains("P3") && data.contains("P-") && !data.contains("P2"));
+    assert(view.exportToPdf(output.filePath("sparse.pdf")));
+}
+
+void checkLargeStructure()
+{
+    LayeredStructure3DView view;
+    view.resize(400, 300);
+    view.show();
+    QApplication::processEvents();
+    QVector<LayeredStructure3DView::ClockRegionRecord> clocks;
+    QVector<QVector<LayeredStructure3DView::CellRecord>> layers(3);
+    for (int y = 0; y < 60; ++y) {
+        for (int x = 0; x < 200; ++x) {
+            const int layer = x % 3;
+            layers[layer].append({x * GRID_SIZE, y * GRID_SIZE, layer, 0, CellType::NormalCell, {}});
+            if (x % 5 == 2 && y % 5 == 2) clocks.append({x * GRID_SIZE, y * GRID_SIZE, 0});
+        }
+    }
+    view.setStructure(4, clocks, layers, {});
+    assert(view.scene()->items().size() < 100);
+    const auto fit = view.transform().m11();
+    assert(fit > 0 && view.viewport()->rect().contains(view.mapFromScene(view.sceneRect()).boundingRect()));
+
+    // Check cell hues independently of antialiasing and the neutral clock plates.
+    const auto checkCells = [&](int phase) {
+        const auto image = view.viewport()->grab().toImage();
+        int green = 0, magenta = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const auto pixel = image.pixel(x, y);
+                if (qGreen(pixel) > qMax(qRed(pixel), qBlue(pixel)) + 20) ++green;
+                if (qGreen(pixel) + 20 < qMin(qRed(pixel), qBlue(pixel))) ++magenta;
+            }
+        }
+        assert(phase == 0 ? green > 100 && magenta < green : magenta > 100 && green < magenta);
+    };
+    checkCells(0);
+    // The same bounds and cell count must not reuse the previous overview.
+    for (auto &layer : layers)
+        for (auto &cell : layer) cell.phase = 1;
+    view.setStructure(4, clocks, layers, {});
+    checkCells(1);
+    for (int i = 0; i < 15; ++i) view.zoomIn();
+    view.centerOn(view.sceneRect().center());
+    const auto zoom = view.transform().m11();
+    assert(zoom > 1);
+    view.setStructure(4, clocks, layers, {});
+    assert(qFuzzyCompare(view.transform().m11(), zoom));
+    checkCells(1);
+    view.fitToStructure();
+    assert(qFuzzyCompare(view.transform().m11(), fit));
+
+    view.setStructure(4, {{40, 40, 0}}, {{{40, 40, 0, 1, CellType::NormalCell, {}}}},
+                      {{0, 0, 0, 0, 4, "1B1B1B1B", {}}});
+    QTemporaryDir output;
+    QFile svg(output.filePath("structure.svg"));
+    assert(output.isValid() && view.exportToSvg(svg.fileName()) && svg.open(QIODevice::ReadOnly));
+    const auto data = svg.readAll();
+    assert(data.contains("0x1B1B1B1B") && !data.contains("<image"));
+    assert(data.contains("<path") || data.contains("<polygon"));
 }
 
 void placeNormalCell(QCADScene *scene, int x, int y, QEvent::Type type = QEvent::GraphicsSceneMousePress)
@@ -356,6 +486,8 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     UiScale::initialize();
     checkWheelZoom();
+    checkLargeSchematic();
+    checkLargeStructure();
     checkImmediatePlacement();
     checkPlacementLog();
     checkFastInsertLimit();

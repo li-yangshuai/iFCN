@@ -28,12 +28,15 @@ public:
     void failOperation(const QString &message);
     void setMessagesMuted(bool muted);
     bool messagesMuted() const;
-    void setCanvasScale(qreal scale);
+    void setCanvasScale(qreal scale, qreal minimum = 0.05);
     void showCanvasControls(bool show);
 
 signals:
     void canvasScaleRequested(qreal scale);
     void fitRequested();
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     void appendMessage(const QString &message, Qt::TextFormat format);
@@ -50,6 +53,7 @@ private:
     class SummaryLabel;
     SummaryLabel *latestMessageLabel = nullptr;
     QToolButton *detailsButton = nullptr;
+    QWidget *canvasDivider = nullptr;
     QToolButton *canvasZoom = nullptr;
     QToolButton *fitCanvas = nullptr;
     QWidget *statusContent = nullptr;

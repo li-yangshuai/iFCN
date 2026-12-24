@@ -64,6 +64,7 @@ add_library(ifcn_ui OBJECT
     ui/mainwindow/MainWindow.Appearance.cpp
     ui/mainwindow/MainWindow.Workspace.cpp
     ui/widgets/PreferencesDialog.cpp
+    ui/widgets/PreviewSelector.cpp
     ui/widgets/DesktopTray.cpp
     ui/widgets/VerilogSourceEditor.cpp
     ui/mainwindow/MainWindow.h
@@ -127,6 +128,9 @@ target_compile_definitions(ifcn_ui PRIVATE
 add_executable(fcnx_gui ui/main_gui.cpp)
 target_link_libraries(fcnx_gui PRIVATE ifcn_ui)
 target_compile_definitions(fcnx_gui PRIVATE IFCN_VERSION="${PROJECT_VERSION}")
+if(TARGET iFCN_Lab)
+    add_dependencies(fcnx_gui iFCN_Lab)
+endif()
 
 # The GUI invokes these helpers as separate processes.
 foreach(tool IN ITEMS ifcn_sequential_pnr ifcn_paper_cyclic_pnr)
@@ -136,9 +140,16 @@ foreach(tool IN ITEMS ifcn_sequential_pnr ifcn_paper_cyclic_pnr)
 endforeach()
 
 if(IFCN_BUILD_LAYOUT_BINDINGS OR IFCN_BUILD_TOOLS OR IFCN_BUILD_TESTS)
+    add_executable(ifcn_large_2ddwave layout/large2ddwave/RankOptimizer.cpp)
+    # Millions of rank moves are also performed by interactive debug builds.
+    if(MSVC)
+        target_compile_options(ifcn_large_2ddwave PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O2>)
+    else()
+        target_compile_options(ifcn_large_2ddwave PRIVATE -O3)
+    endif()
     add_executable(ifcn_mapping_metrics mapping/ifcn_mapping_metrics.cpp)
     target_link_libraries(ifcn_mapping_metrics PRIVATE autopr)
-    add_dependencies(fcnx_gui ifcn_mapping_metrics)
+    add_dependencies(fcnx_gui ifcn_mapping_metrics ifcn_large_2ddwave)
 endif()
 
 if(IFCN_BUILD_TOOLS OR IFCN_BUILD_TESTS)

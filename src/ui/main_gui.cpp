@@ -197,7 +197,8 @@ void captureRequestedView(QApplication &app, TabbedMainWindow &mainWindow)
             bool hasCells = false;
             for (const auto &layer : editor->layers) hasCells = hasCells || !layer.isEmpty();
             for (const auto &layer : editor->scene->fastCellsByLayer()) hasCells = hasCells || !layer.isEmpty();
-            if (!hasCells) throw std::runtime_error("Screenshot input did not load any circuit cells");
+            if (!hasCells && !(editor->isGatePreview() && (viewName == "layout" || viewName == "schematic")))
+                throw std::runtime_error("Screenshot input did not load any circuit cells");
             if (!sourcePath.isEmpty()) {
                 editor->setVerilogSourceContent(sourceText, QFileInfo(sourcePath).absoluteFilePath());
             }

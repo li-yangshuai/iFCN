@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from ifcn_clock_support import clock_zone_fills, occupied_tile_phases
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/layout/python'))
 from ifcn.layout_validation import export_native_ifcn
@@ -91,6 +93,20 @@ def production_writers(binary: Path, root: Path) -> list[Path]:
              patch.object(toolkit, '_insert_or_update_mapping_metrics'):
             classic = Path(toolkit.generate_gate_level_mapping_file(
                 draw, output_dir=str(root), filename_stem=f'classic_{count}', verbose=False))
+            # A single non-template phase must survive even if the clock
+            # consistency flag was not updated after an edit.
+            with patch.object(board, 'getPhase',
+                              lambda pos: (sum(pos) + (pos == points[-1])) % count):
+                edited = Path(toolkit.generate_gate_level_mapping_file(
+                    draw, output_dir=str(root), filename_stem=f'edited_{count}', verbose=False))
+                assert 'encoding=packed_hex_2bit_row_major' in edited.read_text()
+                assert occupied_tile_phases(edited.read_text()) == {
+                    (i, 0): (i + 11 + (i == 5)) % count for i in range(6)}
+            with patch.object(board, 'isPhaseEnabled', lambda: False):
+                disabled = Path(toolkit.generate_gate_level_mapping_file(
+                    draw, output_dir=str(root), filename_stem=f'disabled_{count}', verbose=False))
+                assert 'encoding=packed_hex_2bit_row_major' in disabled.read_text()
+                assert set(occupied_tile_phases(disabled.read_text()).values()) == {0}
         assert not list(root.glob('*_encoded.ifcn'))
         # Re-running into the same directory must not replace a valid
         # layout when native device DRC rejects the new candidate.
@@ -109,22 +125,26 @@ def production_writers(binary: Path, root: Path) -> list[Path]:
         assert classic.read_bytes() == previous and not list(root.glob('.ifcn-*'))
         for name, artifact in [('native', native), ('classic', classic)]:
             text = artifact.read_text()
-            assert 'block_size=4, encoding=packed_hex_2bit_row_major' in text
             assert '(0,0);' in text and '(5,0);' in text
-            expanded = []
-            tiles = list(re.finditer(r'tile\((\d+),(\d+)\):0x([0-9a-f]{8});', text))
-            assert len(tiles) == 2
-            for tile in tiles:
-                tx, ty, code = int(tile[1]), int(tile[2]), int(tile[3], 16)
-                for ly in range(4):
-                    for lx in range(4):
-                        x, y = tx * 4 + lx, ty * 4 + ly
-                        phase = (code >> (8 * (3 - ly) + 2 * lx)) & 3
-                        if x < 6 and y == 0:
-                            assert phase == (x + 11) % count, (name, count, x, phase)
-                            expanded.append(f'({x},{y}):{phase};\n')
-                        else:
-                            assert phase == 0, (name, count, 'nonzero padding', x, y)
+            expected = {(x, 0): (x + 11) % count for x in range(6)}
+            assert occupied_tile_phases(text) == expected
+            if name == 'classic':
+                # Even a one-row layout needs a full period, including the
+                # offset of the original (5,6) upper-left corner.
+                assert f'block_size={count}, encoding=periodic_hex_2bit_row_major' in text
+                matrix = bytes(sum(((x + y + 11) % count) << (2*x) for x in range(count))
+                               for y in range(count))
+                assert re.findall(r'(?m)^tile.*$', text) == [f'tile(0,0):0x{matrix.hex()};']
+            else:
+                assert 'block_size=4, encoding=packed_hex_2bit_row_major' in text
+                tiles = re.findall(r'(?m)^tile\((\d+),0\):0x([0-9a-f]{8});$', text)
+                assert len(tiles) == 2
+                for tx, code in tiles:
+                    for ly, row in enumerate(bytes.fromhex(code)):
+                        for lx in range(4):
+                            point = (int(tx) * 4 + lx, ly)
+                            assert (row >> (2*lx)) & 3 == expected.get(point, 0)
+            expanded = [f'({x},{y}):{phase};\n' for (x, y), phase in expected.items()]
             legacy = re.sub(r'#phase codec:[^\n]+\n', '', text)
             legacy = re.sub(r'tile\([^\n]+\n', '', legacy)
             legacy = legacy.replace('#phase map\n', '#phase map\n' + ''.join(expanded), 1)
@@ -191,24 +211,29 @@ def historical_writers(binary: Path, root: Path) -> list[Path]:
 
 def sequential_writers(binary: Path, root: Path, register_cut: Path, cyclic: Path) -> None:
     source = ROOT / 'benchmarks/SEQUENTIAL/rtl_v/toggle_ff_cut.v'
+    cyclic_options = ['--spacing', '2', '--route-search-cost', '80',
+                      '--compaction-max-states', '256', '--compaction-seeds', '16']
     for name, writer, extra in [('register_cut', register_cut, ['--spacing', '5']),
-                               ('cyclic', cyclic, ['--spacing', '2', '--route-search-cost', '80',
-                                '--compaction-max-states', '256', '--compaction-seeds', '16'])]:
+                               ('cyclic', cyclic, cyclic_options),
+                               ('fixed_use', cyclic, [*cyclic_options, '--clocking', 'use',
+                                '--use-offset-x', '1', '--use-offset-y', '2', '--use-board-size', '12'])]:
         artifact = root / (name + '.ifcn')
         result = subprocess.run([str(writer), str(source), str(artifact), '--state', 'd:q',
                                  '--ii', '4,8', *extra], capture_output=True, text=True, timeout=15)
         assert result.returncode == 0, result.stderr
         packed = artifact.read_text()
-        assert '#phase codec: phase_count=4, block_size=4, encoding=packed_hex_2bit_row_major' in packed
+        kind = 'periodic' if name == 'fixed_use' else 'packed'
+        assert f'#phase codec: phase_count=4, block_size=4, encoding={kind}_hex_2bit_row_major' in packed
         assert '#iteration_distance=' in packed
-        if name == 'cyclic':
+        if writer == cyclic:
             assert '#iteration_distance=1' in packed
-        expanded = re.sub(r'#phase codec:[^\n]+\n', '', packed)
-        def unpack(match):
-            tx, ty, code = int(match[1]), int(match[2]), int(match[3], 16)
-            return '\n'.join(f'({4*tx+x},{4*ty+y}):{(code >> (8*(3-y)+2*x)) & 3};'
-                             for y in range(4) for x in range(4))
-        expanded = re.sub(r'tile\((\d+),(\d+)\):0x([0-9a-f]+);', unpack, expanded)
+        phases = occupied_tile_phases(packed)
+        if name == 'fixed_use':
+            use = ((0, 1, 2, 3), (3, 2, 1, 0), (2, 3, 0, 1), (1, 0, 3, 2))
+            assert all(phase == use[(y+2) % 4][(x+1) % 4] for (x, y), phase in phases.items())
+        expanded = packed.split('#phase map\n', 1)[0] + '#phase map\n'
+        expanded += ''.join(f'({x},{y}):{phase};\n' for (x, y), phase in sorted(phases.items()))
+        expanded += '#phase map\n'
         packed_result, packed_qca = export(binary, root, name + '_packed', packed)
         expanded_result, expanded_qca = export(binary, root, name + '_expanded', expanded)
         assert packed_result.returncode == expanded_result.returncode == 0, (
@@ -250,7 +275,17 @@ def main() -> None:
             assert len(observed) == count, (mode, observed)
 
         packed, _ = layout(4, 4, "legacy")
+        periodic = (root / 'classic_4.ifcn').read_text()
+        matrix = re.search(r'(?m)^tile\(0,0\):0x[0-9a-f]+;$', periodic)[0]
         invalid = {
+            "periodic_empty": periodic.replace(matrix, ''),
+            "periodic_short": periodic.replace(matrix, 'tile(0,0):0x00;'),
+            "periodic_wrong_size": periodic.replace('block_size=4', 'block_size=3'),
+            "periodic_wrong_count": periodic.replace('#phase count: 4', '#phase count: 3'),
+            "periodic_offset": periodic.replace('tile(0,0)', 'tile(1,0)'),
+            "periodic_duplicate": periodic.replace(matrix, f'{matrix} {matrix}'),
+            "periodic_extra": periodic.replace(matrix, matrix + '\ntile(1,0):0x00000000;'),
+            "periodic_mixed": periodic.replace(matrix, matrix + '\n(5,0):1;'),
             "bad_hex": re.sub(r"tile\(0,0\):[^;]+;", "tile(0,0):not_hex;", packed),
             "missing_tile": re.sub(r"tile\(1,0\):[^;]+;\n", "", packed),
             "empty_map": re.sub(r"tile\([^)]+\):[^;]+;\n", "", packed),
@@ -290,13 +325,10 @@ def main() -> None:
                         IFCN_AUTO_MAP_FILE=str(artifact), IFCN_AUTO_EXPORT_CELL_LAYOUT=str(svg))
                     result = subprocess.run([str(gui)], env=environment, text=True, capture_output=True, timeout=10)
                     assert result.returncode == 0 and svg.is_file(), result.stderr
-                    zones = re.findall(r'<g fill="(#[0-9a-fA-F]{6})"[^>]*transform="matrix\(([^)]+)\)"[^>]*>\s*'
-                        r'<path [^>]*d="M-50,-50 L50,-50 L50,50 L-50,50 L-50,-50"/>', svg.read_text())
-                    ordered = sorted((float(matrix.split(',')[-1]), float(matrix.split(',')[-2]), color.lower())
-                                     for color, matrix in zones)
+                    ordered = clock_zone_fills(svg)
                     colors = ['#f2f2f2', '#dfdfdf', '#bfbfbf', '#808080']
                     count = int(count_match[1])
-                    assert [zone[2] for zone in ordered[:6]] == [colors[(x + 11) % count] for x in range(6)], artifact
+                    assert ordered[:6] == [colors[(x + 11) % count] for x in range(6)], artifact
             for name in invalid:
                 png = root / (name + '.png')
                 environment = os.environ | dict(QT_QPA_PLATFORM='offscreen', IFCN_ENABLE_CONSOLE_LOG='1',

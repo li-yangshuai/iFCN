@@ -25,8 +25,9 @@ QFont font(int pointSize, int scale = percent());
 QFont uiFont(int scale = percent());
 // Menus, toolbars and side panels in the main window.
 QFont workspaceFont(int scale);
+QFont statusFont(int scale);
 // Base size of text inside the Tiles page at 100% window zoom.
-constexpr int defaultLibraryFontSize = 11;
+constexpr int defaultLibraryFontSize = 10;
 constexpr int maxLibraryFontSize = 16;
 int libraryFontSize();
 QFont libraryFont(int scale);

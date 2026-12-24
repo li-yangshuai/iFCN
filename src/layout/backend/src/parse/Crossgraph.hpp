@@ -550,18 +550,20 @@ void CrossGraphLink<T>::deleteNode(int index) {
         throw std::out_of_range("Index out of range in deleteNode");
     }
 
-    auto fanins = inDegreeIndex[index];
-    auto fanouts = outDegreeIndex[index];
-    
-
-    removeEdge(fanins[0], index);
-    m_verticesArray[index].indegree--;
-    
-    for(auto &out: fanouts){
-        removeEdge(index, out);
-        insertEdge(fanins[0], out);
-        m_verticesArray[index].outdegree--;
+    // The degree maps are snapshots until layerDivision() runs. Adjacent
+    // aliases may already be bypassed, so follow the current edges instead.
+    auto &node = m_verticesArray[index];
+    if (!node.firstin || node.firstin->headlink)
+        throw std::logic_error("Bypassing a node requires exactly one driver");
+    const auto driver = node.firstin->tailidx;
+    removeEdge(driver, index);
+    node.indegree = 0;
+    while (node.firstout) {
+        const auto target = node.firstout->headidx;
+        removeEdge(index, target);
+        insertEdge(driver, target);
     }
+    node.outdegree = 0;
 }
 
 

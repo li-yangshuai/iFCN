@@ -1,6 +1,7 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/mainwindow/DesignFile.h"
+#include "ui/mainwindow/WorkbenchIcons.h"
 #include "ui/widgets/LayoutDialog.h"
 #include "ui/widgets/LibraryPage.h"
 #include "layout/FixedClock.h"
@@ -57,6 +58,7 @@
 #include <exception>
 #include <limits>
 #include <map>
+#include <utility>
 
 void MainWindow::resizePhaseTable()
 {
@@ -105,16 +107,31 @@ protected:
     }
 };
 
-class LayoutValueDelegate final : public QStyledItemDelegate
+class LayoutInfoDelegate final : public QStyledItemDelegate
 {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
 
-    QString displayText(const QVariant &value, const QLocale &locale) const override
+protected:
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
     {
-        // Allow long circuit identifiers to wrap without changing their data.
-        static const QRegularExpression breaks(QStringLiteral("(?<=_)|(?<=[a-z0-9])(?=[A-Z])"));
-        return QStyledItemDelegate::displayText(value, locale).replace(breaks, QChar(0x200b));
+        QStyledItemDelegate::initStyleOption(option, index);
+        // Match the header inset for both painting and word-wrap measurements.
+        if (const auto *view = option->widget) {
+            const int margin = view->style()->pixelMetric(QStyle::PM_FocusFrameHMargin) + 1;
+            const int inset = qMax(0, UiScale::px(8) - margin);
+            option->rect.adjust(inset, 0, -inset, 0);
+        }
+        if (index.column() != 1) return;
+        const auto fileName = index.data(Qt::UserRole).toString();
+        if (!fileName.isEmpty()) {
+            option->text = fileName;
+            option->features.setFlag(QStyleOptionViewItem::WrapText, false);
+            option->textElideMode = Qt::ElideMiddle;
+        } else {
+            static const QRegularExpression breaks(QStringLiteral("(?<=_)|(?<=[a-z0-9])(?=[A-Z])"));
+            option->text.replace(breaks, QChar(0x200b));
+        }
     }
 };
 
@@ -180,7 +197,12 @@ public:
     {
         setObjectName("panelTitle");
         bar = new QGridLayout(this);
-        bar->setContentsMargins(7, 2, 2, 2);
+        UiScale::onChanged(this, [this] {
+            bar->setContentsMargins(UiScale::px(8), 2, 2, 2);
+            const int side = qBound(14, UiScale::px(15), 22);
+            for (auto *button : {this->restore, this->detach, closeButton})
+                button->setIconSize(QSize(side, side));
+        });
         bar->setSpacing(1);
         bar->addWidget(new PanelTitle(dock), 0, 0);
         bar->setColumnStretch(0, 1);
@@ -221,6 +243,16 @@ void panelHeader(QDockWidget *dock, QHBoxLayout *row, QToolButton *close,
     restore->setObjectName("restorePanel");
     restore->setText(QObject::tr("Dock"));
     detach->setObjectName("floatPanel");
+    close->setObjectName("closePanel");
+    const auto setIcon = [](QToolButton *button, const char *path) {
+        auto *action = new QAction(button->text(), button);
+        action->setToolTip(button->toolTip());
+        WorkbenchIcons::line(action, path);
+        button->setDefaultAction(action);
+    };
+    setIcon(restore, "M5 8V5h14v14h-3M3 11h10v10H3z");
+    setIcon(detach, "M10 4H4v16h16v-6M13 3h8v8M21 3L10 14");
+    setIcon(close, "M5 5l14 14M5 19L19 5");
     row->addWidget(new PanelHeader(dock, extra, restore, detach, close));
     restore->hide();
 }
@@ -312,8 +344,11 @@ QString phaseBlockTip(unsigned int x, unsigned int y, int blockSize)
     return MainWindow::tr("Tile (%1, %2), %3x%3").arg(x).arg(y).arg(blockSize);
 }
 
-QString phaseBlockSummary(int blockSize, int count)
+QString phaseBlockSummary(int blockSize, int count, QSize repeatGrid)
 {
+    if (repeatGrid.isValid())
+        return MainWindow::tr("%1-phase · One %1×%1 pattern repeats across %2×%3 clock zones.")
+            .arg(blockSize).arg(repeatGrid.width()).arg(repeatGrid.height());
     return MainWindow::tr("%1-phase · %2×%2 blocks · %3 total. Click a block to highlight it on the layout.")
         .arg(blockSize).arg(blockSize).arg(count);
 }
@@ -347,7 +382,7 @@ QWidget* MainWindow::createPhaseCodecPanel()
 
     encodeClockPhasesAction = new QAction(tr("Encode Clock Phases"), this);
     encodeClockPhasesAction->setObjectName(QStringLiteral("encodeClockPhases"));
-    encodeClockPhasesAction->setToolTip(tr("Preview the hexadecimal code and phase matrix for each 3×3 or 4×4 block of clock zones. Click a block to highlight it on the layout."));
+    encodeClockPhasesAction->setToolTip(tr("Preview hexadecimal codes and 3×3 or 4×4 phase matrices. Repeating patterns are shown once. Click a block to highlight it."));
     connect(encodeClockPhasesAction, &QAction::triggered, this, &MainWindow::slotEncodeClockRegions);
     auto *phaseCodecEncodeButton = new QToolButton(panel);
     phaseCodecEncodeButton->setDefaultAction(encodeClockPhasesAction);
@@ -414,7 +449,7 @@ QWidget* MainWindow::createPhaseCodecPanel()
         phaseCodecEncodeButton->setText(tr("Encode Phases"));
         // Keep the current table selection and canvas highlights intact.
         if (phaseCodecTiles.isEmpty()) return;
-        phaseCodecStatusLabel->setText(phaseBlockSummary(phaseCodecBlockSize, phaseCodecTiles.size()));
+        phaseCodecStatusLabel->setText(phaseBlockSummary(phaseCodecBlockSize, phaseCodecTiles.size(), phaseCodecRepeatGrid));
         for (const auto &tile : qAsConst(phaseCodecTiles)) {
             if (auto *item = phaseCodecTable->item(tile.tileY, tile.tileX))
                 item->setToolTip(phaseBlockTip(tile.tileX, tile.tileY, phaseCodecBlockSize));
@@ -601,7 +636,7 @@ QWidget* MainWindow::createLayoutInfoPanel()
 
     auto *layout = new QVBoxLayout(panel);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(2);
+    layout->setSpacing(0);
 
     auto *toolbarLayout = new QHBoxLayout;
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
@@ -621,8 +656,10 @@ QWidget* MainWindow::createLayoutInfoPanel()
 
     layoutInfoTable = new LayoutInfoTable(panel);
     layoutInfoTable->setColumnCount(2);
-    layoutInfoTable->setItemDelegateForColumn(1, new LayoutValueDelegate(layoutInfoTable));
+    layoutInfoTable->setItemDelegate(new LayoutInfoDelegate(layoutInfoTable));
     layoutInfoTable->setHorizontalHeaderLabels(QStringList() << tr("Metric") << tr("Value"));
+    layoutInfoTable->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    layoutInfoTable->horizontalHeader()->setSectionsClickable(false);
     layoutInfoTable->verticalHeader()->hide();
     layoutInfoTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     layoutInfoTable->setSelectionMode(QAbstractItemView::NoSelection);
@@ -1191,7 +1228,8 @@ void MainWindow::createStructure3DDock()
 
     // Refresh the model only when its tab is on screen. A run of placements
     // should not rebuild the entire 3D view in the mouse event handler.
-    auto *refresh = new QTimer(this);
+    structureRefresh = new QTimer(this);
+    auto *refresh = structureRefresh;
     refresh->setSingleShot(true);
     connect(refresh, &QTimer::timeout, this, [this] {
         if (!structure3DView->visibleRegion().isEmpty()) updateStructure3DView();
@@ -1209,8 +1247,6 @@ void MainWindow::exportStructure3DGraphic()
     if (structure3DView == nullptr) {
         return;
     }
-
-    updateStructure3DView();
 
     const QFileInfo currentInfo(curFile);
     const QString defaultDir = currentInfo.absoluteDir().exists()
@@ -1287,7 +1323,7 @@ bool MainWindow::exportStructure3DLayout(const QString &outputPath)
 
 bool MainWindow::saveCellLevelLayoutGraphic(const QString &filePath)
 {
-    if (scene == nullptr || filePath.trimmed().isEmpty()) {
+    if (isGatePreview() || scene == nullptr || filePath.trimmed().isEmpty()) {
         return false;
     }
 
@@ -1659,6 +1695,25 @@ int MainWindow::selectedClockPhase() const
     return clockComboBox->currentIndex();
 }
 
+const fcngraph::phase_codec::PhaseMatrix *MainWindow::mappedClockTemplate(
+    const QVector<QCADScene::ClockRegionRecord> &regions) const
+{
+    if (!gateLevelMapping || regions.isEmpty() ||
+        regions.size() != gateLevelMapping->coordPhaseMap.size()) return nullptr;
+    const auto *matrix = gateLevelMapping->clockTemplate();
+    if (!matrix || matrix->empty()) return nullptr;
+    // A saved period also describes cropped edges and sparse large layouts.
+    // Only trust it while the actual scene still agrees with the mapping.
+    for (const auto &region : regions) {
+        const QPoint pos = clockRegionGridCoord(region) - GateLevelMapping::clockGridOrigin();
+        if (pos.x() < 0 || pos.y() < 0 || region.phase < 0 ||
+            gateLevelMapping->coordPhaseMap.value(pos, -1) != region.phase ||
+            (*matrix)[pos.y() % matrix->size()][pos.x() % matrix->size()] != region.phase)
+            return nullptr;
+    }
+    return matrix;
+}
+
 int MainWindow::selectedPhaseCodecCount(const QVector<QCADScene::ClockRegionRecord> &regions) const
 {
     const int mode = phaseCodecModeComboBox != nullptr
@@ -1796,7 +1851,9 @@ void MainWindow::highlightAllPhaseCodecTiles()
     clearPhaseCodecHighlight();
     QRectF combinedRect;
     for (const PhaseCodecTilePreview &tile : phaseCodecTiles) {
-        const QRectF blockRect = phaseCodecTileSceneRect(tile);
+        QRectF blockRect = phaseCodecTileSceneRect(tile);
+        if (phaseCodecRepeatGrid.isValid())
+            blockRect.setSize(QSizeF(phaseCodecRepeatGrid) * CLOCK_SCHEME_SIZE_5);
         combinedRect = combinedRect.isValid() ? combinedRect.united(blockRect) : blockRect;
 
         QPen outerPen(QColor(0, 103, 192, 205), 2.8);
@@ -1839,6 +1896,7 @@ void MainWindow::updateStructure3DView()
         return;
     }
 
+    structureRefresh->stop();
     QVector<LayeredStructure3DView::ClockRegionRecord> clockRegions;
     const QVector<QCADScene::ClockRegionRecord> sceneClockRegions = scene->clockRegions();
     if (phaseCodecTiles.isEmpty() && !sceneClockRegions.isEmpty()) {
@@ -1896,7 +1954,7 @@ void MainWindow::updateStructure3DView()
 
     int phaseCount = 4;
     if (!sceneClockRegions.isEmpty()) {
-        phaseCount = selectedPhaseCodecCount(sceneClockRegions);
+        phaseCount = phaseCodecBlockSize;
     } else if (phaseCodecModeComboBox != nullptr) {
         const int requested = phaseCodecModeComboBox->currentData().toInt();
         if (requested == 3 || requested == 4) {
@@ -1916,36 +1974,13 @@ void MainWindow::updateStructure3DView()
             + static_cast<int>(tile.tileY) * phaseCodecBlockSize;
         record.blockSize = phaseCodecBlockSize;
         record.hex = tile.hex;
-
-        try {
-            const auto matrix = fcngraph::phase_codec::decodePackedHexToMatrix(
-                tile.hex.toStdString(),
-                phaseCount,
-                phaseCodecBlockSize
-            );
-            for (int row = 0; row < phaseCodecBlockSize; ++row) {
-                if (row > 0) {
-                    record.matrixText += QLatin1Char('\n');
-                }
-                for (int column = 0; column < phaseCodecBlockSize; ++column) {
-                    if (column > 0) {
-                        record.matrixText += QLatin1Char(' ');
-                    }
-                    record.matrixText += QString::number(matrix[static_cast<size_t>(row)]
-                                                               [static_cast<size_t>(column)]);
-                }
-            }
-        } catch (const std::exception &) {
-            record.matrixText = tr("decode failed");
-        }
-
         encodedTiles.push_back(record);
     }
 
     structure3DView->setStructure(phaseCount, clockRegions, cellsByLayer, encodedTiles);
 
     if (customStatusBar != nullptr) {
-        customStatusBar->addMessage(tr("3D structure refreshed: %1-phase clock generator, %2 clock regions, %3 encoded tiles")
+        customStatusBar->addMessage(tr("3D view · %1-phase clock · %2 clock zones · Encoded blocks %3")
                                     .arg(phaseCount)
                                     .arg(clockRegions.size())
                                     .arg(encodedTiles.size()));
@@ -1958,15 +1993,14 @@ void MainWindow::showStructure3DView()
         return;
     }
 
-    phaseCodecPreviewActive = true;
-    updatePhaseCodecPreview();
-    updateStructure3DView();
     structure3DDock->show();
     structure3DDock->raise();
     if (structure3DFloatWindow != nullptr) {
         structure3DFloatWindow->show();
         structure3DFloatWindow->raise();
     }
+    // Coalesce activation with visibilityChanged after the dock has settled.
+    structureRefresh->start(0);
 }
 
 void MainWindow::updatePhaseCodecPreview()
@@ -1975,8 +2009,9 @@ void MainWindow::updatePhaseCodecPreview()
         return;
     }
 
-    QVector<QCADScene::ClockRegionRecord> regions = scene->clockRegions();
+    const auto regions = scene->clockRegions();
     phaseCodecTiles.clear();
+    phaseCodecRepeatGrid = {};
     phaseCodecTable->clear();
     phaseCodecTable->setRowCount(0);
     phaseCodecTable->setColumnCount(0);
@@ -1987,7 +2022,9 @@ void MainWindow::updatePhaseCodecPreview()
         return;
     }
 
-    int phaseCount = selectedPhaseCodecCount(regions);
+    const auto *saved = mappedClockTemplate(regions);
+    const bool automatic = phaseCodecModeComboBox && phaseCodecModeComboBox->currentData().toInt() == 0;
+    const int phaseCount = automatic && saved ? static_cast<int>(saved->size()) : selectedPhaseCodecCount(regions);
     const int blockSize = phaseCount;
     phaseCodecBlockSize = blockSize;
     resizePhaseTable();
@@ -2033,27 +2070,47 @@ void MainWindow::updatePhaseCodecPreview()
 
     phaseCodecOriginGrid = QPoint(minGridX, minGridY);
 
-    std::map<fcngraph::phase_codec::PhaseCoord, int> phaseMap;
-    for (const RegionGridRecord &region : validRegions) {
-        const unsigned int normalizedX = static_cast<unsigned int>(region.grid.x() - minGridX);
-        const unsigned int normalizedY = static_cast<unsigned int>(region.grid.y() - minGridY);
-        phaseMap[{normalizedX, normalizedY}] = region.phase;
+    // Test the unpadded zones. Encoding edge blocks first would introduce
+    // zeroes along the right and bottom edges of a perfectly periodic grid.
+    using namespace fcngraph::phase_codec;
+    PhaseMatrix period;
+    if (saved && static_cast<int>(saved->size()) == blockSize) {
+        phaseCodecOriginGrid = GateLevelMapping::clockGridOrigin();
+        period = *saved;
+    } else {
+        const int width = maxGridX - minGridX + 1, height = maxGridY - minGridY + 1;
+        if (width >= blockSize && height >= blockSize && (width > blockSize || height > blockSize) &&
+            qint64(width) * height == validRegions.size() && validRegions.size() == regions.size()) {
+            period.assign(blockSize, std::vector<int>(blockSize, -1));
+            for (const auto &region : std::as_const(validRegions)) {
+                const QPoint pos = region.grid - phaseCodecOriginGrid;
+                int &phase = period[pos.y() % blockSize][pos.x() % blockSize];
+                if (phase >= 0 && phase != region.phase) {
+                    period.clear();
+                    break;
+                }
+                phase = region.phase;
+            }
+        }
     }
-
-    const int gridWidth = maxGridX - minGridX + 1;
-    const int gridHeight = maxGridY - minGridY + 1;
-
+    const int gridWidth = maxGridX - phaseCodecOriginGrid.x() + 1;
+    const int gridHeight = maxGridY - phaseCodecOriginGrid.y() + 1;
     try {
-        const auto encodedTiles = fcngraph::phase_codec::encodePhaseMapToTiles(
-            phaseMap,
-            phaseCount,
-            blockSize,
-            gridWidth,
-            gridHeight
-        );
+        std::vector<EncodedPhaseTile> encodedTiles;
+        if (!period.empty()) {
+            encodedTiles.push_back({0, 0, encodeMatrixToPackedHex(period, phaseCount, blockSize)});
+            phaseCodecRepeatGrid = QSize(gridWidth, gridHeight);
+        } else {
+            std::map<PhaseCoord, int> phaseMap;
+            for (const auto &region : std::as_const(validRegions)) {
+                const QPoint pos = region.grid - phaseCodecOriginGrid;
+                phaseMap[{static_cast<unsigned>(pos.x()), static_cast<unsigned>(pos.y())}] = region.phase;
+            }
+            encodedTiles = encodePhaseMapToTiles(phaseMap, phaseCount, blockSize, gridWidth, gridHeight);
+        }
 
-        const int tableColumns = (gridWidth + blockSize - 1) / blockSize;
-        const int tableRows = (gridHeight + blockSize - 1) / blockSize;
+        const int tableColumns = period.empty() ? (gridWidth + blockSize - 1) / blockSize : 1;
+        const int tableRows = period.empty() ? (gridHeight + blockSize - 1) / blockSize : 1;
         phaseCodecTable->setColumnCount(tableColumns);
         phaseCodecTable->setRowCount(tableRows);
 
@@ -2107,7 +2164,7 @@ void MainWindow::updatePhaseCodecPreview()
                                      item);
         }
 
-        phaseCodecStatusLabel->setText(phaseBlockSummary(blockSize, phaseCodecTiles.size()));
+        phaseCodecStatusLabel->setText(phaseBlockSummary(blockSize, phaseCodecTiles.size(), phaseCodecRepeatGrid));
         if (!phaseCodecDock->visibleRegion().isEmpty()) requestInspectorFit();
         if (phaseCodecShowAllButton != nullptr && phaseCodecShowAllButton->isChecked()) {
             highlightAllPhaseCodecTiles();
@@ -2137,6 +2194,7 @@ void MainWindow::slotCancelPhaseCodecEncoding()
 {
     phaseCodecPreviewActive = false;
     phaseCodecTiles.clear();
+    phaseCodecRepeatGrid = {};
     if (phaseCodecShowAllButton != nullptr) {
         const QSignalBlocker blocker(phaseCodecShowAllButton);
         phaseCodecShowAllButton->setChecked(false);

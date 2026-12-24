@@ -114,7 +114,7 @@ DesignHome::DesignHome(TabbedMainWindow *window, QWidget *parent)
         auto *summary = label(
             "familySummary",
             molecular ? tr("Build SIM(7) molecular circuits and simulate them with DB17 or PULSE.")
-                      : tr("Place QCA cells or route Verilog circuits, then simulate and analyze energy."),
+                      : tr("Design and simulate QCA circuits. Route large Verilog netlists with 2DDWave-LGD Large."),
             family);
         summary->setWordWrap(true);
         summary->setAlignment(Qt::AlignLeft | Qt::AlignTop);

@@ -742,6 +742,20 @@ add_test(NAME clock_background_regression COMMAND clock_background_tests
 set_tests_properties(clock_background_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 40)
 
 if(IFCN_BUILD_LAYOUT_BINDINGS)
+    add_executable(large_2ddwave_ui_tests Large2DDWaveUiTest.cpp)
+    target_include_directories(large_2ddwave_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(large_2ddwave_ui_tests PRIVATE ifcn_ui)
+    add_dependencies(large_2ddwave_ui_tests iFCN_Lab ifcn_mapping_metrics ifcn_large_2ddwave)
+    add_test(NAME large_2ddwave_ui_regression COMMAND large_2ddwave_ui_tests
+             "${PROJECT_SOURCE_DIR}/benchmarks/ISCAS85/c432.v")
+    set_tests_properties(large_2ddwave_ui_regression PROPERTIES TIMEOUT 150)
+    set_property(TEST large_2ddwave_ui_regression PROPERTY ENVIRONMENT
+        "QT_QPA_PLATFORM=offscreen"
+        "IFCN_LAYOUT_ROOT=${PROJECT_SOURCE_DIR}/src/layout/backend"
+        "IFCN_LAYOUT_PYTHON=${Python3_EXECUTABLE}"
+        "IFCN_LAYOUT_BINDINGS_DIR=$<TARGET_FILE_DIR:iFCN_Lab>"
+        "IFCN_MAPPING_METRICS_EXE=$<TARGET_FILE:ifcn_mapping_metrics>")
+
     find_program(IFCN_GRAPHVIZ_DOT dot)
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" -c "import matplotlib, networkx, numpy"
@@ -764,7 +778,7 @@ if(IFCN_BUILD_LAYOUT_BINDINGS)
         add_dependencies(max_compaction_ui_tests iFCN_Lab ifcn_mapping_metrics)
         add_test(NAME max_compaction_ui_regression COMMAND max_compaction_ui_tests
                  "${PROJECT_SOURCE_DIR}/benchmarks/TOY/xor2_demo.v"
-                 "${PROJECT_SOURCE_DIR}/benchmarks/TOY/FA.v")
+                 "${PROJECT_SOURCE_DIR}/results/Combinational/04-Fixed-2DDWave-Max-Compaction/TOY")
         set_tests_properties(max_compaction_ui_regression PROPERTIES TIMEOUT 90)
         set_property(TEST max_compaction_ui_regression PROPERTY ENVIRONMENT
             "QT_QPA_PLATFORM=offscreen"

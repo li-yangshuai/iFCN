@@ -95,7 +95,7 @@ void MainWindow::updateEditActions()
 {
     if (isBatchUpdating || restoringSnapshot) return;
     const bool source = editingSource();
-    const bool writable = !source || !verilogSourceEditor->isReadOnly();
+    const bool writable = source ? !verilogSourceEditor->isReadOnly() : !isGatePreview();
     const auto cursor = verilogSourceEditor->textCursor();
     const auto *doc = verilogSourceEditor->document();
     bool selected = cursor.hasSelection();
@@ -112,9 +112,9 @@ void MainWindow::updateEditActions()
     undoAction->setEnabled(writable && (source ? doc->isUndoAvailable() : undoSnapshotIndex > 0));
     redoAction->setEnabled(writable && (source ? doc->isRedoAvailable()
                                              : undoSnapshotIndex >= 0 && undoSnapshotIndex + 1 < undoSnapshots.size()));
-    addLayerAction->setEnabled(!ioContractionPreviewActive);
+    addLayerAction->setEnabled(!ioContractionPreviewActive && !isGatePreview());
     const int layer = layerComboBox->currentIndex();
-    deleteLayerAction->setEnabled(!ioContractionPreviewActive && layers.size() > 1
+    deleteLayerAction->setEnabled(!ioContractionPreviewActive && !isGatePreview() && layers.size() > 1
                                   && layer >= 0 && layer < layers.size());
 
     const auto tip = [](QAction *action, const QString &text) {

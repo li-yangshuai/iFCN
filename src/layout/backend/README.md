@@ -47,6 +47,8 @@ The `<circuit>_max_compaction` directory keeps previews separate from fixed-cloc
 
 ### 2DDWave-LGD Large
 
+See the [2DDWave implementation guide](../large2ddwave/README.md) for the solver modules, the separate sparse benchmark and regression commands.
+
 Choose **Place & Route → Combinational → 2DDWave-LGD Large** for scalar combinational Verilog. Large uses the compact parser with explicit fanout nodes and accepts up to 8,255 parsed nodes. The initial run assigns ports and compacts a deterministic schedule with a common input wave. The optional searches also try two adaptive orders and a reverse-priority order. It needs the Python extension and both native tools in the build above. It does not use Graphviz or require a saved plan.
 
 ```bash

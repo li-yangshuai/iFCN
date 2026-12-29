@@ -1,6 +1,6 @@
 # GPU trial packing for large 2DDWave candidates
 
-Run `./build.sh` with the local CUDA toolkit, then link `trial_gpu.o -lcudart` after the caller's object files. The entry point in `trial_gpu.h` consumes the same eight arrays per candidate as the iFCN CUDA packing routine. Its output is three signed 64-bit integers per candidate. The caller must use 64-bit multiplication for area. A nonzero exit code invalidates the entire result.
+Run `./build.sh` with the local CUDA toolkit, then link `trial_gpu.o -lcudart` after the caller's object files. The entry point in [trial_gpu.h](../../../../src/layout/large2ddwave/sparse/trial_gpu.h) consumes the same eight arrays per candidate as the iFCN CUDA packing routine. Its output is three signed 64-bit integers per candidate. The caller must use 64-bit multiplication for area. A nonzero exit code invalidates the entire result.
 
 The two orders must be valid topological permutations. Primary inputs must occupy the prefix of each, with the second prefix reversed relative to the first. The first input then has coordinate zero, and each successive input has coordinate equal to its order index since no previous interval can raise it above that index. Inputs are already aligned on one wave. This makes the two passes equivalent to `Optimizer::pack()` in this setting.
 

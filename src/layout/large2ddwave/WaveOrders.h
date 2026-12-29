@@ -1,13 +1,32 @@
 #pragma once
 
-// Internal to RankOptimizer. Use the same three starts as the 2DDWave
-// topological search, but build them only after the user asks to optimize.
-// Each returned axis lists node IDs from first to last, not their positions.
-inline vector<Axes> waveOrders(int n, int inputs, const vector<Arc> &arcs)
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <numeric>
+#include <stdexcept>
+#include <tuple>
+#include <vector>
+
+namespace ifcn::topowave {
+
+using Orders = std::array<std::vector<int>, 2>;
+
+// Sections III-A and III-D. Each axis lists vertex IDs in traversal order.
+// The desktop solver uses 64-bit scores. A sparse seed can have up to a
+// million nodes, so its caller supplies a wider integer for k * depth.
+// Arc only needs source and target, independent of the solver's port data.
+template<class Score = std::int64_t, class Arc>
+std::vector<Orders> waveOrders(int n, int inputs, const std::vector<Arc> &arcs)
 {
+    using std::vector;
     using Weight = std::int64_t;
+    if (n <= 0 || inputs < 0 || inputs > n)
+        throw std::invalid_argument("invalid graph size");
     vector<vector<int>> parents(n), children(n);
     for (const auto &edge : arcs) {
+        if (edge.source < 0 || edge.source >= n || edge.target < 0 || edge.target >= n)
+            throw std::invalid_argument("invalid arc endpoint");
         parents[edge.target].push_back(edge.source);
         children[edge.source].push_back(edge.target);
     }
@@ -19,7 +38,7 @@ inline vector<Axes> waveOrders(int n, int inputs, const vector<Arc> &arcs)
 
     // Opposite DFS postorders group gates in the same output cone. A negative
     // stack entry marks a completed node. Deep chains need no recursion.
-    Axes base, rank;
+    Orders base, rank;
     for (int axis : {0, 1}) {
         vector<bool> visited(n);
         vector<int> todo;
@@ -60,17 +79,17 @@ inline vector<Axes> waveOrders(int n, int inputs, const vector<Arc> &arcs)
         std::reverse(pi.begin(), pi.end());
     }
     for (int v : base[0])
-        for (int u : parents[v]) depth[v] = max(depth[v], depth[u] + 1);
+        for (int u : parents[v]) depth[v] = std::max(depth[v], depth[u] + 1);
 
     // Distinct rank reversals occur at rational weights at least 1/H^2
     // apart. Locate the two quartiles by binary search over this exact grid.
     const Weight h = *std::max_element(depth.begin(), depth.end());
     const Weight scale = h * h, end = (n - 1) * scale;
     auto at = [&](Weight k) {
-        Axes orders = base;
-        vector<Weight> score(n);
+        Orders orders = base;
+        vector<Score> score(n);
         for (int axis : {0, 1}) {
-            for (int v = 0; v < n; ++v) score[v] = rank[axis][v] * scale + k * depth[v];
+            for (int v = 0; v < n; ++v) score[v] = rank[axis][v] * scale + static_cast<Score>(k) * depth[v];
             std::sort(orders[axis].begin(), orders[axis].end(), [&](int a, int b) {
                 return std::tie(score[a], depth[a]) < std::tie(score[b], depth[b]);
             });
@@ -79,7 +98,7 @@ inline vector<Axes> waveOrders(int n, int inputs, const vector<Arc> &arcs)
     };
     auto distance = [&](Weight k) {
         const auto orders = at(k);
-        int inversions = 0;
+        Weight inversions = 0;
         for (int axis : {0, 1}) {
             vector<int> tree(n + 1);
             int seen = 0;
@@ -92,22 +111,22 @@ inline vector<Axes> waveOrders(int n, int inputs, const vector<Arc> &arcs)
         }
         return inversions;
     };
-    const int total = distance(end);
+    const Weight total = distance(end);
     Weight chosen[2]{};
     if (total) {
         for (int slot : {0, 1}) {
-            const int target = (2 * slot + 1) * total;
+            const Weight target = (2 * slot + 1) * total;
             Weight lo = 0, hi = end;
             while (hi - lo > 1) {
                 const Weight mid = lo + (hi - lo) / 2;
                 if (4 * distance(mid) < target) lo = mid;
                 else hi = mid;
             }
-            const int left = target - 4 * distance(lo), right = 4 * distance(hi) - target;
+            const Weight left = target - 4 * distance(lo), right = 4 * distance(hi) - target;
             chosen[slot] = left < right || (left == right && !slot) ? lo : hi;
         }
         // A simultaneous reversal may be closest to both targets.
-        const int first = distance(chosen[0]);
+        const Weight first = distance(chosen[0]);
         if (first == distance(chosen[1])) {
             if (2 * first >= total) chosen[0] = 0;
             else chosen[1] = end;
@@ -136,10 +155,14 @@ inline vector<Axes> waveOrders(int n, int inputs, const vector<Arc> &arcs)
                 }
             }
         }
+        if (static_cast<int>(order.size()) != n)
+            throw std::logic_error("incomplete ready order");
         return order;
     };
-    Axes reverse;
+    Orders reverse;
     reverse[0] = opposed(rank[1]);
     reverse[1] = opposed(positions(reverse[0]));
     return {at(chosen[0]), at(chosen[1]), reverse};
 }
+
+} // namespace ifcn::topowave

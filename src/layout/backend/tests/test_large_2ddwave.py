@@ -18,6 +18,47 @@ sys.path.insert(0, str(BACKEND / "src" / "algorithm"))
 
 from main import large_2ddwave as wave
 from ifcn.layout_validation import validate_candidate
+from src.large_wave_plan import make_rank_seed
+
+
+class SparseSeedTest(unittest.TestCase):
+    def test_sparse_limit_does_not_change_desktop_limit(self):
+        parser = SimpleNamespace(effective_nodes_num=8255)
+        with patch.object(wave, "_parse_compact_circuit", return_value=(parser, {})):
+            self.assertIs(wave.parse_circuit(None, None)[0], parser)
+            parser.effective_nodes_num = 8256
+            self.assertIs(wave.parse_sparse_circuit(None, None, max_nodes=8256)[0], parser)
+            with self.assertRaisesRegex(ValueError, "limit is 8255"):
+                wave.parse_sparse_circuit(None, None, max_nodes=8255)
+            with self.assertRaisesRegex(ValueError, "at most 8255"):
+                wave.parse_circuit(None, None)
+            parser.effective_nodes_num = 1_000_000
+            self.assertIs(wave.parse_sparse_circuit(None, None)[0], parser)
+            parser.effective_nodes_num += 1
+            with self.assertRaisesRegex(ValueError, "limit is 1000000"):
+                wave.parse_sparse_circuit(None, None)
+
+    def test_invalid_sparse_limit_fails_before_parsing(self):
+        for value in (0, -1, True, 5.5, 1_000_001):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "max_nodes"):
+                wave.parse_sparse_circuit(None, None, max_nodes=value)
+
+    def test_sparse_ranks_and_desktop_tracks_share_ports_and_checks(self):
+        parser = SimpleNamespace(getInputNodesIndex=[9, 2], getOutputNodesIndex=[7],
+                                 effective_nodes={2, 4, 6, 7, 8, 9},
+                                 effective_edges=[(9, 4), (2, 6), (6, 7), (4, 8), (8, 7)],
+                                 getNodeTypeString=lambda _: "wire")
+        ids = [2, 9, 4, 6, 7, 8]
+        edges = [(2, 6), (4, 8), (6, 7), (8, 7), (9, 4)]
+        axes = [0, 0, 0, 1, 0]
+        ranks = [(0, 1), (1, 0), (2, 2), (3, 3), (5, 5), (4, 4)]
+        tracks = [(0, 1), (1, 0), (2, 1), (1, 2), (4, 4), (3, 3)]
+        self.assertEqual(make_rank_seed(parser), (ids, edges, ranks, axes))
+        self.assertEqual(wave.make_plan(parser), (ids, edges, tracks, axes))
+        parser.effective_edges.append((9, 4))
+        for build in (make_rank_seed, wave.make_plan):
+            with self.subTest(build=build), self.assertRaisesRegex(ValueError, "Duplicate edges"):
+                build(parser)
 
 
 class IntervalValidationTest(unittest.TestCase):

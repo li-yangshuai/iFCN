@@ -1,16 +1,13 @@
 """Export initial 2DDWave DAGs from the iFCN root, using pre-track ALAP rank orders.
 
-Keep the original native parser and make_plan's structural and port checks.
-Remove the 8255-node front-end guard only in memory. Suppress the three
-X/Y _assign_tracks rounds because the new solver assigns its own tracks.
-The seed coordinates are permutation indices, NOT physical layout tiles.
+Use the native compact parser and the same structural and port checks as
+make_plan. The sparse solver assigns its own tracks from the rank permutations.
 """
 
 import argparse
 import concurrent.futures
 import csv
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -21,7 +18,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
-CLI = Path("src/layout/backend/src/algorithm/main/large_2ddwave.py").resolve()
+sys.path.insert(0, str(Path("src/layout/backend/src/algorithm/main").resolve()))
 MODE = "ALAP rank before _assign_tracks; 3 X/Y track assignment rounds skipped"
 
 
@@ -46,36 +43,20 @@ def prep(row, out):
     path = Path(row["source"])
     if digest(path) != row["source_sha256"]:
         raise RuntimeError(f"Unexpected source {path}")
-    spec = importlib.util.spec_from_file_location("large_2ddwave", CLI)
-    module = importlib.util.module_from_spec(spec)
-    code = CLI.read_text()
-    marker = "if parser.effective_nodes_num >= 8256:"
-    if code.count(marker) != 1:
-        raise RuntimeError("Unexpected iFCN parser limit")
-    exec(
-        compile(code.replace(marker, "if parser.effective_nodes_num > 1000000:"), str(CLI), "exec"),
-        module.__dict__,
-    )
-    from src import large_wave_plan
+    from large_2ddwave import parse_sparse_circuit
+    from src.large_wave_plan import make_rank_seed
 
-    calls = []
-
-    def defer_track_assignment(coords, axis, *unused):
-        calls.append(axis)
-
-    large_wave_plan._assign_tracks = defer_track_assignment
     output = out / path.stem
     if output.exists():
         raise FileExistsError(output)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         tmp = Path(tmp)
-        parser, aliases = module.parse_circuit(path.resolve(), tmp)
+        parser, aliases = parse_sparse_circuit(path.resolve(), tmp)
         parse_time = time.monotonic() - t0
-        ids, edges, xy, axes = module.make_plan(parser)
+        ids, edges, xy, axes = make_rank_seed(parser)
         n = len(ids)
         m = len(edges)
         inputs = parser.InputNodesNum
-        assert calls == [0, 1] * 3
         assert n == int(row["parsed_nodes"]) == parser.effective_nodes_num
         assert m == len(axes) == parser.effective_edges_num
         assert set(ids[:inputs]) == set(parser.getInputNodesIndex)

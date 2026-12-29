@@ -8,6 +8,7 @@ from random import Random
 
 Point = tuple[int, int]
 Edge = tuple[int, int]
+Plan = tuple[list[int], list[Edge], list[Point], list[int]]
 
 
 def _adjacency(n, edges):
@@ -105,12 +106,25 @@ def _assign_tracks(coords, axis, start, end, incoming, input_count):
     coords[axis] = new
 
 
-def make_plan(parser) -> tuple[list[int], list[Edge], list[Point], list[int]]:
+def make_plan(parser) -> Plan:
     """Seed the rank search with an ALAP plan, retaining the parser's IDs.
 
     Coordinates are indexed by position in the returned ID list (inputs first).
     Edges retain original IDs and the axes list follows the same edge order.
     """
+    return _make_plan(parser, assign_tracks=True)
+
+
+def make_rank_seed(parser) -> Plan:
+    """Return ALAP ranks before physical track assignment for the sparse solver.
+
+    IDs, edges and port axes follow make_plan. Each coordinate column is a
+    permutation of the node ranks, with the input prefix reversed on Y.
+    """
+    return _make_plan(parser, assign_tracks=False)
+
+
+def _make_plan(parser, *, assign_tracks):
     inputs = set(parser.getInputNodesIndex)
     nodes = set(parser.effective_nodes)
     if not inputs or not (inputs < nodes):
@@ -140,10 +154,11 @@ def make_plan(parser) -> tuple[list[int], list[Edge], list[Point], list[int]]:
     for rank, v in enumerate(order, q):
         coords[0][v] = coords[1][v] = rank
     axes = _port_axes(links, incoming, outgoing)
-    start, end = _spans(n, links, axes)
-    for _ in range(3):
-        for axis in (0, 1):
-            _assign_tracks(coords, axis, start, end, incoming, q)
+    if assign_tracks:
+        start, end = _spans(n, links, axes)
+        for _ in range(3):
+            for axis in (0, 1):
+                _assign_tracks(coords, axis, start, end, incoming, q)
     return ids, edges, list(zip(*coords)), axes
 
 

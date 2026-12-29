@@ -2,6 +2,8 @@
 
 This isolated experiment uses the iFCN compact Verilog parser and its single-bend gate validator. The installed application and its size guard are unchanged. Each job runs in a new directory. It needs the English-locale command line tools in the existing Linux/WSL iFCN build, Python 3.12 with the iFCN bindings, GNU time, GCC 12 with OpenMP, CUDA 12 and a GPU with compute capability 8.0 or later. No waveform simulation runs.
 
+The [implementation guide](../../../src/layout/large2ddwave/README.md) maps the paper to the desktop and sparse code. The reusable C++ and CUDA implementation lives in [sparse](../../../src/layout/large2ddwave/sparse/). The files here manage benchmark inputs, timing, validation and exports.
+
 ## Running
 
 Use an absolute path for PREVIOUS_RUN containing the original comparison.csv and layouts.zip. The smoke test is independent of that archive. From the iFCN repository root, pick a fresh destination for each invocation.
@@ -17,11 +19,24 @@ The full run performs CPU reference generation, CUDA trial packing, CPU replay o
 
 The 31 small sequential DAG fixtures came from the earlier cut stage. They exclude feedback. Two other cut fixtures come directly from the iFCN tree. The run checks 190 original combinational files and these 33 cut examples. It excludes testbenches and latches. Do not add the 33 to the original file count.
 
+## Checking a refactor
+
+The smoke run copies the shared headers and sparse sources into its own `core/` directory. The solver and timer share the same parser, candidates and packing implementation. With a previous run containing `inputs/<case>/seed.txt` and `results/<case>/`, replay a subset as follows. Omit the case names to compare every available case.
+
+```bash
+python3 tests/benchmarks/large_2ddwave_sparse/compare.py \
+    build/runs/sparse-smoke "$OLD_SPARSE_RUN" too_large EPFL__bar
+```
+
+The comparison checks both CSV files and every selected layout byte for byte. It ignores timings. A CUDA-free test of the interval queries, crossing count and balanced selection is available via the CMake target `large_2ddwave_sparse_tests`.
+
+The original input manifest and `inputs/build.sha256` describe the paper run before refactoring. For scripts that pin the old parser by its full file hash, use the pre-refactor iFCN revision `15bde2d`. The new runner imports the parser directly.
+
 ## Algorithm and limits
 
-* parse.py adapts the existing parser in a subprocess, changes only the size guard in memory, and defers the three dense prepacking rounds. The guard in the released experiment runner is 1,000,000 nodes. Only sizes through 580,667 were tested. Opposite primary input prefixes are required.
-* seeds.cpp generates ALAP, two adaptive starts and a reversed ready-set priority order. WaveOrders64.h derives from the local WaveOrders.h and widens the inversion totals and targets to 64 bits and the depth product to 128 bits.
-* solve.cpp represents a one-bend path by its endpoints and initial direction. The CPU reference selects among the four starting orders. The extended run uses 16 variants of each, including changed port components and deterministic sweeps. Each port gain estimates the change against the current other routes. Joint flips interact, so the final crossing count is recomputed. No annealing is used. The search is finite and heuristic.
+* `parse.py` calls `parse_sparse_circuit` and `make_rank_seed`. It retains the desktop parser's port and topology checks while skipping dense track assignment. The sparse limit is 1,000,000 nodes. The largest tested netlist has 580,667 nodes. Primary inputs occupy opposite prefixes.
+* `seeds.cpp` writes the ALAP order, two adaptive starts and the reverse-priority start. The shared [WaveOrders.h](../../../src/layout/large2ddwave/WaveOrders.h) uses 64-bit reversal counts and a 128-bit depth score for this runner.
+* `solve.cpp --cpu-reference` evaluates the four unmodified starts. The default benchmark generates 16 candidates per start. The low bit of each variant ID enables six initial sweeps, the next two bits select a port mask, and bit 3 enables a port adjustment followed by 12 sweeps. The CPU recounts crossings after compaction because simultaneous port flips can interact.
 * The GPU evaluates all 64 proposals. The CPU separately checks all 64 width, height and length triples. Only shortlisted proposals receive up to 12 final compaction passes. The shortlist contains all four references, the two lowest trial areas from each subgroup of eight, four shortest trial lengths per family across starts, and designated sweep variants. The CPU recomputes crossings with open segment intersections after compaction. Costs are signed 64-bit. The GPU never silently falls back to CPU.
 * Area prioritizes area, crossings and length lexicographically. Cross prioritizes crossings, area and length. Balance minimizes crossings under the reference minimum area cap. The main quality comparison changes the candidate budget. Only time.sh benchmarks the same work on both devices. All 64 candidates pass through each engine before computing trial times from three rotated repetitions. A warm GPU context excludes one-time setup.
 * A .layout contains n node coordinate pairs and m direction bits in seed order. A .route is an unexpanded text archive with node records and one @u,v,x,y,a,b,X or Y record per path. X starts to the right and Y starts down. Coordinates are in tiles. check.py --restore expands bounded paths. A .route must be converted before loading into a conventional .ifcn reader.

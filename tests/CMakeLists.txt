@@ -747,6 +747,14 @@ add_test(NAME clock_background_regression COMMAND clock_background_tests
          "${IFCN_XOR2_USE}" "${IFCN_XOR2_RES}" "${IFCN_XOR2_2DDWAVE}")
 set_tests_properties(clock_background_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 40)
 
+# Exercise the sparse CPU core even on machines without a CUDA toolkit.
+set(IFCN_SPARSE_DIR "${PROJECT_SOURCE_DIR}/src/layout/large2ddwave/sparse")
+add_executable(large_2ddwave_sparse_tests Large2DDWaveSparseTest.cpp
+    "${IFCN_SPARSE_DIR}/Seed.cpp" "${IFCN_SPARSE_DIR}/Candidates.cpp"
+    "${IFCN_SPARSE_DIR}/Packing.cpp" "${IFCN_SPARSE_DIR}/Selection.cpp")
+target_include_directories(large_2ddwave_sparse_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME large_2ddwave_sparse_regression COMMAND large_2ddwave_sparse_tests)
+
 if(IFCN_BUILD_LAYOUT_BINDINGS)
     add_test(NAME large_2ddwave_objectives
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/src/layout/backend/tests/test_large_2ddwave.py")

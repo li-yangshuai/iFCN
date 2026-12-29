@@ -1,7 +1,19 @@
-// Included in RankOptimizer.cpp only for the optional CUDA executable.
+#pragma once
+
+#ifdef IFCN_LARGE_CUDA
+#include "CudaPacking.h"
+#include "TrackPacking.h"
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace ifcn::large2ddwave {
+
 // All proposals in a batch leave the same committed state. A warp packs
 // each order. Only the best few need full track compaction on the host.
-void Optimizer::refineOnDevice(vector<DeviceSeed>& starts, Layout& incumbent)
+inline void Optimizer::refineOnDevice(vector<DeviceSeed>& starts, Layout& incumbent)
 {
     using Clock = std::chrono::steady_clock;
     const char* audit = std::getenv("IFCN_CUDA_VERIFY");
@@ -123,3 +135,6 @@ void Optimizer::refineOnDevice(vector<DeviceSeed>& starts, Layout& incumbent)
         std::cerr << "IFCN_TRIAL_TIMING " << deviceSeconds << ' ' << replaySeconds << '\n';
     std::cerr << "IFCN_CUDA " << evaluated << ' ' << batches << ' ' << (best < initial) << '\n';
 }
+
+} // namespace ifcn::large2ddwave
+#endif

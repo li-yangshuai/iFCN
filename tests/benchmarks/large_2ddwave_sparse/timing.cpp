@@ -1,89 +1,46 @@
-// Matched-input wall-clock timings for trial packing alone.
-// The same Proposal instances feed both CPU reference implementations and CUDA.
-#define main giant_solver_main
-#include "solve.cpp"
-#undef main
+// Measure trial packing only. Both backends consume the same Batch.
 #include <omp.h>
+#include "sparse/SparseSearch.h"
+#include "sparse/trial_gpu.h"
 
-int main(int argc, char **argv) {
+#include <algorithm>
+#include <climits>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <numeric>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace std;
+using namespace ifcn::topowave;
+using namespace ifcn::topowave::sparse;
+
+int main(int argc, char **argv) try
+{
     if (argc != 2)
         return 2;
-    string name = argv[1];
+    const string name = argv[1];
     ifstream f("inputs/" + name + "/seed.txt"), bin("work/" + name + ".bin", ios::binary);
-    f.exceptions(ios::badbit | ios::failbit);
-    bin.exceptions(ios::badbit | ios::failbit);
-    f >> n >> q >> m;
-    if (n < 2 || n > 1000000 || q < 1 || q >= n || m < 1 || m > 2 * n)
-        throw logic_error("input size");
-    int x, y;
-    for (int i = 0; i < n; ++i)
-        f >> x >> y;
-    vector<Axes> seeds(4);
-    for (auto &seed : seeds)
-        for (auto &o : seed) {
-            o.resize(n);
-            bin.read((char *)o.data(), n * sizeof(int));
-            vector<bool> seen(n);
-            for (int v : o) {
-                if (v < 0 || v >= n || seen[v])
-                    throw logic_error("invalid permutation");
-                seen[v] = true;
-            }
-        }
-    nodes.resize(n);
-    arcs.resize(m);
-    degree.assign(n, 0);
-    component.assign(m, -1);
-    Ports orig(m);
-    for (int i = 0; i < m; ++i) {
-        int u, v, d;
-        f >> u >> v >> d;
-        if (u < 0 || u >= n || v < q || v >= n || (d != 0 && d != 1))
-            throw logic_error("arc");
-        arcs[i] = {u, v};
-        orig[i] = d;
-        nodes[u].add(i);
-        nodes[v].add(i);
-        --degree[u];
-        ++degree[v];
-    }
-    for (int k = 0; k < m; k++)
-        if (component[k] < 0) {
-            vector<int> stack{k};
-            component[k] = k;
-            while (!stack.empty()) {
-                int i = stack.back();
-                stack.pop_back();
-                auto [u, v] = arcs[i];
-                for (int a : {u, v})
-                    for (int j : nodes[a])
-                        if (component[j] < 0 && (arcs[j].u == u || arcs[j].v == v)) {
-                            component[j] = k;
-                            stack.push_back(j);
-                        }
-            }
-        }
-    constexpr int variants = 16, B = 4 * variants;
+    const Circuit graph = readSeed(f);
+    const auto starts = readStarts(bin, graph);
     omp_set_dynamic(0);
     omp_set_num_threads(8);
-    vector<int> slots(size_t(B) * 8 * n);
-    vector<Proposal> s(B);
-#pragma omp parallel for schedule(dynamic)
-    for (int k = 0; k < B; ++k) {
-        s[k].data = slots.data() + size_t(k) * 8 * n;
-        s[k].init(seeds[k / variants], orig, k % variants);
-    }
-    vector<ll> ref(3 * B), score(3 * B);
+    const Batch batch(graph, starts);
+    constexpr int B = candidateCount;
+    Scores ref(3 * B), score(3 * B);
     auto cpu = [&](int threads, int count) {
-// Allocate the working wall once per thread inside the timing window.
+        // Allocate the working wall once per thread inside the timing window.
 #pragma omp parallel num_threads(threads) if (threads > 1)
         {
             if (omp_get_num_threads() != threads)
                 abort();
-            Engine e;
+            Engine e(graph);
 #pragma omp for schedule(dynamic, 1)
             for (int k = 0; k < count; k++) {
-                const auto t = e.pack(s[k]);
+                const auto t = e.pack(batch.candidates[k]);
                 score[3 * k] = t.w;
                 score[3 * k + 1] = t.h;
                 score[3 * k + 2] = t.L;
@@ -91,7 +48,7 @@ int main(int argc, char **argv) {
         }
     };
     auto gpu = [&] {
-        if (trial_gpu(n, q, B, degree.data(), slots.data(), score.data()))
+        if (trial_gpu(graph.n, graph.inputs, B, graph.degree.data(), batch.slots.data(), score.data()))
             throw logic_error("CUDA failure");
     };
     // Exclude context creation and PTX JIT. Every measured call includes
@@ -121,10 +78,15 @@ int main(int argc, char **argv) {
         return a[1];
     };
     double c1 = median(times[0]), c8 = median(times[1]), g = median(times[2]);
-    cout << name << ',' << n << ',' << B << ",3,64," << fixed << setprecision(9) << c1 << ',' << c8
+    cout << name << ',' << graph.n << ',' << B << ",3," << B << "," << fixed << setprecision(9) << c1 << ',' << c8
          << ',' << g << ',' << c1 / g << ',' << c8 / g;
     for (auto &row : times)
         for (auto t : row)
             cout << ',' << t;
     cout << '\n';
+}
+catch (const exception &e)
+{
+    cerr << "timing: " << e.what() << '\n';
+    return 1;
 }

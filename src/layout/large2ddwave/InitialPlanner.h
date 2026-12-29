@@ -1,5 +1,12 @@
 #pragma once
 
+#include "RankOptimizer.h"
+#include <istream>
+#include <numeric>
+#include <stdexcept>
+
+namespace ifcn::large2ddwave {
+
 // Internal to RankOptimizer. Improve a valid ALAP seed by evaluating multiple
 // topological schedules before optimizing the two axis orders independently.
 class InitialPlanner {
@@ -246,3 +253,5 @@ public:
         }
     }
 };
+
+} // namespace ifcn::large2ddwave

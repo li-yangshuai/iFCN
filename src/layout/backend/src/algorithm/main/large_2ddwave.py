@@ -30,6 +30,7 @@ ALGORITHM = "2ddwave_lgd_large"
 OBJECTIVES = ("initial", "area", "cross", "balance")
 DEVICES = ("auto", "cpu", "gpu")
 AUTO_GPU_MIN_NODES = 256
+SPARSE_NODE_LIMIT = 1_000_000
 
 
 def solver_executable():
@@ -43,7 +44,7 @@ def solver_executable():
     return solver.resolve()
 
 
-def parse_circuit(source, work):
+def _parse_compact_circuit(source, work):
     # The native gate basis has no constant-output primitive. Expand standalone
     # scalar constants using one of the circuit's own inputs, in a private copy.
     text, aliases = canonicalize_identifiers(source.read_text(encoding="utf-8-sig"))
@@ -61,9 +62,26 @@ def parse_circuit(source, work):
     canonical.write_text(text, encoding="utf-8")
     parser = CircuitParser(str(canonical), "compact", keep_fanout=True)
     parser.fileName, parser.filePath = source.name, str(source)
+    return parser, aliases
+
+
+def parse_circuit(source, work):
+    """Parse for the desktop optimizer, including its fixed node limit."""
+    parser, aliases = _parse_compact_circuit(source, work)
     if parser.effective_nodes_num >= 8256:
         raise ValueError(f"Parsed {parser.effective_nodes_num} nodes including fanouts. "
                          "2DDWave-LGD Large supports at most 8255.")
+    return parser, aliases
+
+
+def parse_sparse_circuit(source, work, *, max_nodes=SPARSE_NODE_LIMIT):
+    """Parse for the sparse benchmark, up to the limit in its native reader."""
+    if type(max_nodes) is not int or not 1 <= max_nodes <= SPARSE_NODE_LIMIT:
+        raise ValueError(f"max_nodes must be an integer between 1 and {SPARSE_NODE_LIMIT}.")
+    parser, aliases = _parse_compact_circuit(source, work)
+    if parser.effective_nodes_num > max_nodes:
+        raise ValueError(f"Parsed {parser.effective_nodes_num} nodes including fanouts. "
+                         f"Sparse benchmark limit is {max_nodes}.")
     return parser, aliases
 
 

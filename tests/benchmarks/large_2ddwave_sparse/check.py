@@ -142,20 +142,6 @@ def parser_object(meta, labels, edges, reparse):
         )
     source = ROOT / meta["source"]
     require(digest(source) == meta["source_sha256"], "Unexpected Verilog input")
-    # Bypass only the native solver front-end size check. No replacement of validate().
-    import inspect
-
-    code = inspect.getsource(wave.parse_circuit)
-    marker = "if parser.effective_nodes_num >= 8256:"
-    require(code.count(marker) == 1, "Unexpected iFCN parser guard")
-    local = {}
-    exec(
-        compile(
-            code.replace(marker, "if parser.effective_nodes_num > 1000000:"), wave.__file__, "exec"
-        ),
-        vars(wave),
-        local,
-    )
     resource.setrlimit(
         resource.RLIMIT_STACK, (256 * 1024**2, resource.getrlimit(resource.RLIMIT_STACK)[1])
     )
@@ -163,7 +149,7 @@ def parser_object(meta, labels, edges, reparse):
         saved = os.dup(1)
         try:
             os.dup2(2, 1)
-            parser, aliases = local["parse_circuit"](source.resolve(), Path(wd))
+            parser, aliases = wave.parse_sparse_circuit(source.resolve(), Path(wd))
         finally:
             sys.stdout.flush()
             ctypes.CDLL(None).fflush(None)

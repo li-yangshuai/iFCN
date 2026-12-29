@@ -1,39 +1,32 @@
-#include <bits/stdc++.h>
-using namespace std;
-struct Arc {
-    int source, target;
-};
-using Axes = array<vector<int>, 2>;
-#include "WaveOrders64.h"
-int main(int argc, char **argv) {
+// Store ALAP, adaptive low, adaptive high and opposed orders, in that order.
+#include "sparse/SparseSearch.h"
+
+#include <fstream>
+#include <iostream>
+
+using namespace ifcn::topowave::sparse;
+
+int main(int argc, char **argv) try
+{
     if (argc != 3)
         return 2;
-    ifstream f(argv[1]);
-    f.exceptions(ios::badbit | ios::failbit);
-    int n, p, m;
-    f >> n >> p >> m;
-    Axes initial;
-    for (auto &a : initial)
-        a.assign(n, -1);
-    for (int v = 0; v < n; ++v)
-        for (auto &a : initial) {
-            int x;
-            f >> x;
-            a.at(x) = v;
-        }
-    vector<Arc> arcs(m);
-    for (auto &a : arcs) {
-        int d;
-        f >> a.source >> a.target >> d;
-    }
-    auto orders = waveOrders(n, p, arcs);
-    orders.insert(orders.begin(), move(initial));
-    ofstream out(argv[2], ios::binary);
-    out.exceptions(ios::failbit | ios::badbit);
-    for (auto &s : orders)
-        for (auto &a : s) {
-            if (int(a.size()) != n || *min_element(a.begin(), a.end()) < 0)
-                throw logic_error("invalid order");
-            out.write((char *)a.data(), n * sizeof(int));
-        }
+    std::ifstream input(argv[1]);
+    const Circuit graph = readSeed(input);
+    // Rank * H^2 + k * depth can exceed int64 on a million-node DAG.
+    const auto orders = ifcn::topowave::waveOrders<__int128_t>(graph.n, graph.inputs, graph.arcs);
+    std::ofstream out(argv[2], std::ios::binary);
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    auto write = [&](const auto &axes) {
+        for (const auto &axis : axes)
+            out.write(reinterpret_cast<const char *>(axis.data()), graph.n * sizeof(int));
+    };
+    write(graph.initial);
+    for (const auto &axes : orders)
+        write(axes);
+    return 0;
+}
+catch (const std::exception &e)
+{
+    std::cerr << "seeds: " << e.what() << '\n';
+    return 1;
 }

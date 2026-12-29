@@ -36,6 +36,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <stdexcept>
 
 namespace
@@ -139,10 +140,12 @@ QDialogButtonBox *dialogActions(QDialog &dialog, QVBoxLayout *layout, const QStr
 
 struct Run {
     std::atomic_int percent{0};
+    std::unique_ptr<QSaveFile> pending;
     QString path, error, warning;
+    MolecularEditor::SampleSummary summary;
 };
 
-QString writeResult(const mol::Result &result, const mol::Simulation &sim)
+std::unique_ptr<QSaveFile> stageResult(const mol::Result &result, const mol::Simulation &sim)
 {
     const QDir base(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     const auto folder = base.absoluteFilePath("runs/molecular");
@@ -151,13 +154,13 @@ QString writeResult(const mol::Result &result, const mol::Simulation &sim)
     const auto name = QDateTime::currentDateTime().toString("'DB17_'yyyyMMdd_HHmmss_zzz") + "_" +
                       QUuid::createUuid().toString(QUuid::Id128).left(8) + ".rst";
     const QString path = QDir(folder).absoluteFilePath(name);
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        throw std::runtime_error(file.errorString().toStdString());
+    auto file = std::make_unique<QSaveFile>(path);
+    if (!file->open(QIODevice::WriteOnly))
+        throw std::runtime_error(file->errorString().toStdString());
     if (result.outputs.isEmpty())
         throw std::runtime_error("No molecular outputs.");
     const int count = result.outputs.first().first.size();
-    QTextStream out(&file);
+    QTextStream out(file.get());
     out.setCodec("UTF-8");
     out.setLocale(QLocale::c());
     out.setRealNumberPrecision(16);
@@ -194,9 +197,9 @@ QString writeResult(const mol::Result &result, const mol::Simulation &sim)
         trace(it.key() + " · 2", 4, [&](int i) { return channel.second.at(i); });
     }
     out.flush();
-    if (out.status() != QTextStream::Ok || !file.commit())
-        throw std::runtime_error(file.errorString().toStdString());
-    return path;
+    if (out.status() != QTextStream::Ok)
+        throw std::runtime_error(file->errorString().toStdString());
+    return file;
 }
 
 bool extractRoutingData(const QString &dest, bool bundled)
@@ -308,11 +311,11 @@ void MolecularEditor::simulationSetup()
     params->addWidget(hold);
     params->addStretch();
     form->addRow(tr("Output load"), params);
-    QTableWidget *delays = nullptr;
+    QVector<QSpinBox *> outputDelays;
     if (rules.latency.isEmpty()) {
         layout->addWidget(
             hint(tr("Set the delay of each output in cycles for this custom layout.")));
-        delays = new QTableWidget(rules.outputs.size(), 2);
+        auto *delays = new QTableWidget(rules.outputs.size(), 2);
         delays->setHorizontalHeaderLabels({tr("Output"), tr("Latency")});
         delays->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         for (int i = 0; i < rules.outputs.size(); ++i) {
@@ -324,6 +327,7 @@ void MolecularEditor::simulationSetup()
             delay->setSpecialValueText(tr("Set delay"));
             delay->setValue(state.sim.latency.value(rules.outputs[i], -1));
             delays->setCellWidget(i, 1, delay);
+            outputDelays.append(delay);
         }
         layout->addWidget(delays);
     }
@@ -380,25 +384,34 @@ void MolecularEditor::simulationSetup()
     auto *buttons = dialogActions(dlg, layout, tr("Run Simulation"));
     bool run = true;
     auto *apply = buttons->addButton(tr("Apply Only"), QDialogButtonBox::ActionRole);
+    if (!outputDelays.isEmpty()) {
+        // Keep the vector edits in the dialog until all manual delays are set.
+        auto *start = buttons->button(QDialogButtonBox::Ok);
+        auto updateActions = [outputDelays, start, apply] {
+            const bool ready = std::all_of(outputDelays.cbegin(), outputDelays.cend(),
+                                           [](QSpinBox *delay) { return delay->value() >= 0; });
+            for (auto *button : {start, apply}) {
+                button->setEnabled(ready);
+                button->setToolTip(ready ? QString() : tr("Enter all output delays in cycles."));
+            }
+        };
+        for (auto *delay : qAsConst(outputDelays))
+            connect(delay, QOverload<int>::of(&QSpinBox::valueChanged), &dlg, updateActions);
+        updateActions();
+    }
     connect(apply, &QPushButton::clicked, &dlg, [&] {
         run = false;
         dlg.accept();
     });
-    dlg.resize(UiScale::windowSize(&dlg, {740, delays ? 580 : 430}));
+    dlg.resize(UiScale::windowSize(&dlg, {740, outputDelays.isEmpty() ? 430 : 580}));
     if (dlg.exec() != QDialog::Accepted)
         return;
     auto next = state;
     auto &sim = next.sim;
     sim.load = load->value();
     sim.holdStep = hold->value();
-    if (delays) {
-        for (int i = 0; i < rules.outputs.size(); ++i) {
-            int value = static_cast<QSpinBox *>(delays->cellWidget(i, 1))->value();
-            if (value < 0)
-                return reportError(tr("Enter all output delays in cycles."));
-            sim.latency[rules.outputs[i]] = value;
-        }
-    }
+    for (int i = 0; i < outputDelays.size(); ++i)
+        sim.latency[rules.outputs[i]] = outputDelays[i]->value();
     sim.words.clear();
     for (const auto &w : model.vectors())
         sim.words.append(QString::fromLatin1(w));
@@ -459,28 +472,44 @@ void MolecularEditor::runSimulation()
     sim.database = db17::Job::database();
     beginOperation(tr("DB17 · Solving molecular voltages"));
     auto run = std::make_shared<Run>();
-    auto *thread = QThread::create([run, design = state.design, sim, stop = cancelled] {
+    auto *thread = QThread::create([run, design = state.design, sim, stop = cancelled, owner = this->thread()] {
         try {
             auto res = mol::simulate(design, sim, [&](int done, int total) {
                 run->percent.store(total > 0 ? int(99LL * done / total) : 0);
                 return !stop->load();
             });
+            auto &summary = run->summary;
+            summary.maxResidual = res.maxResidual;
+            for (const auto &trace : qAsConst(res.outputs)) {
+                summary.samples += trace.bits.size();
+                summary.indeterminate += trace.bits.count('X');
+            }
             if (!stop->load() && !design.tiles.isEmpty()) {
                 const auto digital = mol::evaluate(design, sim.inputs, sim.words);
-                int differences = 0;
+                int output = 0;
                 for (auto it = digital.begin(); it != digital.end(); ++it) {
+                    ++output;
                     const auto actual = res.outputs.value(it.key()).bits;
-                    for (int i = 0; i < it.value().size(); ++i)
-                        if (actual.at(i) != it.value().at(i))
-                            ++differences;
+                    for (int i = 0; i < it.value().size(); ++i) {
+                        if (actual.at(i) == it.value().at(i)) continue;
+                        ++summary.differences;
+                        if (!summary.firstVector || i + 1 < summary.firstVector) {
+                            summary.firstVector = i + 1;
+                            summary.firstOutput = output;
+                            summary.expected = it.value().at(i);
+                            summary.observed = actual.at(i);
+                        }
+                    }
                 }
-                if (differences)
+                if (summary.differences)
                     run->warning = tr("%1 sampled outputs differ from the digital result or have disagreeing "
                                       "lanes. Check the hold step and load.")
-                                       .arg(differences);
+                                       .arg(summary.differences);
             }
-            if (!stop->load())
-                run->path = writeResult(res, sim);
+            if (!stop->load()) {
+                run->pending = stageResult(res, sim);
+                run->pending->moveToThread(owner);
+            }
         } catch (const std::exception &e) {
             run->error = QString::fromUtf8(e.what());
         }
@@ -492,13 +521,28 @@ void MolecularEditor::runSimulation()
             dialog->setValue(run->percent.load());
     });
     timer->start(100);
-    connect(thread, &QThread::finished, this, [this, run, timer] {
+    connect(thread, &QThread::finished, this, [this, run, timer, startRevision = revision] {
         timer->stop();
+        if (revision != startRevision)
+            cancelled->store(true);
+        // Publish only after accepting the worker result. Destruction of an
+        // uncommitted QSaveFile discards only this run's temporary file.
+        if (run->pending && !cancelled->load() && run->error.isEmpty()) {
+            run->path = run->pending->fileName();
+            if (!run->pending->commit())
+                run->error = run->pending->errorString();
+        }
+        run->pending.reset();
         if (run->error.isEmpty() && !cancelled->load()) {
+            sampled = run->summary;
             resultPath = run->path;
             lastWave->setEnabled(true);
             showStatus(resultPath);
+            emit molecularDesignChanged();
             DesktopTray::whenVisible(this, [this, run] {
+                // A background notification can outlive this document or run.
+                if (resultPath != run->path)
+                    return;
                 openWaveform(run->path);
                 if (!run->warning.isEmpty())
                     reportError(run->warning);
@@ -571,9 +615,19 @@ void MolecularEditor::placementDialog()
 
 void MolecularEditor::runPlacement(const QString &source, bool verilog, int seconds)
 {
+    startPlacement(source, verilog, seconds, nullptr);
+}
+
+void MolecularEditor::routeDraft(const QByteArray &rtl)
+{
+    startPlacement({}, true, 8, &rtl);
+}
+
+void MolecularEditor::startPlacement(QString source, bool verilog, int seconds, const QByteArray *draft)
+{
     if (progress)
         return;
-    if (verilog && !validSource(source))
+    if (verilog && !draft && !validSource(source))
         return reportError(tr("Choose a Verilog source file."));
     const auto binary = bundledRouter();
     const bool bundled = QFileInfo(binary).isFile();
@@ -587,12 +641,23 @@ void MolecularEditor::runPlacement(const QString &source, bool verilog, int seco
         routingDir.reset();
         return reportError(tr("Could not prepare the SIM(7) routing tools."));
     }
+    if (draft) {
+        source = routingDir->filePath("ChatFCN.v");
+        try {
+            persist(source, *draft);
+        } catch (const std::exception &) {
+            routingDir.reset();
+            return reportError(tr("Could not prepare the SIM(7) routing tools."));
+        }
+    }
     auto *process = new QProcess(this);
     router = process;
     const auto out = routingDir->filePath("design.qll");
     process->setWorkingDirectory(routingDir->path());
     // The Windows LGD backend sets PYTHONHOME to its own MSYS2 runtime.
     auto env = QProcessEnvironment::systemEnvironment();
+    env.remove("IFCN_CHATFCN_API_KEY");
+    env.remove("OPENAI_API_KEY");
     env.remove("PYTHONHOME");
     env.remove("PYTHONPATH");
     env.insert("IFCN_ROUTER_WATCH_STDIN", "1");
@@ -604,9 +669,11 @@ void MolecularEditor::runPlacement(const QString &source, bool verilog, int seco
          << (verilog ? "--verilog" : "--case") << (verilog ? QFileInfo(source).absoluteFilePath() : source);
     auto launch = [process, programs, args] { process->start(programs->takeFirst(), args); };
     beginOperation(tr("SIM(7) · Placing, routing and verifying"));
-    auto done = [this, process, out, programs, launch, unavailable](int code) {
+    auto done = [this, process, out, programs, launch, unavailable, startRevision = revision](int code) {
         if (router != process)
             return;
+        if (revision != startRevision)
+            cancelled->store(true);
         // EX_CONFIG means the interpreter lacks the solver. Never retry a failed circuit.
         const bool missing = code == 78 || process->error() == QProcess::FailedToStart;
         if (!cancelled->load() && missing && !programs->isEmpty()) {

@@ -105,12 +105,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
 
     QSettings settings;
     QString fileName = settings.value(kMostRecentFile).toString();
-    if(fileName.isEmpty() || fileName == tr("Unnamed"))
-        setCurrentFile(QString());
-    else {
-        setCurrentFile(fileName);
+    setCurrentFile(QString());
+    if (!fileName.isEmpty() && fileName != tr("Unnamed")) {
         QTimer::singleShot(0, this, [this, fileName]() {
-            if (startupRestoreEnabled) {
+            if (startupRestoreEnabled && curFile.isEmpty() && !isWindowModified()) {
                 loadFile(fileName);
             }
         });
@@ -121,6 +119,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
 
 MainWindow::~MainWindow()
 {
+    // QGraphicsScene emits selectionChanged when it destroys selected cells.
+    // By then sibling objects used by the selection handlers may be gone.
+    QObject::disconnect(scene, nullptr, this, nullptr);
     simulationManager->disposeWhenIdle();
 }
 
@@ -128,6 +129,9 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     if (event != nullptr) {
         switch (event->type()) {
+            case QEvent::Close:
+                if (watched == chatDock) chatAction->setChecked(false);
+                break;
             case QEvent::KeyPress:
                 if (!scene->tileSites().isEmpty() && (watched == view || watched == view->viewport())) {
                     const auto *key = static_cast<QKeyEvent *>(event);

@@ -107,6 +107,18 @@ endmodule""")
             report = json.loads((root / "interface.json").read_text())
             self.assertFalse(report["passed"])
 
+    def test_vector_header_follows_input_renames_without_changing_rows(self):
+        _, frontend = normalize_verilog(
+            r"module m(input a$0, \b.c ,output y); assign y=a$0 & \b.c ; endmodule")
+        left, right = frontend["inputs"]
+        expected = f"{right},{left}\n0,1\r\n1,0\r\n".encode()
+        for header in (b"b.c,a$0", b"\\b.c , a$0", f"{right},{left}".encode()):
+            data = header + b"\r\n0,1\r\n1,0\r\n"
+            self.assertEqual(agent.mapped_vector_table(data, frontend), expected)
+        for header in (f"{left},a$0", "unknown,a$0", "b.c", "b.c,a$0,a$0"):
+            with self.assertRaisesRegex(ValueError, "each input exactly once"):
+                agent.mapped_vector_table(header.encode(), frontend)
+
     def test_negative_energy_is_diagnostic_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp) / "energy.txt"
@@ -127,6 +139,17 @@ cycle,E_bath_eV
             data = energy_summary(report, 1e-11)
             self.assertEqual(data["numerical_status"], "invalid_negative_bath_energy")
             self.assertIsNone(data["average_dissipated_power_W"])
+            legacy = report.read_text()
+            for step in ("2e-16", "1e-17", "4.5e-17", "nan", "0", "-1"):
+                report.write_text(legacy + "[ENERGY_RUN_OPTIONS]\nclock_period_s=3e-11\n" +
+                                  f"time_step_s={step}\n[#ENERGY_RUN_OPTIONS]\n")
+                if step in ("nan", "0", "-1"):
+                    with self.assertRaisesRegex(ValueError, "time step"):
+                        energy_summary(report)
+                else:
+                    actual = energy_summary(report, 1e-11)
+                    self.assertEqual(actual["clock_period_s"], 3e-11)
+                    self.assertEqual(actual["time_step_s"], float(step))
 
 
 class AlgorithmPolicyTests(unittest.TestCase):

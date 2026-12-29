@@ -148,6 +148,11 @@ void panelIcon(QAction *action, const char *path)
 }
 }
 
+QPixmap WorkbenchIcons::drawing(const QString &svg, int size)
+{
+    return svgPixmap(svg, size);
+}
+
 void WorkbenchIcons::files(QAction *newAction, QAction *openAction, QAction *saveAction)
 {
     using namespace UiScale;
@@ -234,6 +239,10 @@ void MainWindow::createAppearanceControls()
     // The other panels keep their preferences and reopen when space returns.
     const auto fitPanel = [this](QWidget *panel, bool opening) {
         if (opening) {
+            // On a narrow canvas an explicitly requested inspector can take
+            // ChatFCN's place without clearing this document's conversation.
+            if (chatDock && !chatDock->isHidden() && !panel->property("hadSpace").toBool())
+                chatAction->setChecked(false);
             for (auto *dock : {circuitSchematicDock, phaseCodecDock, layoutInfoDock, structure3DDock})
                 if (dock != panel) dock->setProperty("forceCompact", false);
         }
@@ -325,6 +334,13 @@ void MainWindow::createAppearanceControls()
     addPanel("layout", tr("Layout Info"), layoutInfoDock, "M3 3h18v18H3zM3 9h18M3 15h18M10 9v12", &layoutInfoFloatWindow);
     addPanel("phase", tr("Phase Codes"), phaseCodecDock, "M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0M12 5v7l4 3", &phaseCodecFloatWindow);
     addPanel("structure", tr("3D Structure"), structure3DDock, "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10", &structure3DFloatWindow);
+    // The assistant belongs to this document, unlike shared panel preferences.
+    chatAction = toolsMenu->addAction(QStringLiteral("ChatFCN"));
+    chatAction->setObjectName("panel_chatfcn");
+    chatAction->setCheckable(true);
+    panelIcon(chatAction, "M5 3h14q2 0 2 2v10q0 2-2 2h-8l-6 4v-4q-2 0-2-2V5q0-2 2-2zM7 8h10M7 12h7");
+    activity->addAction(chatAction);
+    connect(chatAction, &QAction::toggled, this, &MainWindow::toggleChat);
     // Tools can open these panels directly, bypassing the activity bar.
     const auto reveal = [fitPanel](QDockWidget *dock) {
         if (!dock->widget() || dock->property("hadSpace").toBool()) return;
@@ -428,6 +444,12 @@ void MainWindow::mouseReleaseEvent(QMouseEvent *event)
     }
     if (!draggingInspector) return;
     draggingInspector = false;
+    if (chatDock && !chatDock->isHidden()) {
+        chatWidth = chatDock->width();
+        // Do not persist an inspector fraction measured with a temporary
+        // document-specific column taking up part of the window.
+        return;
+    }
     for (auto *dock : {circuitSchematicDock, layoutInfoDock, phaseCodecDock, structure3DDock}) {
         if (!dock->isHidden()) {
             inspectorFraction = double(dock->width()) / qMax(1, width());

@@ -434,7 +434,7 @@ def run_pnr(directory, path, manifest):
         manifest["metrics"]["algorithm_selection"] = report
 
 
-def energy_summary(report, period):
+def energy_summary(report, period=None):
     values = {}
     text = report.read_text()
     section = text.split("[ENERGY_ANALYSIS]", 1)[-1].split("[#ENERGY_ANALYSIS]", 1)[0]
@@ -445,6 +445,18 @@ def energy_summary(report, period):
     if values.get("available", "").lower() not in {"true", "1"}:
         raise ValueError("Energy engine reports no available result.")
     result = {}
+    # Older standalone reports have no run options. Only legacy callers
+    # supply a fallback period; never infer a step from the profile name.
+    if "[ENERGY_RUN_OPTIONS]" in text:
+        options = text.split("[ENERGY_RUN_OPTIONS]", 1)[1].split("[#ENERGY_RUN_OPTIONS]", 1)[0]
+        timing = dict(line.split("=", 1) for line in options.splitlines() if "=" in line)
+        period = float(timing["clock_period_s"])
+        step = float(timing["time_step_s"])
+        if not math.isfinite(step) or step <= 0:
+            raise ValueError("Invalid energy time step.")
+        result["time_step_s"] = step
+    if period is None or not math.isfinite(period) or period <= 0:
+        raise ValueError("Missing or invalid energy clock period.")
     for key in ("cycle_count", "total_bath_eV", "average_bath_eV", "total_bath_clock_eV", "average_bath_clock_eV", "total_error_eV"):
         number = float(values[key])
         if not math.isfinite(number):
@@ -467,13 +479,40 @@ def energy_summary(report, period):
     return result
 
 
+def mapped_vector_table(data, frontend):
+    """Apply the netlist identifier map to the VT header, preserving column order and rows."""
+    header, separator, rows = data.partition(b"\n")
+    mapping = frontend.get("identifier_map", {})
+    inputs = set(frontend["inputs"])
+    names = []
+    for field in header.decode("utf-8-sig").split(","):
+        name = field.strip()
+        # Escaped Verilog syntax is optional in a user-supplied VT label.
+        if name.startswith("\\") and name not in mapping:
+            name = name[1:]
+        names.append(mapping.get(name, name))
+    if len(names) != len(inputs) or set(names) != inputs:
+        raise ValueError("Vector table must name each input exactly once after identifier mapping.")
+    return ",".join(names).encode("utf-8") + separator + rows
+
+
 def run_stage(step, directory, path, manifest):
     config, params = manifest["configuration"], manifest["parameters"]
     artifacts = manifest["artifacts"]
     get = lambda name: artifact_path(path, artifacts[name])
     run = lambda command: execute(command, path, step, manifest)
     add = lambda name, filename: register_artifact(path, manifest, name, directory / filename)
-    vectors = ["--vectors", get("vectors.vt")] if "vectors.vt" in artifacts else []
+    vectors = []
+    if step in ("simulate", "energy") and "vectors.vt" in artifacts:
+        # Keep the original artifact and support resuming older runs.
+        if "vectors.normalized.vt" not in artifacts:
+            data = get("vectors.vt").read_bytes()
+            mapped = mapped_vector_table(data, manifest["frontend"])
+            if mapped != data:
+                (directory / "vectors.normalized.vt").write_bytes(mapped)
+                add("vectors.normalized.vt", "vectors.normalized.vt")
+        key = "vectors.normalized.vt" if "vectors.normalized.vt" in artifacts else "vectors.vt"
+        vectors = ["--vectors", get(key)]
     if step == "parse":
         run([config["python"], config["backend"], step, "--input", get("normalized.v"),
              "--output", directory, "--seed", params["seed"], "--budget", min(240, params["timeout_s"])])
@@ -522,9 +561,8 @@ def run_stage(step, directory, path, manifest):
     elif step == "energy":
         options = ["--fast"] if params["energy_profile"] == "preview" else []
         run([config["energy_binary"], get("device.qca"), directory / "analysis", "--waveform", *options, *vectors])
-        metrics = energy_summary(directory / "analysis_energy.txt", 1e-11)
+        metrics = energy_summary(directory / "analysis_energy.txt")
         metrics["profile"] = params["energy_profile"]
-        metrics["time_step_s"] = 2e-15 if options else 1e-17
         write_json(directory / "energy.json", metrics)
         add("energy.json", "energy.json")
         add("energy.txt", "analysis_energy.txt")

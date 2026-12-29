@@ -125,23 +125,25 @@ def test_same_source_fanout_cannot_split_then_rejoin():
     assert conflicts[0].edges == ((0, 1), (0, 2))
 
 
-def test_two_source_trees_cannot_weave_through_two_crossovers():
-    requests = {
-        (0, 1): RouteRequest(0, 1, (0, 1), (2, 4), (1, 0), (0, -1)),
-        (2, 3): RouteRequest(2, 3, (1, 0), (3, 3), (0, 1), (-1, 0)),
-    }
-    paths = {
-        (0, 1): [(0, 1), (1, 1), (2, 1), (2, 2), (2, 3), (2, 4)],
-        (2, 3): [(1, 0), (1, 1), (1, 2), (1, 3), (2, 3), (3, 3)],
-    }
+def test_orthogonal_crossings_at_fanout_branches():
+    requests = [
+        RouteRequest(0, 1, (0, 2), (4, 2), (1, 0), (-1, 0)),
+        RouteRequest(2, 3, (1, 1), (1, 4), (0, 1), (0, -1)),
+        RouteRequest(2, 4, (1, 1), (2, 3), (1, 0), (0, -1)),
+    ]
+    blocked = {r.start for r in requests} | {r.goal for r in requests}
+    result = MonotoneNegotiatedRouter(allow_crossovers=True).route(requests, blocked)
 
-    conflicts = MonotoneNegotiatedRouter(
-        allow_crossovers=True
-    )._classify_conflicts(paths, requests)
+    assert not result.failed_edges and not result.conflicts
+    assert not result.overflow_history
+    for request in requests:
+        _assert_endpoint_dirs(request, result.paths[request.edge])
+    horizontal = set(result.paths[(0, 1)])
+    assert horizontal.intersection(result.paths[(2, 3)]) == {(1, 2)}
+    assert horizontal.intersection(result.paths[(2, 4)]) == {(2, 2)}
 
-    assert len(conflicts) == 2
-    assert {conflict.kind for conflict in conflicts} == {"repeated-crossover"}
-    assert {conflict.coord for conflict in conflicts} == {(1, 1), (2, 3)}
+    planar = MonotoneNegotiatedRouter(allow_crossovers=False).route(requests, blocked)
+    assert {conflict.coord for conflict in planar.conflicts} == {(1, 2), (2, 2)}
 
 
 def test_crossover_layer_never_accepts_three_source_trees():
@@ -162,5 +164,5 @@ if __name__ == "__main__":
     test_turning_segment_cannot_use_the_crossover_layer()
     test_same_source_fanout_may_share_a_turning_trunk()
     test_same_source_fanout_cannot_split_then_rejoin()
-    test_two_source_trees_cannot_weave_through_two_crossovers()
+    test_orthogonal_crossings_at_fanout_branches()
     test_crossover_layer_never_accepts_three_source_trees()

@@ -22,6 +22,36 @@ class LayoutValidationTests(unittest.TestCase):
         result=validate_candidate(self.candidate,source_crossings=True)
         self.assertTrue(result['passed'],result['errors'])
 
+    def test_inverter_branches_cross_a_horizontal_wire_at_straight_segments(self):
+        # One branch leaves the inverter to the south. The other leaves
+        # to the east and turns south before entering the crossing row.
+        coords = [(0, 2), (4, 2), (1, 1), (1, 4), (2, 3), (1, 0)]
+        paths = {
+            (0, 1): [(x, 2) for x in range(5)],
+            (5, 2): [(1, 0), (1, 1)],
+            (2, 3): [(1, y) for y in range(1, 5)],
+            (2, 4): [(1, 1), (2, 1), (2, 2), (2, 3)],
+        }
+        candidate = {
+            'nodes': [dict(id=i, x=x, y=y, is_input=i in (0, 5), is_output=i in (1, 3, 4),
+                           type='not' if i == 2 else ('input' if i in (0, 5) else 'output'))
+                      for i, (x, y) in enumerate(coords)],
+            'edges': list(paths),
+            'layers': [[0, 5], [1, 2], [3, 4]],
+            'routes': [dict(source=u, target=v, path=path) for (u, v), path in paths.items()],
+            'cells': [dict(x=x, y=y, phase=1+(x+y)%4) for x in range(5) for y in range(5)],
+        }
+        result = validate_candidate(candidate, source_crossings=True)
+        self.assertTrue(result['passed'], result['errors'])
+        self.assertIn('source_aware_crossings', result['checks'])
+
+        # Moving the turn into the crossing row must still fail local DRC.
+        paths[2, 4][:] = [(1, 1), (1, 2), (2, 2), (2, 3)]
+        result = validate_candidate(candidate, source_crossings=True)
+        self.assertFalse(result['passed'])
+        self.assertTrue(any('without a straight H/V crossing at (2, 2)' in error
+                            for error in result['errors']))
+
     def test_distinct_sources_cannot_share_one_fanin_port(self):
         # Both sources now enter the SAME AND node 4 through neighbor (1,1).
         # This would collapse its two physical fanin ports during mapping.
@@ -143,6 +173,30 @@ class LayoutValidationTests(unittest.TestCase):
                                        {(0, 0): 1, (1, 0): 1})
         self.assertFalse(result['passed'])
         self.assertTrue(any('no clock advance' in e for e in result['errors']))
+
+    def test_three_phase_wrap_matches_export_and_gate_timing(self):
+        candidate = dict(
+            phase_count=3,
+            nodes=[dict(id=i, name=name, type=kind, x=i, y=0, is_input=i == 0, is_output=i == 3)
+                   for i, (name, kind) in enumerate([('a', 'input'), ('u', 'not'), ('v', 'not'), ('y', 'output')])],
+            layers=[[i] for i in range(4)],
+            edges=[(i, i+1) for i in range(3)],
+            routes=[dict(source=i, target=i+1, path=[(i, 0), (i+1, 0)]) for i in range(3)],
+            cells=[dict(x=x, y=0, phase=x % 3 + 1) for x in range(4)])
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'three.ifcn'
+            result = validate_candidate(candidate)
+            self.assertTrue(result['passed'], result['errors'])
+            self.assertEqual(result['clock_timing']['node_epochs'][3], 3)
+            export_native_ifcn(candidate, output, 'compact', fixed_scheme='2DDWave')
+            candidate['cells'][-1]['phase'] = 4
+            self.assertFalse(validate_candidate(candidate)['passed'])
+            with self.assertRaisesRegex(ValueError, 'phase out of range'):
+                export_native_ifcn(candidate, output, 'compact')
+            candidate['phase_count'] = 0
+            self.assertFalse(validate_candidate(candidate)['passed'])
+            del candidate['phase_count']
+            self.assertTrue(validate_candidate(candidate)['passed'])
 
     def test_gate_cannot_switch_together_with_its_last_fanin_wire(self):
         nodes = {0: {'x': 0, 'y': 0, 'is_input': True},

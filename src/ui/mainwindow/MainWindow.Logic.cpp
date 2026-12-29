@@ -14,6 +14,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QPdfWriter>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
@@ -48,22 +49,22 @@ void MainWindow::initialDesign()
     setDirty(true);
 }
 
-void MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
+bool MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
 {
     const QString suffix = QFileInfo(fileName).suffix().toLower();
     if (suffix == "ifcn" && shouldMapIfcnFile(fileName)) {
-        mapIfcnFile(fileName, showStatusMessages);
-        return;
+        return mapIfcnFile(fileName, showStatusMessages);
     }
 
     // Keep the current design and its analysis history until parsing succeeds.
+    const auto digest = suffix == "ifcn" ? QByteArray{} : DesignFile::fileDigest(fileName);
     QCADesign design;
     if (!parse_design(fileName.toStdString(), design) || !simon::size(design)) {
         const auto message = tr("Could not read QCA layout %1").arg(fileName);
         printToStatusBar(message);
         if (showStatusMessages && !qEnvironmentVariableIntValue("IFCN_NONINTERACTIVE"))
             QMessageBox::warning(this, tr("Open"), message);
-        return;
+        return false;
     }
     QStringList layerNames;
     for (const auto &layer : design)
@@ -91,9 +92,6 @@ void MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
             cellItem->setPos(simon::x(*cellItem), simon::y(*cellItem));     //在scene层添加
             cellItem->setZValue(i);     //由layerComboBox的索引号决定
             cellItem->setVisible(true);
-            if (!QString::fromStdString(simon::name(*cellItem)).isEmpty()) {
-                cellItem->createNameLabel(QString::fromStdString(simon::name(*cellItem)));
-            }
             scene->addItem(cellItem);
             layers[i].push_back(cellItem);
             
@@ -102,6 +100,7 @@ void MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
 
     loadLayoutAnnotations(fileName);
     refreshInputNames();
+    layoutFileDigest = digest;
     setCurrentFile(fileName);
     QCADView::rememberDesign(fileName);
     customStatusBar->addMessage(tr("Loaded %1").arg(fileName));
@@ -111,6 +110,7 @@ void MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
     setDirty(false);
     resetUndoHistory();
     refreshWorkspace();
+    return true;
 }
 
 bool MainWindow::shouldMapIfcnFile(const QString &fileName) const
@@ -259,6 +259,7 @@ void MainWindow::writeLayoutAnnotations(QTextStream &out) const
 
 void MainWindow::writeQcaDesign(QTextStream &out) const
 {
+    out.setRealNumberPrecision(std::numeric_limits<double>::max_digits10);
     /*********文本保存************/
     //version信息
     out << "[VERSION]\n";
@@ -350,7 +351,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
     };
     auto writeCellData = [&](double x, double y, double width, double height, FCNCellFunction function,
                              QCACellMode mode, int phase, const QString &name,
-                             const std::array<double, 4> &charges) {
+                             double dotDiameter, const std::array<simon::QCADot, 4> &dots) {
         out << "[TYPE:QCADCell]\n";
         out << "[TYPE:QCADDesignObject]\n";
         out << "x=" << x << "\n";
@@ -365,7 +366,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
 
         out << "cell_options.cxCell=" << width << "\n";
         out << "cell_options.cyCell=" << height << "\n";
-        out << "cell_options.dot_diameter=5.000000\n";
+        out << "cell_options.dot_diameter=" << dotDiameter << "\n";
         out << "cell_options.clock=" << phase << "\n";
         switch (mode)
         {
@@ -404,25 +405,14 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
         }
         out << "number_of_dots=4\n";
 
-        static const QPointF dotOffsets[] = {
-            QPointF(4.5, -4.5),
-            QPointF(4.5, 4.5),
-            QPointF(-4.5, 4.5),
-            QPointF(-4.5, -4.5)
-        };
-        for (std::size_t i = 0; i < charges.size(); ++i)
-        {
-            const QPointF &offset = dotOffsets[i];
+        for (const auto &dot : dots) {
             out << "[TYPE:CELL_DOT]\n";
-            out << "x=" << x + offset.x() << "\n";
-            out << "y=" << y + offset.y() << "\n";
-            out << "diameter=5\n";
-            if (charges[i] == 0.0)
-                out << "charge=0\n";
-            else
-                out << "charge=" << QString::number(charges[i], 'g', std::numeric_limits<double>::max_digits10) << "\n";
-            out << "spin=0\n";
-            out << "potential=0\n";
+            out << "x=" << x + dot.x << "\n";
+            out << "y=" << y + dot.y << "\n";
+            out << "diameter=" << dot.diameter << "\n";
+            out << "charge=" << dot.charge << "\n";
+            out << "spin=" << dot.spin << "\n";
+            out << "potential=" << dot.potential << "\n";
             out << "[#TYPE:CELL_DOT]\n";
         }
 
@@ -460,6 +450,14 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
         {
             for (const auto &cell : fastCellsByLayer[i])
             {
+                const auto center = cell.center();
+                if (cell.details && cell.details->importedCell) {
+                    const auto &model = *cell.details->importedCell;
+                    writeCellData(center.x(), center.y(), model.width, model.height,
+                                  model.function, model.cellMode, cell.phase, cell.name,
+                                  model.dot_diameter, model.dots);
+                    continue;
+                }
                 FCNCellFunction function = FCNCellFunction::NORMAL;
                 QCACellMode mode = QCACellMode::NORMAL;
                 switch (cell.type) {
@@ -483,13 +481,16 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
                         break;
                 }
                 QString name = cell.name;
-                std::array<double, 4> charges{};
+                auto dots = simon::default_dot_offsets();
                 if (function == FCNCellFunction::FIXED) {
                     const bool high = cell.type == CellType::FixedCell_1;
                     name = high ? QStringLiteral("1.00") : QStringLiteral("-1.00");
-                    charges = simon::polarization_charges(high ? 1.0 : -1.0);
+                    const auto charges = simon::polarization_charges(high ? 1.0 : -1.0);
+                    for (std::size_t j = 0; j < dots.size(); ++j)
+                        dots[j].charge = charges[j];
                 }
-                writeCellData(cell.x, cell.y, 18.0, 18.0, function, mode, cell.phase, name, charges);
+                writeCellData(center.x(), center.y(), 18.0, 18.0, function, mode, cell.phase, name,
+                              dots.front().diameter, dots);
             }
         }
         else
@@ -498,10 +499,6 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
             for(QGraphicsItem *item: itemGroup)
             {
                 const QCADCellItem *cell = static_cast<QCADCellItem *>(item);
-                std::array<double, 4> charges{};
-                if (cell->function == FCNCellFunction::FIXED)
-                    for (std::size_t j = 0; j < charges.size(); ++j)
-                        charges[j] = cell->dots[j].charge;
                 writeCellData(
                     simon::x(*cell),
                     simon::y(*cell),
@@ -510,7 +507,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
                     simon::function(*cell),
                     simon::cellMode(*cell),
                     simon::timezone(*cell),
-                    QString::fromStdString(simon::name(*cell)), charges
+                    QString::fromStdString(simon::name(*cell)), cell->dot_diameter, cell->dots
                 );
             }
         }
@@ -542,6 +539,7 @@ bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool 
         return false;
     }
     if (updateCurrentFile) {
+        layoutFileDigest = DesignFile::fileDigest(fileName);
         const bool preserveIoPreview = ioContractionPreviewActive;
         preserveIoContractionPreviewOnSetCurrentFile = preserveIoPreview;
         setCurrentFile(fileName);
@@ -680,8 +678,12 @@ void MainWindow::openLayoutFilePath(const QString &fileName)
     }
 
     MainWindow *newMainWindow = new MainWindow;
-    newMainWindow->show();
-    newMainWindow->loadFile(fileName);
+    newMainWindow->disableStartupRestore();
+    newMainWindow->setAttribute(Qt::WA_DeleteOnClose);
+    if (newMainWindow->loadFile(fileName))
+        newMainWindow->show();
+    else
+        delete newMainWindow;
 }
 
 void MainWindow::slotNew()
@@ -722,6 +724,8 @@ bool MainWindow::saveVerilogSource(bool saveAs)
             QMessageBox::warning(this, tr("Save Failed"), tr("Cannot write %1").arg(path));
             return false;
         }
+    } else if (!DesignFile::confirmSave(this, path, verilogFileDigest)) {
+        return false;
     }
     const auto content = verilogSourceContent().toUtf8();
     QSaveFile file(path);
@@ -731,6 +735,7 @@ bool MainWindow::saveVerilogSource(bool saveAs)
         return false;
     }
     verilogSourceFilePath = path;
+    verilogFileDigest = QCryptographicHash::hash(content, QCryptographicHash::Sha256);
     QCADView::rememberDesign(path);
     verilogSourceEditor->document()->setModified(false);
     const auto title = tr("Verilog Source - %1").arg(QFileInfo(path).fileName());
@@ -744,31 +749,30 @@ bool MainWindow::saveVerilogSource(bool saveAs)
 bool MainWindow::slotSave()
 {
     if (verilogSourceEditor->document()->isModified() &&
-        (verilogSourceEditor->hasFocus() || !isWindowModified()))
+        (editingSource() || !isWindowModified()))
         return saveVerilogSource(false);
     return saveLayout();
 }
 
-bool MainWindow::saveLayout()
-{
-    const QString suffix = QFileInfo(curFile).suffix().toLower();
-    if(ioContractionRequiresSaveAs || curFile.isEmpty() ||
-       curFile == tr("Unnamed") || suffix == "ifcn")
-        return slotSaveAs();
-    else
-        return saveFile(curFile);
-}
-
 bool MainWindow::slotSaveAs()
 {
+    if ((editingSource() || (curFile.isEmpty() && !isWindowModified() && !currentCanvasHasItemsOrData())) &&
+        (!verilogSourceFilePath.isEmpty() || !verilogSourceEditor->document()->isEmpty() ||
+         verilogSourceEditor->document()->isModified()))
+        return saveVerilogSource(true);
+    return saveLayout(true);
+}
+
+bool MainWindow::saveLayout(bool saveAs)
+{
     if (isGatePreview()) {
-        if (editingSource()) return saveVerilogSource(true);
         printToStatusBar(tr("Only the gate-level preview is available for this large layout. Individual cells are not loaded."));
         return false;
     }
-    if (curFile.isEmpty() && !isWindowModified() && !currentCanvasHasItemsOrData() &&
-        (!verilogSourceFilePath.isEmpty() || !verilogSourceEditor->document()->isEmpty()))
-        return saveVerilogSource(true);
+    if (!saveAs && !ioContractionRequiresSaveAs && !curFile.isEmpty() &&
+        curFile != tr("Unnamed") && !curFile.endsWith(".ifcn", Qt::CaseInsensitive))
+        return DesignFile::confirmSave(this, curFile, layoutFileDigest) && saveFile(curFile);
+
     QString fileName;
     while (true) {
         fileName = QFileDialog::getSaveFileName(
@@ -776,13 +780,14 @@ bool MainWindow::slotSaveAs()
             tr("QCA files (*.qca);;All file (*)"));
         if(fileName.isEmpty())
             return false;
-        if(!fileName.toLower().endsWith(".qca"))
+        const bool appendSuffix = !fileName.endsWith(".qca", Qt::CaseInsensitive);
+        if (appendSuffix)
             fileName += ".qca";
 
         if ((!ioContractionPreviewActive && !ioContractionRequiresSaveAs) ||
             ioContractionSourceFilePath.isEmpty() ||
-            QFileInfo(fileName).absoluteFilePath() !=
-                QFileInfo(ioContractionSourceFilePath).absoluteFilePath()) {
+            QFileInfo(fileName) != QFileInfo(ioContractionSourceFilePath)) {
+            if (appendSuffix && !DesignFile::confirmReplacement(this, fileName)) return false;
             break;
         }
         QMessageBox::warning(
@@ -860,22 +865,40 @@ void MainWindow::slotDeleteLayer()
 
 void MainWindow::slotCaptureFullWindow()
 {
-    // 创建 QPixmap，大小与窗口相同
-    QPixmap screenshot(this->size());
-
-    // 使用 QPainter 将窗口内容渲染到 QPixmap
-    QPainter painter(&screenshot);
-    this->render(&painter);
-
-    // 保存截图
+    const QPixmap screenshot = grab();
     QString fileName = QFileDialog::getSaveFileName(this, tr("Save Screenshot"),
-                                                    "."+ QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss") + ".png",
+                                                    QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss") + ".png",
                                                     tr("Images (*.png *.xpm *.jpg *.pdf)"));
-    if (!fileName.isEmpty()) {
-        screenshot.save(fileName);
-        QString message = "The full screen has been captured and the file is saved in " + fileName +" ;";
-        printToStatusBar(message);
+    if (fileName.isEmpty()) return;
+    if (QFileInfo(fileName).suffix().isEmpty()) {
+        fileName += ".png";
+        if (!DesignFile::confirmReplacement(this, fileName)) return;
     }
+
+    QSaveFile output(fileName);
+    const auto writeScreenshot = [&] {
+        if (screenshot.isNull() || !output.open(QIODevice::WriteOnly)) return false;
+        const auto format = QFileInfo(fileName).suffix().toLower().toLatin1();
+        if (format != "pdf") return screenshot.save(&output, format.constData());
+
+        QPdfWriter pdf(&output);
+        pdf.setResolution(72);
+        pdf.setPageSize(QPageSize(QSizeF(screenshot.size()) / screenshot.devicePixelRatio(), QPageSize::Point));
+        pdf.setPageMargins(QMarginsF());
+        QPainter painter(&pdf);
+        if (!painter.isActive()) return false;
+        painter.drawPixmap(0, 0, pdf.width(), pdf.height(), screenshot);
+        return painter.end();
+    };
+    const auto path = QDir::toNativeSeparators(fileName);
+    if (!writeScreenshot() || !output.commit()) {
+        const auto message = tr("Could not save the image to %1.").arg(path);
+        printToStatusBar(message);
+        if (!qEnvironmentVariableIntValue("IFCN_NONINTERACTIVE"))
+            QMessageBox::warning(this, tr("Save Screenshot"), message);
+        return;
+    }
+    printToStatusBar(tr("Saved %1").arg(path));
 }
 
 void MainWindow::updateAnalysisMenus()
@@ -927,6 +950,8 @@ void MainWindow::analysisDesignChanged()
 
 void MainWindow::clearAnalysisResults()
 {
+    // A successful P&R operation can remap the current source in place.
+    if (!layoutPreviewActive) emit documentReplaced();
     // A remap in this tab can preserve the stimuli for the same named pins.
     // Require review even if all names match the previous circuit.
     if (vectorEditor) vectorEditor->requireReview();

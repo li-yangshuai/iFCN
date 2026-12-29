@@ -11,6 +11,7 @@ class QDragMoveEvent;
 class QDropEvent;
 class MainWindow;
 class MolecularEditor;
+class Array32Editor;
 class MolecularPage;
 class QTabBar;
 class QWidget;
@@ -26,6 +27,7 @@ public:
     void openNewTab();
     void openManualTab();
     MolecularEditor *openMolecularTab(const QString &fileName = {});
+    Array32Editor *openArray32Tab(const QString &fileName = {});
     void updateTabTitle(MainWindow *editor, const QString &fileName);
     MainWindow *openFileInNewTab(const QString &fileName, bool forceGateLevelMapping = false);
     MainWindow *openVerilogSourceInNewTab(const QString &sourceText,
@@ -47,7 +49,8 @@ private:
     bool shouldCenterPopupWidget(QWidget *popup) const;
     void scheduleCenterPopupWidget(QWidget *popup) const;
     void centerPopupWidget(QWidget *popup) const;
-    MainWindow *addEditorTab(const QString &title);
+    MainWindow *createEditor();
+    MainWindow *addEditorTab(const QString &title, MainWindow *editor = nullptr);
 
     QStackedWidget *editors;
     QTabBar *documentTabs;

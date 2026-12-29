@@ -1,0 +1,21 @@
+module ifcn_cut_togglebank16_revision(q0,q1,q2,q3,q4,q5,q6,q7,q8,q9,q10,q11,q12,q13,q14,q15,d0,d1,d2,d3,d4,d5,d6,d7,d8,d9,d10,d11,d12,d13,d14,d15);
+input q0,q1,q2,q3,q4,q5,q6,q7,q8,q9,q10,q11,q12,q13,q14,q15;
+output d0,d1,d2,d3,d4,d5,d6,d7,d8,d9,d10,d11,d12,d13,d14,d15;
+wire d0,d1,d2,d3,d4,d5,d6,d7,d8,d9,d10,d11,d12,d13,d14,d15;
+assign d11=~q11;
+assign d10=~q10;
+assign d9=~q9;
+assign d8=~q8;
+assign d7=~q7;
+assign d6=~q6;
+assign d5=~q5;
+assign d4=~q4;
+assign d3=~q3;
+assign d2=~q2;
+assign d1=~q1;
+assign d0=~q0;
+assign d15=~q15;
+assign d14=~q14;
+assign d13=~q13;
+assign d12=~q12;
+endmodule

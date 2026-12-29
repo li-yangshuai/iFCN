@@ -110,7 +110,11 @@ if __name__ == "__main__":
         from threading import Thread
         Thread(target=watch_editor, daemon=True).start()
     try:
-        main()
+        if sys.argv[1:] == ["--fpga"]:
+            from fpga_fabric.adapter import main as run_fpga
+            run_fpga()
+        else:
+            main()
     except RecursionError:
         sys.exit("The Verilog expression is too deeply nested.")
     except (ValueError, OSError, RuntimeError) as error:

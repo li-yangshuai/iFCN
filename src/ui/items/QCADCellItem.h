@@ -3,6 +3,7 @@
 
 #include <QGraphicsItem>
 #include <QDataStream>
+#include <memory>
 #include <simulation/simon.hpp>
 #include"config.h"
 #include <QtWidgets>
@@ -28,7 +29,9 @@ class QCADCellItem : public QGraphicsItem, public QCACell
 
         // QCADCellItem();
         //鼠标点击，选择cell类型，放置cell
-        QCADCellItem( int mousePointX, int mousePointY, int layerIdx = 0, int clockIdx = 0, CellType _qcaCellType = CellType::NormalCell, QString _name = "default");
+        QCADCellItem(double mousePointX, double mousePointY, int layerIdx = 0, int clockIdx = 0,
+                     CellType type = CellType::NormalCell, QString name = "default",
+                     std::shared_ptr<const QCACell> source = {});
         
         QCADCellItem(const QCACell &cell);
         //QCADCellItem(const QCADCellItem &cellItem);
@@ -57,6 +60,9 @@ class QCADCellItem : public QGraphicsItem, public QCACell
         
     public:
         CellType myCellType;
+        // Shared by undo, the clipboard and mapped layers. Dot positions use
+        // offsets from the center, just like the graphics item itself.
+        std::shared_ptr<const QCACell> importedCell;
         // QGraphicsProxyWidget *proxyWidget;
         // QLabel *nameLabel;
         QString IOName;

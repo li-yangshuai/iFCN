@@ -51,6 +51,7 @@ DesignHome::DesignHome(TabbedMainWindow *window, QWidget *parent)
         tr("MolFCN · SIM(7) Design"), this, [this] { host->openMolecularTab(); }, QKeySequence("Ctrl+Shift+N"));
     auto *sw = create->addAction(tr("MolFCN · 2×2 Switch"), this,
                                  [this] { host->openMolecularTab(":/molecular/examples/switch_2x2.qll"); });
+    auto *fpga = create->addAction(tr("MolFCN · 32-lane FPGA"), this, [this] { host->openArray32Tab(); });
     auto *open = file->addAction(tr("&Open"), this, &DesignHome::openFile, QKeySequence::Open);
     for (auto *action : {fcn, mol, open}) {
         action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
@@ -129,6 +130,9 @@ DesignHome::DesignHome(TabbedMainWindow *window, QWidget *parent)
             auto *example = button("homeSwitch", tr("2×2 Switch"), family);
             connect(example, &QPushButton::clicked, sw, &QAction::trigger);
             tools->addWidget(example, 1);
+            auto *array = button("homeArray32", tr("32-lane FPGA"), family);
+            connect(array, &QPushButton::clicked, fpga, &QAction::trigger);
+            tools->addWidget(array, 1);
         } else {
             auto *manual = button("homeManual", tr("QCA Canvas"), family);
             connect(manual, &QPushButton::clicked, host, &TabbedMainWindow::openManualTab);
@@ -223,39 +227,41 @@ void DesignHome::reflow()
     if (scale != target) {
         scale = target;
         setFont(UiScale::uiFont(scale));
+        menuBar()->setStyleSheet(UiScale::style("QMenu { font-size:12px; }", scale));
         content->setStyleSheet(UiScale::style(
-            "QWidget#homeContent, QLabel { background:transparent; color:#52647a; font-size:@uiFont; }"
-            "QLabel#homeTitle { font-size:30px; font-weight:600; color:#142b49; padding-right:6px; }"
-            "QLabel#homeSubtitle { font-size:16px; }"
-            "QLabel#familyTitle { font-size:22px; font-weight:600; color:#253242; }"
-            "QLabel#homeRecentTitle { font-size:16px; font-weight:600; color:#253242; padding-bottom:7px; }"
+            "QWidget#homeContent, QLabel, QPushButton { font-size:%1px; }"
+            "QWidget#homeContent, QLabel { background:transparent; color:#52647a; }"
+            "QLabel#homeTitle { font-size:26px; font-weight:600; color:#142b49; padding-right:6px; }"
+            "QLabel#homeSubtitle { font-size:14px; }"
+            "QLabel#familyTitle { font-size:18px; font-weight:600; color:#253242; }"
+            "QLabel#homeRecentTitle { font-size:14px; font-weight:600; color:#253242; padding-bottom:6px; }"
             "QWidget#family { background:#ffffff; border:1px solid #c6d0dc; border-radius:5px; }"
-            "QPushButton { font-size:@uiFont; min-height:0; padding:6px 7px; border-radius:3px; }"
+            "QPushButton { min-height:0; padding:5px 7px; border-radius:3px; }"
             "QPushButton#homeFCN,QPushButton#homeMolFCN { background:@primary; color:white; "
-            "border-color:@primary; font-weight:600; padding:8px; }"
+            "border-color:@primary; font-weight:600; padding:7px; }"
             "QPushButton#homeFCN:hover,QPushButton#homeMolFCN:hover { background:@primaryHover; }"
             "QPushButton#homeRecent { padding:0; border:1px solid transparent; background:transparent; }"
             "QPushButton#homeRecent:hover { background:#eaf3fd; }"
             "QPushButton:focus,QPushButton#homeRecent:focus { border:1px solid @accent; }"
             "QLabel#recentType { color:#144d81; font-weight:600; min-width:65px; }"
             "QLabel#recentName { color:#253242; }",
-            scale));
-        logo->setPixmap(QIcon(":/icons/ifcn.png").pixmap(px(44), px(44)));
+            scale).arg(UiScale::workspaceFont(scale).pixelSize()));
+        logo->setPixmap(QIcon(":/icons/ifcn.png").pixmap(px(40), px(40)));
     }
     const bool compact = height() < px(605) || width() < px(690);
     const bool tiny = height() < px(455);
-    const int w = qMin(width() - px(36), px(900));
-    const int gap = px(compact ? 9 : 18);
+    const int w = qMin(width() - px(36), px(840));
+    const int gap = px(compact ? 8 : 16);
     column->setSpacing(gap);
     families->setSpacing(gap);
     content->findChild<QLabel *>("homeSubtitle")->setVisible(w > px(545));
     for (int i = 0; i < families->count(); ++i) {
         auto *family = families->itemAt(i)->widget();
-        const int pad = px(compact ? 9 : 17);
+        const int pad = px(compact ? 8 : 16);
         family->layout()->setContentsMargins(pad, pad, pad, pad);
-        family->layout()->setSpacing(px(compact ? 5 : 10));
+        family->layout()->setSpacing(px(compact ? 5 : 9));
         auto *preview = family->findChild<QWidget *>("devicePreview");
-        preview->setFixedHeight(px(compact ? 94 : 140));
+        preview->setFixedHeight(px(compact ? 88 : 130));
         preview->setVisible(!tiny);
         family->findChild<QLabel *>("familySummary")->setVisible(!tiny);
         family->layout()->activate();

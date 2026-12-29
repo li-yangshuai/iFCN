@@ -28,6 +28,14 @@ class RoutedLogicAuditTests(unittest.TestCase):
         self.assertEqual(result['output_mapping'][0]['alias_chain'],['z','n'])
         self.assertEqual(result['source_truth_sha256'],result['dag_truth_sha256'])
 
+    def test_rejects_assignments_to_externally_driven_inputs(self):
+        for header in (b"module top(a,b,z); input a,b; output z;",
+                       b"module top(input a,b,output z);"):
+            result = self.audit(source=header + b"assign a=b; assign z=a; endmodule")
+            self.assertEqual(result["status"], "unsupported")
+            self.assertIn("Cannot drive input ports: a", result["reason"])
+            self.assertEqual(result["vectors_checked"], 0)
+
     def test_real_gate_change_gives_named_counterexamples(self):
         dag=copy.deepcopy(DAG);dag['nodes'][2]['type']='or'
         result=self.audit(dag)

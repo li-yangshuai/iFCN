@@ -2,6 +2,7 @@
 from collections import Counter
 from dataclasses import replace
 import importlib.util
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -71,6 +72,23 @@ class MolecularPnrTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     read_netlist(self.source, CASES["full_adder"])
 
+    def test_xnor_precedence(self):
+        # Icarus results in abc order from 000 to 111. Compare against a
+        # fixed oracle because routing and verification share bench.evaluate.
+        for expr, expected in [
+            ("a ^~ b & c", "11100001"),
+            ("a ~^ b & c", "11100001"),
+            ("a ^ ~b & c", "01001011"),
+            ("a ^/* gap */~b & c", "01001011"),
+            ("((a ^~ a & b) & c) | (a & b)", "01010011"),
+        ]:
+            with self.subTest(expr=expr):
+                self.source.write_text(f"module m(input a,b,c, output y); assign y={expr}; endmodule")
+                bench, _, _ = read_netlist(self.source, CASES["full_adder"])
+                result = "".join(str(int(bench.evaluate(dict(zip("abc", bits)))["y"]))
+                                 for bits in product((False, True), repeat=3))
+                self.assertEqual(result, expected)
+
     def test_independent_verifier(self):
         library = load_library(LIBRARY)
         self.assertEqual(len(library), 56)
@@ -117,6 +135,7 @@ class MolecularPnrTest(unittest.TestCase):
             ("a", "y", "assign y = a;"),
             ("a,b", "y", "wire n; and g1(n,a,b); not (y,n);"),
             ("a,b,s", "y", "assign y = s ? b : a;"),
+            ("a,b,c", "y", "assign y = ((a ^~ a & b) & c) | (a & b);"),
             ("a,b,c", "y", "assign y = a & b | a & c | b & c;"),
         ]:
             with self.subTest(body=body):

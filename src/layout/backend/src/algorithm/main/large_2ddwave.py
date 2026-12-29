@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import errno
 from itertools import chain
 import json
 import os
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT.parents[2] / "python")]
 
-from ifcn.layout_validation import validate_candidate
+from ifcn.layout_validation import route_check_names
 from ifcn.logic import canonicalize_identifiers
 from src.circuit_parse import CircuitParser
 from src.large_wave_plan import compact, initial_orders, make_plan
@@ -26,6 +27,9 @@ from src.toolkit import _mapping_metrics_executable, generate_gate_level_mapping
 
 
 ALGORITHM = "2ddwave_lgd_large"
+OBJECTIVES = ("initial", "area", "cross", "balance")
+DEVICES = ("auto", "cpu", "gpu")
+AUTO_GPU_MIN_NODES = 256
 
 
 def solver_executable():
@@ -63,19 +67,138 @@ def parse_circuit(source, work):
     return parser, aliases
 
 
-def optimize(solver, parser):
+def _checked_area_slack(objective, area_slack):
+    if objective is not None and objective not in OBJECTIVES:
+        raise ValueError(f"Unknown 2DDWave objective: {objective}")
+    if area_slack is None:
+        return 0 if objective == "balance" else None
+    if objective != "balance":
+        raise ValueError("--area-slack requires --objective balance.")
+    if type(area_slack) is not int or not 0 <= area_slack <= 100:
+        raise ValueError("--area-slack must be an integer between 0 and 100.")
+    return area_slack
+
+
+def _balance_metrics(messages, area_slack, coords):
+    """Reject pre-budget solvers and verify the native result before compaction."""
+    records = [line for line in messages if line.startswith("IFCN_BALANCE")]
+    match = (re.fullmatch(r"IFCN_BALANCE ([0-9]+) ([0-9]+) ([0-9]+)", records[0])
+             if len(records) == 1 else None)
+    if not match:
+        raise RuntimeError("2DDWave optimizer did not confirm the area budget. "
+                           "Update ifcn_large_2ddwave and the Python backend together.")
+    percent, reference, cap = map(int, match.groups())
+    if (percent != area_slack or not len(coords) <= reference <= (2 * len(coords)) ** 2
+            or cap != reference * (100 + percent) // 100):
+        raise RuntimeError("2DDWave optimizer returned an inconsistent area budget.")
+    width = 1 + max(x for x, _ in coords)
+    height = 1 + max(y for _, y in coords)
+    if width * height > cap:
+        raise ValueError(f"Balanced layout area {width * height} exceeds the cap of {cap} tiles.")
+    return dict(area_slack_pct=percent, reference_area=reference, area_cap=cap)
+
+
+def _checked_device(objective, device):
+    if device is None:
+        return "cpu"
+    if device not in DEVICES or objective not in ("area", "cross", "balance"):
+        raise ValueError("--device auto|cpu|gpu requires --objective area, cross or balance.")
+    return device
+
+
+def _run_optimizer(command, payload, requested, node_count):
+    """Retry on the CPU only when Auto cannot start the CUDA backend."""
+    def invoke(binary):
+        return subprocess.run([binary, *command[1:]], input=payload, text=True,
+                              stdout=subprocess.PIPE, check=False,
+                              stderr=subprocess.PIPE if "--objective" in command else None)
+
+    cpu = command[0]
+    if requested == "cpu":
+        return invoke(cpu), "cpu", None
+    if requested == "auto" and node_count < AUTO_GPU_MIN_NODES:
+        return invoke(cpu), "cpu", f"Auto uses CPU below {AUTO_GPU_MIN_NODES} nodes."
+
+    cuda = Path(cpu).with_name("ifcn_large_2ddwave_cuda" + Path(cpu).suffix)
+    if not cuda.is_file() or not os.access(cuda, os.X_OK):
+        reason = f"Missing or non-executable CUDA optimizer: {cuda}"
+    else:
+        try:
+            result = invoke(cuda)
+        except OSError as exc:
+            if (exc.errno not in (errno.ENOENT, errno.EACCES, errno.ENOEXEC)
+                    and getattr(exc, "winerror", None) not in (126, 127, 193, 216)):
+                raise
+            reason = f"Cannot load CUDA optimizer: {exc}"
+        else:
+            # A missing dynamic library may stop the loader before main().
+            if result.returncode == 3:
+                reason = "CUDA initialization failed."
+            elif ((result.returncode == 127 and
+                   "error while loading shared libraries:" in (result.stderr or ""))
+                  or (result.returncode & 0xffffffff) in (0xc0000135, 0xc000007b)):
+                reason = "Cannot load CUDA optimizer dependencies."
+            else:
+                return result, "gpu", None
+            if result.stderr and result.stderr.strip():
+                reason += " " + result.stderr.strip().splitlines()[-1][:300]
+    if requested == "gpu":
+        raise RuntimeError(reason)
+    return invoke(cpu), "cpu", reason
+
+
+def _gpu_metrics(messages, actual):
+    records = [line for line in messages if line.startswith("IFCN_CUDA")]
+    names = [line for line in messages if line.startswith("IFCN_GPU_NAME")]
+    if actual == "cpu":
+        if records or names:
+            raise RuntimeError("Unexpected CUDA confirmation from the CPU optimizer.")
+        return dict(gpu_candidates=0, gpu_batches=0, gpu_improved=False)
+    match = (re.fullmatch(r"IFCN_CUDA ([1-9][0-9]*) ([1-9][0-9]*) ([01])", records[0])
+             if len(records) == 1 else None)
+    if not match:
+        raise RuntimeError("CUDA optimizer did not confirm a valid GPU candidate count.")
+    metrics = dict(gpu_candidates=int(match[1]), gpu_batches=int(match[2]), gpu_improved=match[3] == "1")
+    if names:
+        name = re.fullmatch(r"IFCN_GPU_NAME (\S.*)", names[0]) if len(names) == 1 else None
+        if not name:
+            raise RuntimeError("CUDA optimizer returned an invalid GPU name.")
+        metrics["gpu_name"] = name[1].strip()
+    return metrics
+
+
+def optimize(solver, parser, objective=None, area_slack=None, *, device=None, metrics=None):
+    area_slack = _checked_area_slack(objective, area_slack)
+    requested = _checked_device(objective, device)
     ids, edges, xy, axes = make_plan(parser)
     index = {node: i for i, node in enumerate(ids)}
     links = [(index[u], index[v]) for u, v in edges]
     lines = [f"{len(ids)} {parser.InputNodesNum} {len(edges)}"]
     lines.extend(f"{x} {y}" for x, y in xy)
     lines.extend(f"{u} {v} {a}" for (u, v), a in zip(links, axes, strict=True))
-    lines.extend(initial_orders(len(ids), parser.InputNodesNum, links))
+    command = [solver]
+    if objective is None:
+        lines.extend(initial_orders(len(ids), parser.InputNodesNum, links))
+    else:
+        # Share the deterministic ALAP seed with the initial view. The native
+        # optimizer constructs its own additional TopoWave orders.
+        command.extend(["--objective", objective])
+        if objective == "balance":
+            command.extend(["--area-slack", str(area_slack)])
     print("IFCN_STAGE optimize", flush=True)
-    result = subprocess.run([solver], input="\n".join(lines) + "\n", text=True,
-                            stdout=subprocess.PIPE, check=False)
+    result, actual, note = _run_optimizer(command, "\n".join(lines) + "\n", requested, len(ids))
     if result.returncode:
+        if result.stderr:
+            print(result.stderr.rstrip(), file=sys.stderr)
         raise RuntimeError(f"Track optimization failed (exit {result.returncode}).")
+    # Older executables silently ignore extra command-line arguments. Never
+    # publish a legacy run as if it had optimized the requested objective.
+    messages = (result.stderr or "").splitlines()
+    confirmations = [line for line in messages if line.startswith("IFCN_OBJECTIVE")]
+    if objective is not None and confirmations != [f"IFCN_OBJECTIVE {objective}"]:
+        raise RuntimeError(f"2DDWave optimizer did not confirm objective '{objective}'. "
+                           "Update ifcn_large_2ddwave and the Python backend together.")
+    gpu = _gpu_metrics(messages, actual)
     rows = result.stdout.splitlines()
     if len(rows) != len(ids) + 1:
         raise ValueError("Missing coordinates from 2DDWave optimizer")
@@ -83,7 +206,12 @@ def optimize(solver, parser):
     axes = list(map(int, rows[-1].split()))
     if any(len(p) != 2 for p in coords) or len(axes) != len(links):
         raise ValueError("Invalid 2DDWave optimizer response")
+    budget = _balance_metrics(messages, area_slack, coords) if objective == "balance" else {}
     xy = compact(coords, links, axes, parser.InputNodesNum)
+    if metrics is not None:
+        metrics.update(requested_device=requested, device=actual, **gpu, **budget)
+        if note:
+            metrics["device_note"] = note
     return dict(zip(ids, xy, strict=True)), edges, axes
 
 
@@ -101,47 +229,111 @@ def walk(start, end, axis):
 
 
 def validate(parser, coords, edges, axes):
-    waves = defaultdict(list)
+    """Check the same rules as validate_candidate for monotone one-bend paths.
+
+    Keep closed intervals for wire interiors, with the bend on both tracks.
+    A bend touching a different net then always conflicts on at least one
+    track. The only remaining multi-net contacts are straight H/V crossings.
+    Memory depends on nodes and edges, not on millions of traversed tiles.
+    """
     inputs, outputs = set(parser.getInputNodesIndex), set(parser.getOutputNodesIndex)
+    if not inputs or not outputs or not edges:
+        raise ValueError("Missing inputs, outputs or routes in 2DDWave plan")
+    if (set(coords) != set(parser.effective_nodes) or not inputs <= coords.keys()
+            or not outputs <= coords.keys() or len(set(coords.values())) != len(coords)):
+        raise ValueError("Missing or overlapping nodes in 2DDWave plan")
     if len({sum(coords[i]) for i in inputs}) != 1:
         raise ValueError("Primary inputs must share one launch wave")
-    nodes = []
-    for node, (x, y) in coords.items():
-        waves[x + y].append(node)
-        nodes.append(dict(id=node, x=x, y=y, type=parser.getNodeTypeString(node),
-                          is_input=node in inputs, is_output=node in outputs))
+    expected = list(parser.effective_edges)
+    if (len(edges) != len(expected) or len(axes) != len(edges)
+            or len(set(edges)) != len(edges) or set(edges) != set(expected)):
+        raise ValueError("Routes do not exactly cover the effective DAG edges")
 
-    # Regenerate from the final plan for each pass. Keeping all per-tile
-    # coordinate lists alive alongside the DRC indexes doubles peak memory.
-    def paths():
-        for (u, v), axis in zip(edges, axes, strict=True):
-            yield u, v, walk(coords[u], coords[v], axis)
+    rows, columns = defaultdict(list), defaultdict(list)
+    # Gates are occupied points on both tracks. Interior intervals exclude
+    # each route's endpoints, so shared terminals need no special case.
+    for x, y in coords.values():
+        if min(x, y) < 0:
+            raise ValueError("Negative node coordinate")
+        rows[y].append((x, x, None))
+        columns[x].append((y, y, None))
+    incoming, outgoing = set(), {}
+    for (src, dst), axis in zip(edges, axes, strict=True):
+        if src not in coords or dst not in coords or axis not in (0, 1):
+            raise ValueError("Invalid route endpoint or direction")
+        x, y = coords[src]
+        right, bottom = coords[dst]
+        # walk() makes unit right/down steps. Thus x+y is both a topological
+        # order and an absolute clock epoch up to a common launch offset.
+        # Every step, including both gate boundaries, advances one phase.
+        if x >= right or y >= bottom:
+            raise ValueError("A one-bend route must advance on both axes")
+        if (dst, axis) in incoming:
+            raise ValueError(f"Multiple fanins share one physical input port at sink {dst}")
+        incoming.add((dst, axis))
+        if (outgoing.setdefault(src, axis) != axis and
+                str(parser.getNodeTypeString(src)).lower() in ('and', 'or', 'maj', 'majority')):
+            raise ValueError(f"Gate {src} needs one physical output port before fanout")
+        if axis == 0:
+            rows[y].append((x + 1, right, src))
+            columns[right].append((y, bottom - 1, src))
+        else:
+            columns[x].append((y + 1, bottom, src))
+            rows[bottom].append((x, right - 1, src))
 
-    points = chain(coords.values(), chain.from_iterable(path for _, _, path in paths()))
-    check = validate_candidate(dict(
-        nodes=nodes, edges=parser.effective_edges, layers=[waves[t] for t in sorted(waves)],
-        routes=[dict(source=u, target=v, path=path) for u, v, path in paths()],
-        cells=(dict(x=x, y=y, phase=1 + (x+y) % 4) for x, y in points),
-    ), source_crossings=True)
-    if not check["passed"]:
-        raise ValueError("Layout rejected: " + " / ".join(check["errors"][:3]))
-    return check
+    for track in chain(rows.values(), columns.values()):
+        end, owner = -1, None
+        for lo, hi, src in sorted(track, key=lambda interval: interval[0]):
+            if lo <= end and owner != src:
+                if owner is None or src is None:
+                    raise ValueError("A 2DDWave route passes through a gate")
+                raise ValueError("Different source trees overlap without a straight H/V crossing")
+            if hi > end:
+                end, owner = hi, src
+    return dict(passed=True, checks=route_check_names(source_crossings=True), errors=[])
 
 
-def generate(source, output_dir):
+def mapped_crossings(path):
+    """Read the native mapper's count, without loading the large route table."""
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("#cross count:"):
+                count = int(line.partition(":")[2])
+                if count >= 0:
+                    return count
+                break
+            if line.startswith("#nodes info"):
+                break
+    raise ValueError("Missing crossover count from device mapping")
+
+
+def generate(source, output_dir, objective=None, area_slack=None, device=None):
+    area_slack = _checked_area_slack(objective, area_slack)
+    requested = _checked_device(objective, device)
     solver = solver_executable()
     started = time.monotonic()
     stem = source.stem + "_large_2ddwave"
+    if objective is not None:
+        stem += "_" + objective
+    if area_slack:
+        stem += "_" + str(area_slack)
+    if requested != "cpu":
+        stem += "_" + requested
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output_dir, prefix=".large-") as tmp:
         work = Path(tmp)
         parser, aliases = parse_circuit(source, work)
-        coords, edges, axes = optimize(solver, parser)
+        metrics = {}
+        coords, edges, axes = optimize(solver, parser, objective, area_slack,
+                                       device=device, metrics=metrics)
         print("IFCN_STAGE validate", flush=True)
         drc = validate(parser, coords, edges, axes)
         elapsed = time.monotonic() - started
         width = 1 + max(x for x, _ in coords.values())
         height = 1 + max(y for _, y in coords.values())
+        # Right/down routes use exactly the wave difference in tiles. Compute
+        # this after compaction, leaving the route generators for the exporter.
+        wire_length = sum(sum(coords[v]) - sum(coords[u]) for u, v in edges)
         # Each step advances exactly one epoch from the common input wave.
         cp = 1 + max(sum(coords[i]) for i in parser.getOutputNodesIndex) - min(
             sum(coords[i]) for i in parser.getInputNodesIndex)
@@ -153,6 +345,7 @@ def generate(source, output_dir):
             mapChessboard=SimpleNamespace(nodePairRoutes=routes),
             algorithm_id=ALGORITHM, algorithm_description="2DDWave-LGD Large",
             clock_scheme_name="2DDWave", clock_template_ok=True, phase_cycle=4,
+            objective=objective, wire_length=wire_length,
             run_time_sec=elapsed, aligned_wave_cp=cp,
         )
         staged = Path(generate_gate_level_mapping_file(layout, work, stem, verbose=False))
@@ -160,9 +353,14 @@ def generate(source, output_dir):
         report = dict(algorithm=ALGORITHM, ifcn=str(destination), benchmark=str(source),
                       nodes=len(coords), edges=len(edges), width=width, height=height,
                       area=width*height, critical_path=cp, clocks=cp/4,
-                      layout_legal=True, input_sync_ok=True, repeat_crossings=0,
+                      layout_legal=True, input_sync_ok=True,
                       physical_output_check="not_run", checks=drc["checks"],
-                      identifiers=aliases, run_time_sec=elapsed)
+                      identifiers=aliases, run_time_sec=elapsed, **metrics)
+        if objective is None:
+            report["repeat_crossings"] = 0
+        else:
+            report.update(objective=objective, crossings=mapped_crossings(staged),
+                          wire_length=wire_length)
         summary = work / (stem + "_summary.json")
         summary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         staged.replace(destination)
@@ -174,9 +372,18 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--benchmark", type=Path, required=True)
     cli.add_argument("--output-dir", type=Path, required=True)
+    cli.add_argument("--objective", choices=OBJECTIVES,
+                     help="Save the initial plan or optimize area, crossings, or their balance.")
+    cli.add_argument("--area-slack", type=int, metavar="N",
+                     help="For balance only, allow 0 to 100 percent more area than the "
+                          "area-first layout (default 0).")
+    cli.add_argument("--device", choices=DEVICES,
+                     help="For area, cross or balance only. Default CPU. Auto tries CUDA "
+                          f"from {AUTO_GPU_MIN_NODES} nodes. GPU requires CUDA.")
     args = cli.parse_args()
     try:
-        path = generate(args.benchmark.resolve(), args.output_dir.resolve())
+        path = generate(args.benchmark.resolve(), args.output_dir.resolve(),
+                        args.objective, args.area_slack, args.device)
     except (RuntimeError, ValueError, OSError) as exc:
         sys.exit(f"2DDWave-LGD Large: {exc}")
     print(f"IFCN_RESULT {path}", flush=True)

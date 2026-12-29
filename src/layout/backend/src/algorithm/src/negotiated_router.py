@@ -389,34 +389,10 @@ class MonotoneNegotiatedRouter:
                     )
                 )
 
-        legal_crossings: Dict[Tuple[int, int], List[Tuple[Coord, Tuple[Edge, ...]]]] = (
-            defaultdict(list)
-        )
         for coord, entries in sorted(self._build_usage(paths, request_by_edge).items()):
-            if self._usage_is_legal(entries):
-                sources = tuple(sorted({source for _, source, _ in entries}))
-                if len(sources) == 2:
-                    legal_crossings[sources].append(
-                        (coord, tuple(sorted({edge for edge, _, _ in entries})))
-                    )
-                continue
-            edges = tuple(sorted({edge for edge, _, _ in entries}))
-            conflicts.append(RoutingConflict("wire-overflow", coord, edges))
-
-        # A pair of monotone source trees never needs to cross twice.  Multiple
-        # intersections form a weave that the cell mapper cannot represent as
-        # one bounded crossover and can otherwise be mistaken for a lifted
-        # corridor after unit-cell stitching.
-        for crossings in legal_crossings.values():
-            if len(crossings) <= 1:
-                continue
-            involved_edges = tuple(
-                sorted({edge for _, edges in crossings for edge in edges})
-            )
-            for coord, _ in crossings:
-                conflicts.append(
-                    RoutingConflict("repeated-crossover", coord, involved_edges)
-                )
+            if not self._usage_is_legal(entries):
+                edges = tuple(sorted({edge for edge, _, _ in entries}))
+                conflicts.append(RoutingConflict("wire-overflow", coord, edges))
         return conflicts
 
     @staticmethod

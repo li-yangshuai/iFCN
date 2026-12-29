@@ -4,6 +4,7 @@
 #include "ui/widgets/CircuitSchematicView.h"
 #include "ui/widgets/LayeredStructure3DView.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QClipboard>
 #include <QFileDialog>
@@ -16,6 +17,7 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QSettings>
+#include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QWheelEvent>
@@ -396,6 +398,60 @@ void checkContinuousInsert()
     assert(action(&editor, "editRedo")->isEnabled());
 }
 
+void checkPhaseSelection(MainWindow *editor)
+{
+    auto *combo = editor->clockComboBox;
+    combo->setCurrentIndex(2);
+    insert(editor, 100, 100);
+    combo->setCurrentIndex(1);
+    const auto cell = [editor] {
+        return qgraphicsitem_cast<QCADCellItem *>(editor->layers.at(0).first());
+    };
+    assert(simon::timezone(*cell()) == 2);
+    cell()->setSelected(true);
+
+    // Selecting the displayed row emits activated but no currentIndexChanged.
+    combo->showPopup();
+    QApplication::processEvents();
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(combo->view(), &enter);
+    QApplication::processEvents();
+    assert(simon::timezone(*cell()) == 1);
+    // Changing the row emits both signals but must remain one undo step.
+    shortcut(combo, Qt::Key_Down, Qt::NoModifier);
+    assert(simon::timezone(*cell()) == 2);
+    click(editor, "editUndo");
+    assert(simon::timezone(*cell()) == 1);
+    click(editor, "editUndo");
+    assert(simon::timezone(*cell()) == 2);
+    click(editor, "editUndo");
+    assert(editor->layers.at(0).isEmpty());
+}
+
+void checkWorkspaceScreenshot(MainWindow *editor, const QTemporaryDir &dir)
+{
+    const auto save = [&](const QString &name) {
+        QTimer::singleShot(0, [path = dir.filePath(name)] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            assert(dialog);
+            dialog->selectFile(path);
+            QMetaObject::invokeMethod(dialog, "accept");
+        });
+        action(editor, "saveWorkspaceScreenshot")->trigger();
+    };
+    save("workspace.pdf");
+    QFile pdf(dir.filePath("workspace.pdf"));
+    assert(pdf.open(QIODevice::ReadOnly));
+    const auto data = pdf.readAll();
+    assert(data.startsWith("%PDF-") && data.trimmed().endsWith("%%EOF"));
+    save("workspace");
+    assert(!QImage(dir.filePath("workspace.png")).isNull());
+    save("workspace.unknown");
+    assert(!QFileInfo::exists(dir.filePath("workspace.unknown")));
+    auto *summary = editor->customStatusBar->findChild<QLabel *>("latestStatusMessage");
+    assert(summary && summary->toolTip().contains("Could not save the image"));
+}
+
 void checkPlacementLog()
 {
     CustomStatusBar status;
@@ -421,6 +477,90 @@ int fastCount(const MainWindow *editor)
     int count = 0;
     for (const auto &layer : editor->scene->fastCellsByLayer()) count += layer.size();
     return count;
+}
+
+void checkCustomCellPaste(TabbedMainWindow &host, MainWindow *source, MainWindow *mapped, const QString &file)
+{
+    // Imported dots use absolute file coordinates. Pasting translates the
+    // center by a grid pitch and leaves every local offset unchanged.
+    simon::QCACell model;
+    model.name = "probeCustom";
+    model.function = simon::FCNCellFunction::INPUT;
+    model.x = 3200.125;
+    model.y = 2800.375;
+    model.width = 17.625;
+    model.height = 17.875;
+    model.dot_diameter = 4.25;
+    model.dots = {{{3204.875, 2796.25, 4.625, 1.25e-20, 0.125, -0.03125},
+                   {3204.5, 2805}, {3195.5, 2805}, {3195.5, 2796}}};
+    const auto check = [&](QGraphicsItem *item, int shift, int phase) {
+        const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
+        assert(cell && cell->name == model.name && cell->function == model.function);
+        assert(cell->pos() == QPointF(model.x + shift, model.y + shift) && simon::timezone(*cell) == phase);
+        assert(cell->width == model.width && cell->height == model.height && cell->dot_diameter == model.dot_diameter);
+        for (size_t i = 0; i < model.dots.size(); ++i) {
+            const auto &original = model.dots[i], &dot = cell->dots[i];
+            assert(dot.x == original.x - model.x && dot.y == original.y - model.y);
+            assert(dot.diameter == original.diameter && dot.charge == original.charge);
+            assert(dot.spin == original.spin && dot.potential == original.potential);
+        }
+    };
+    const auto selected = [](MainWindow *editor) {
+        const auto items = editor->scene->selectedItems();
+        assert(items.size() == 1);
+        return items.first();
+    };
+    auto *input = new QCADCellItem(model);
+    source->scene->cellItemInserted(input);
+    input->setSelected(true);
+    click(source, "editCopy");
+    auto *pages = qobject_cast<QStackedWidget *>(host.centralWidget());
+    assert(pages && mapped->scene->usesFastCells());
+    pages->setCurrentWidget(mapped);
+    click(mapped, "editPaste");
+    check(selected(mapped), GRID_SIZE, 0);
+    const int phase = mapped->clockComboBox->currentIndex() == 2 ? 3 : 2;
+    mapped->clockComboBox->setCurrentIndex(phase);
+    click(mapped, "editUndo");
+    click(mapped, "editRedo");
+    mapped->scene->selectFastCells(0, mapped->scene->fastCellsByLayer().first().size() - 1);
+    check(selected(mapped), GRID_SIZE, phase);
+    click(mapped, "editCopy");
+    const auto checkDrawing = [&] {
+        QFile svg(file + ".svg");
+        assert(mapped->exportCellLevelLayout(svg.fileName()) && svg.open(QIODevice::ReadOnly));
+        const auto xml = svg.readAll();
+        assert(xml.contains("width=\"17.625\"") && xml.contains("height=\"17.875\""));
+        assert(xml.contains("r=\"2.3125\""));
+    };
+    checkDrawing();
+    // The mapped layer must also serialize correctly without graphics items.
+    mapped->scene->setEditMode(EditMode::DragScene);
+    checkDrawing();
+    bool saved = false;
+    assert(QMetaObject::invokeMethod(mapped, "slotSave", Q_RETURN_ARG(bool, saved)));
+    assert(saved && !mapped->isWindowModified());
+    auto *reopened = host.openFileInNewTab(file);
+    assert(reopened && !reopened->scene->usesFastCells());
+    check(reopened->layers.first().last(), GRID_SIZE, phase);
+    click(reopened, "editPaste");
+    check(selected(reopened), 2 * GRID_SIZE, phase);
+
+    // Two distinct centers that round to the same mapped site must not
+    // result in a partial paste.
+    pages->setCurrentWidget(source);
+    auto neighbor = model;
+    neighbor.x += 0.125;
+    auto *second = new QCADCellItem(neighbor);
+    source->scene->cellItemInserted(second);
+    input->setSelected(true);
+    second->setSelected(true);
+    click(source, "editCopy");
+    pages->setCurrentWidget(mapped);
+    mapped->scene->setEditMode(EditMode::Select);
+    const int before = fastCount(mapped);
+    click(mapped, "editPaste");
+    assert(fastCount(mapped) == before && !mapped->isWindowModified());
 }
 
 void checkFastInsertLimit()
@@ -682,5 +822,14 @@ int main(int argc, char **argv)
     int count = 0;
     for (const auto &cells : loaded->layers) count += cells.size();
     assert(count == original + 3 && editor->layers[0].size() == 3);
+    checkCustomCellPaste(host, loaded, mapped, file);
     checkContinuousInsert();
+    MainWindow workspaceEditor;
+    workspaceEditor.disableStartupRestore();
+    workspaceEditor.resize(1360, 830);
+    workspaceEditor.show();
+    workspaceEditor.activateWindow();
+    app.processEvents();
+    checkPhaseSelection(&workspaceEditor);
+    checkWorkspaceScreenshot(&workspaceEditor, dir);
 }

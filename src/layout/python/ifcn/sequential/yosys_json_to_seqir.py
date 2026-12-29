@@ -149,7 +149,8 @@ def _parameter_bit(parameters: Mapping[str, Any], name: str, default: int = 1) -
     return value
 
 
-def _parameter_bits(parameters: Mapping[str, Any], name: str, width: int) -> List[str]:
+def _parameter_bits(parameters: Mapping[str, Any], name: str, width: int,
+                    *, allow_unknown: bool = False) -> List[str]:
     if width <= 0:
         raise SeqirImportError("register width must be positive")
     if name not in parameters:
@@ -168,20 +169,29 @@ def _parameter_bits(parameters: Mapping[str, Any], name: str, width: int) -> Lis
         encoded = encoded[-width:].rjust(width, "0")
     else:
         raise SeqirImportError(f"Yosys parameter {name} is not a bit vector: {value!r}")
-    if "x" in encoded or "z" in encoded:
+    if ("x" in encoded and not allow_unknown) or "z" in encoded:
         raise SeqirImportError(f"Yosys parameter {name} contains unsupported x/z bits")
     # Yosys connection arrays are LSB first; parameter strings are printed MSB first.
     return list(reversed(encoded))
 
 
-def _display_bit_names(name: str, entry: Mapping[str, Any], bits: Sequence[RawBit]) -> List[str]:
-    clean = _clean_name(name)
-    if len(bits) == 1:
-        return [clean]
+def _bit_indices(entry: Mapping[str, Any], width: int) -> List[int]:
+    """Translate Yosys LSB-first connection positions to declared HDL indices."""
     offset = entry.get("offset", 0)
     if isinstance(offset, bool) or not isinstance(offset, int):
-        offset = 0
-    return [f"{clean}[{offset + index}]" for index in range(len(bits))]
+        raise SeqirImportError(f"invalid Yosys bit offset {offset!r}")
+    indices = list(range(offset, offset + width))
+    if _truthy_encoded(entry.get("upto", 0)):
+        indices.reverse()
+    return indices
+
+
+def _display_bit_names(name: str, entry: Mapping[str, Any], bits: Sequence[RawBit]) -> List[str]:
+    clean = _clean_name(name)
+    indices = _bit_indices(entry, len(bits))
+    if indices == [0] and "offset" not in entry and "upto" not in entry:
+        return [clean]
+    return [f"{clean}[{index}]" for index in indices]
 
 
 class _SignalNames:
@@ -193,6 +203,7 @@ class _SignalNames:
         raw_numbers: Set[int] = set()
         aliases: MutableMapping[int, Set[str]] = {}
         candidates: MutableMapping[int, List[Tuple[int, str]]] = {}
+        initial_by_number: Dict[int, str] = {}
 
         def observe_bits(bits: Sequence[RawBit]) -> None:
             for bit in bits:
@@ -216,6 +227,17 @@ class _SignalNames:
             bits = _as_bit_list(entry.get("bits"), f"netname {net_name}.bits")
             observe_bits(bits)
             labels = _display_bit_names(net_name, entry, bits)
+            attributes = _as_mapping(entry.get("attributes", {}), f"netname {net_name}.attributes")
+            if "init" in attributes:
+                # The MSB-first attribute follows connection order after reversal,
+                # independently of the declared range or the name chosen for Q.
+                values = _parameter_bits(attributes, "init", len(bits), allow_unknown=True)
+                for bit, value in zip(bits, values):
+                    if value == "x" or _constant_token(bit) is not None:
+                        continue
+                    number = _wire_number(bit, f"netname {net_name}")
+                    if initial_by_number.setdefault(number, value) != value:
+                        raise SeqirImportError(f"conflicting init attributes for {net_name} bit {number}")
             hidden = _truthy_encoded(entry.get("hide_name", 0))
             for bit, label in zip(bits, labels):
                 if _constant_token(bit) is not None:
@@ -243,6 +265,8 @@ class _SignalNames:
             self._id_by_number[number] = signal_id
             self._aliases_by_number[number] = sorted(aliases.get(number, set()))
 
+        self.initial_values = {self._id_by_number[number]: value
+                               for number, value in initial_by_number.items()}
         self._used_constants: Set[str] = set()
         self._generated: Dict[str, Dict[str, Any]] = {}
         self._used_ids: Set[str] = set(self._id_by_number.values()) | {
@@ -650,8 +674,9 @@ def _port_payload(
         bits = [signals.resolve(bit, f"port {name}[{index}]") for index, bit in enumerate(raw_bits)]
         if not bits:
             raise SeqirImportError(f"port {name} has zero width")
+        indices = _bit_indices(entry, len(bits))
         if direction == "input":
-            for index, signal in enumerate(bits):
+            for index, signal in zip(indices, bits):
                 previous = input_driver.setdefault(signal, (name, index))
                 if previous != (name, index):
                     # Aliased input ports are legal electrically, but ambiguous as a stable source.
@@ -665,6 +690,7 @@ def _port_payload(
             "direction": direction,
             "width": len(bits),
             "bits": bits,
+            "bit_indices": indices,
             "roles": [],
         })
     return payload, input_driver, output_signals
@@ -831,7 +857,7 @@ def import_yosys_json(document: Mapping[str, Any], top: Optional[str] = None) ->
             "d": register.d,
             "width": 1,
             "clock_domain": register.clock_domain,
-            "init": "unknown",
+            "init": signals.initial_values.get(register.q, "unknown"),
             "controls_lowered_into_d": bool(register.control_provenance),
             "control_priority": register.priority,
             "control_provenance": register.control_provenance,
@@ -1022,8 +1048,12 @@ def build_legacy_cut_artifacts(
         if q_signal in q_signals:
             raise SeqirImportError(f"multiple SeqIR registers drive Q signal {q_signal}")
         q_signals.add(q_signal)
+        init = raw_register.get("init", "unknown")
+        if init not in ("0", "1", "unknown"):
+            raise SeqirImportError(f"invalid initial state for register {register_id}: {init!r}")
         registers.append({
             "id": register_id,
+            "init": init,
             "q": q_signal,
             "d": _seqir_string(
                 raw_register.get("d"), f"SeqIR register {register_id}.d"
@@ -1054,6 +1084,10 @@ def build_legacy_cut_artifacts(
             raise SeqirImportError(f"SeqIR port {port_id}.bits must be a JSON array")
         if direction != "input":
             continue
+        indices = port.get("bit_indices", list(range(len(bits))))
+        if (not isinstance(indices, list) or len(indices) != len(bits)
+                or any(type(i) is not int for i in indices) or len(set(indices)) != len(bits)):
+            raise SeqirImportError(f"invalid bit indices on SeqIR port {port_id}")
         for bit_index, raw_signal in enumerate(bits):
             signal = _seqir_string(raw_signal, f"SeqIR port {port_id}[{bit_index}]")
             if signal in clock_signals:
@@ -1077,7 +1111,7 @@ def build_legacy_cut_artifacts(
                 "signal": signal,
                 "event": event,
                 "port": port_id,
-                "bit": bit_index,
+                "bit": indices[bit_index],
             }
             nonclock_input_order.append(signal)
 
@@ -1238,6 +1272,7 @@ def build_legacy_cut_artifacts(
             "q_event": q_event,
             "data_signal": register["d"],
             "q_signal": register["q"],
+            "init": register["init"],
             "iteration_distance": 1,
             "latency_epochs": 0,
             "state_argument": argument,
@@ -1272,6 +1307,7 @@ def build_legacy_cut_artifacts(
             "legacy_operations": ["buf", "not", "and", "or"],
         },
         "state_boundaries": state_boundaries,
+        "initial_state_semantics": "RTL metadata only. The cut DAG exposes Q as inputs and does not force a physical power-up state.",
         "ifcn_sequential_pnr": {
             "state_arguments": state_arguments,
             "argv": [item for argument in state_arguments for item in ("--state", argument)],

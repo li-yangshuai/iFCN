@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <queue>
 #include <set>
 #include <sstream>
@@ -1860,6 +1861,14 @@ std::map<std::pair<position, position>, std::vector<std::vector<position>>> Mapp
     std::vector<std::vector<position>>& _example,
     MappingMode mode,
     const std::vector<unsigned int>& iterationDistances){
+    mapRoutes(_example, mode, iterationDistances);
+    return deviatemapping_list;
+}
+
+void Mapping::mapRoutes(std::vector<std::vector<position>>& _example,
+                        MappingMode mode,
+                        const std::vector<unsigned int>& iterationDistances)
+{
     const auto resetMappingState = [&]() {
         deviate_list.clear();
         deviatemapping_list.clear();
@@ -1908,23 +1917,23 @@ std::map<std::pair<position, position>, std::vector<std::vector<position>>> Mapp
             score.missingSequentialRouteTransitions =
                 coverage.missingTransitions;
         }
-        std::unordered_set<position, MappingPositionHash> uniqueCrossCells;
-        std::unordered_set<position, MappingPositionHash> coveredCrossBlocks;
+        // Use the same per-tile mask for distinct cells and covered tiles.
+        std::unordered_map<position, unsigned, MappingPositionHash> covered;
+        covered.reserve(requiredCrossPositions.size());
         for (const auto& crossline : crossline_list) {
             score.crossSegments += crossline.second.size();
             for (const auto& segment : crossline.second) {
                 score.totalCrossCells += segment.size();
                 for (const position& cell : segment) {
-                    uniqueCrossCells.insert(cell);
-                    coveredCrossBlocks.insert({cell.first / 5, cell.second / 5});
+                    auto& mask = covered[{cell.first / 5, cell.second / 5}];
+                    const unsigned bit = 1u << ((cell.second % 5) * 5 + cell.first % 5);
+                    if (!(mask & bit)) ++score.uniqueCrossCells;
+                    mask |= bit;
                 }
             }
         }
-        score.uniqueCrossCells = uniqueCrossCells.size();
         for (const position& requiredPos : mustKeepCrossPositions) {
-            if (coveredCrossBlocks.find(requiredPos) == coveredCrossBlocks.end()) {
-                ++score.missingRequiredCrossPositions;
-            }
+            if (!covered.count(requiredPos)) ++score.missingRequiredCrossPositions;
         }
         for (const auto& route : deviatemapping_list) {
             for (const auto& segment : route.second) {
@@ -2045,7 +2054,7 @@ std::map<std::pair<position, position>, std::vector<std::vector<position>>> Mapp
 
     if (candidates.empty()) {
         resetMappingState();
-        return deviatemapping_list;
+        return;
     }
 
     const auto firstScore = runMappingWithOrder(candidates.front());
@@ -2093,7 +2102,6 @@ std::map<std::pair<position, position>, std::vector<std::vector<position>>> Mapp
         throw std::runtime_error(message.str());
     }
 
-    return deviatemapping_list;
 }
 
 std::vector<std::vector<position>> Mapping::orderedPhysicalRoutes(
@@ -2121,13 +2129,12 @@ std::vector<std::vector<position>> Mapping::orderedPhysicalRoutes(
                 "mapped physical route is missing a directed tile boundary");
         }
         std::unordered_map<position, position, MappingPositionHash> parent;
-        std::unordered_set<position, MappingPositionHash> visited;
         std::queue<position> pending;
-        visited.insert(start);
+        parent.emplace(start, start);
         pending.push(start);
         constexpr int offsets[4][2] = {
             {-1, 0}, {0, -1}, {0, 1}, {1, 0}};
-        while (!pending.empty() && visited.find(finish) == visited.end()) {
+        while (!pending.empty() && parent.find(finish) == parent.end()) {
             const position current = pending.front();
             pending.pop();
             for (const auto& offset : offsets) {
@@ -2135,14 +2142,13 @@ std::vector<std::vector<position>> Mapping::orderedPhysicalRoutes(
                     current, offset[0], offset[1]);
                 if (!neighbor.valid ||
                     cells.find(neighbor.pos) == cells.end() ||
-                    !visited.insert(neighbor.pos).second) {
+                    !parent.emplace(neighbor.pos, current).second) {
                     continue;
                 }
-                parent.emplace(neighbor.pos, current);
                 pending.push(neighbor.pos);
             }
         }
-        if (visited.find(finish) == visited.end()) {
+        if (parent.find(finish) == parent.end()) {
             throw std::runtime_error(
                 "mapped physical route is disconnected inside a coarse tile");
         }
@@ -2173,6 +2179,7 @@ std::vector<std::vector<position>> Mapping::orderedPhysicalRoutes(
         std::unordered_map<position,
                            std::unordered_set<position, MappingPositionHash>,
                            MappingPositionHash> cellsByTile;
+        std::unordered_set<position, MappingPositionHash> routeCells;
         const auto includeMappedCells = [&](const RouteCellMap& mappings) {
             const auto found = mappings.find(
                 {coarseRoute.front(), coarseRoute.back()});
@@ -2180,6 +2187,10 @@ std::vector<std::vector<position>> Mapping::orderedPhysicalRoutes(
                 return;
             }
             for (const auto& segment : found->second) {
+                if (mode == MappingMode::Combinational) {
+                    routeCells.insert(segment.begin(), segment.end());
+                    continue;
+                }
                 for (const position& cell : segment) {
                     cellsByTile[{cell.first / 5, cell.second / 5}].insert(cell);
                 }
@@ -2192,10 +2203,6 @@ std::vector<std::vector<position>> Mapping::orderedPhysicalRoutes(
             // Combinational template compaction can move a shared tile
             // boundary away from its center. Check its real geometry instead
             // of requiring sequential mode's fixed intermediate boundaries.
-            std::unordered_set<position, MappingPositionHash> routeCells;
-            for (const auto& tile : cellsByTile) {
-                routeCells.insert(tile.second.begin(), tile.second.end());
-            }
             routeCells.insert(sourceBoundary.pos);
             routeCells.insert(sinkBoundary.pos);
             try {
@@ -2238,20 +2245,72 @@ Mapping::orderedLayerAwarePhysicalRoutes(
     const std::vector<std::vector<position>>& coarseRoutes,
     MappingMode mode) const
 {
-    const auto xyRoutes = orderedPhysicalRoutes(coarseRoutes, mode);
-    if (xyRoutes.size() != coarseRoutes.size()) {
+    std::vector<std::vector<PhysicalCellSite>> result;
+    collectPhysicalRoutes(coarseRoutes, mode, &result);
+    return result;
+}
+
+std::size_t Mapping::physicalCellCount(
+    const std::vector<std::vector<position>>& coarseRoutes, MappingMode mode) const
+{
+    return collectPhysicalRoutes(coarseRoutes, mode, nullptr);
+}
+
+std::size_t Mapping::collectPhysicalRoutes(
+    const std::vector<std::vector<position>>& coarseRoutes, MappingMode mode,
+    std::vector<std::vector<PhysicalCellSite>>* output) const
+{
+    const bool countOnly = !output && mode == MappingMode::Combinational;
+    const auto xyRoutes = countOnly ? std::vector<std::vector<position>>{}
+                                    : orderedPhysicalRoutes(coarseRoutes, mode);
+    if (!countOnly && xyRoutes.size() != coarseRoutes.size()) {
         throw std::runtime_error(
             "mapped XY/layer-aware route counts are inconsistent");
     }
 
-    std::map<std::pair<position, position>, std::set<position>>
-        crossCellsByRoute;
-    for (const auto& route : crossline_list) {
-        for (const auto& segment : route.second) {
-            crossCellsByRoute[route.first].insert(
-                segment.begin(), segment.end());
+    // A simple monotone path has one XY cell at every successive x+y.
+    // A complete, adjacent sequence is the only possible BFS path, since
+    // every four-connected edge changes x+y by exactly one. Unusual
+    // geometry and sequential routes still use the full reconstruction.
+    const auto monotonePath = [&](const auto& coarse, const auto& routeKey,
+                                  std::vector<position>& path,
+                                  std::vector<unsigned char>& flags) {
+        const auto start = nodeBoundaryCell(coarse.front(), coarse[1]);
+        const auto finish = nodeBoundaryCell(coarse.back(), coarse[coarse.size() - 2]);
+        if (!start.valid || !finish.valid ||
+            finish.pos.first < start.pos.first || finish.pos.second < start.pos.second)
+            return false;
+        const auto rank = [&](const position& p) {
+            return std::uint64_t(p.first - start.pos.first) + (p.second - start.pos.second);
+        };
+        // Bound the allocation by the actual coarse path length.
+        if (rank(finish.pos) > 5ULL * coarse.size()) return false;
+        path.resize(rank(finish.pos) + 1);
+        flags.assign(path.size(), 0);
+        const auto include = [&](const position& p, unsigned char kind) {
+            if (p.first < start.pos.first || p.second < start.pos.second ||
+                p.first > finish.pos.first || p.second > finish.pos.second)
+                return false;
+            const auto i = rank(p);
+            if (flags[i] && path[i] != p) return false;
+            path[i] = p;
+            flags[i] |= kind;
+            return true;
+        };
+        include(start.pos, 1);
+        include(finish.pos, 1);
+        for (const auto* mappings : {&deviatemapping_list, &crossline_list}) {
+            const auto it = mappings->find(routeKey);
+            if (it == mappings->end()) continue;
+            for (const auto& segment : it->second)
+                for (const auto& cell : segment)
+                    if (!include(cell, mappings == &crossline_list ? 2 : 1)) return false;
         }
-    }
+        for (std::size_t i = 1; i < path.size(); ++i)
+            if (!flags[i] || manhattanDistance(path[i - 1], path[i]) != 1)
+                return false;
+        return true;
+    };
 
     const auto adjacentSites = [](const PhysicalCellSite& left,
                                   const PhysicalCellSite& right) {
@@ -2264,19 +2323,48 @@ Mapping::orderedLayerAwarePhysicalRoutes(
         const int delta = left.layer - right.layer;
         return delta == 1 || delta == -1;
     };
-    std::vector<std::vector<PhysicalCellSite>> result;
-    result.reserve(xyRoutes.size());
-    std::map<PhysicalCellSite, position> sourceByExactSite;
+    // Sort a compact ownership record per site once. In count-only mode
+    // the same scan deduplicates sites, including shared fanout trunks.
+    struct Use {
+        PhysicalCellSite site;
+        position source;
+        bool emitted;
+    };
+    std::vector<Use> uses;
+    std::size_t estimate = 0;
+    if (countOnly) {
+        for (const auto& path : coarseRoutes) estimate += 5 * path.size();
+    } else {
+        for (const auto& path : xyRoutes) estimate += path.size();
+    }
+    for (const auto& route : crossline_list) estimate += 4 * route.second.size();
+    uses.reserve(estimate);
+    if (output) output->reserve(coarseRoutes.size());
+    std::vector<position> scratch;
+    std::vector<unsigned char> flags;
     for (std::size_t routeIndex = 0;
-         routeIndex < xyRoutes.size(); ++routeIndex) {
+         routeIndex < coarseRoutes.size(); ++routeIndex) {
         const auto& coarse = coarseRoutes[routeIndex];
+        if (coarse.size() < 2)
+            throw std::runtime_error("cannot reconstruct a physical route with fewer than two tiles");
         const auto routeKey = std::make_pair(coarse.front(), coarse.back());
-        const auto cross = crossCellsByRoute.find(routeKey);
-        const auto ownsCross = [&](const position& cell) {
-            return cross != crossCellsByRoute.end() &&
-                   cross->second.count(cell) != 0;
+        const bool direct = countOnly && monotonePath(coarse, routeKey, scratch, flags);
+        if (countOnly && !direct) {
+            auto fallback = orderedPhysicalRoutes({coarse}, mode);
+            scratch = std::move(fallback.front());
+        }
+        const auto& xy = countOnly ? scratch : xyRoutes[routeIndex];
+        std::unordered_set<position, MappingPositionHash> crossCells;
+        const auto cross = crossline_list.find(routeKey);
+        if (!direct && cross != crossline_list.end()) {
+            for (const auto& segment : cross->second)
+                crossCells.insert(segment.begin(), segment.end());
+        }
+        const auto ownsCross = [&](std::size_t i) {
+            return direct ? (flags[i] & 2) != 0 : crossCells.count(xy[i]) != 0;
         };
         std::vector<PhysicalCellSite> layered;
+        layered.reserve(xy.size());
         const auto append = [&](const PhysicalCellSite& site) {
             if (!layered.empty() && layered.back() == site) {
                 return;
@@ -2294,17 +2382,16 @@ Mapping::orderedLayerAwarePhysicalRoutes(
             layered.push_back(site);
         };
 
-        const auto& xy = xyRoutes[routeIndex];
         for (std::size_t index = 0; index < xy.size(); ++index) {
             const position cell = xy[index];
-            if (!ownsCross(cell)) {
+            if (!ownsCross(index)) {
                 append(PhysicalCellSite{cell, 0});
                 continue;
             }
             const bool previousIsCross =
-                index != 0 && ownsCross(xy[index - 1]);
+                index != 0 && ownsCross(index - 1);
             const bool nextIsCross =
-                index + 1 < xy.size() && ownsCross(xy[index + 1]);
+                index + 1 < xy.size() && ownsCross(index + 1);
             if (previousIsCross && nextIsCross) {
                 append(PhysicalCellSite{cell, 2});
                 continue;
@@ -2329,26 +2416,28 @@ Mapping::orderedLayerAwarePhysicalRoutes(
                 "layer-aware physical route does not terminate on layer 0");
         }
 
-        std::set<position> layeredXy;
-        std::set<PhysicalCellSite> routeSites;
+        std::unordered_map<position, unsigned, MappingPositionHash> layerMask;
+        if (!direct) layerMask.reserve(layered.size());
         for (const PhysicalCellSite& site : layered) {
-            if (!routeSites.insert(site).second) {
-                std::ostringstream message;
-                message << "layer-aware mapped route revisits exact QCA site ("
-                        << site.xy.first << ',' << site.xy.second << ",L"
-                        << site.layer << ')';
-                throw std::runtime_error(message.str());
+            // On the direct path XY cells are distinct and each crossover
+            // expands to distinct layers at that XY, so revisits are impossible.
+            if (!direct) {
+                auto& mask = layerMask[site.xy];
+                const unsigned bit = 1u << site.layer;
+                if (mask & bit) {
+                    std::ostringstream message;
+                    message << "layer-aware mapped route revisits exact QCA site ("
+                            << site.xy.first << ',' << site.xy.second << ",L"
+                            << site.layer << ')';
+                    throw std::runtime_error(message.str());
+                }
+                mask |= bit;
             }
-            layeredXy.insert(site.xy);
-            const auto [owner, inserted] =
-                sourceByExactSite.emplace(site, coarse.front());
-            if (!inserted && owner->second != coarse.front()) {
-                std::ostringstream message;
-                message << "different source routes share exact QCA site ("
-                        << site.xy.first << ',' << site.xy.second << ",L"
-                        << site.layer << ')';
-                throw std::runtime_error(message.str());
-            }
+            // The nominal inverter boundary participates in connectivity
+            // and ownership checks even when omitted from the exported cells.
+            const bool omitted = &site == &layered.back() &&
+                multi_output_not_input_boundaries.count(site.xy);
+            uses.push_back({site, coarse.front(), !omitted});
         }
         const auto requireMappedCoverage = [&](const RouteCellMap& mappings) {
             const auto found = mappings.find(routeKey);
@@ -2357,18 +2446,57 @@ Mapping::orderedLayerAwarePhysicalRoutes(
             }
             for (const auto& segment : found->second) {
                 for (const position& cell : segment) {
-                    if (layeredXy.count(cell) == 0) {
+                    if (layerMask.count(cell) == 0) {
                         throw std::runtime_error(
                             "ordered layer-aware route omits an emitted mapping cell");
                     }
                 }
             }
         };
-        requireMappedCoverage(deviatemapping_list);
-        requireMappedCoverage(crossline_list);
-        result.push_back(std::move(layered));
+        // The direct path already included every emitted cell exactly at its rank.
+        if (!direct) {
+            requireMappedCoverage(deviatemapping_list);
+            requireMappedCoverage(crossline_list);
+        }
+        if (output) output->push_back(std::move(layered));
     }
-    return result;
+    std::unordered_set<position, MappingPositionHash> nodes, fixed;
+    if (!output) {
+        for (const auto& bucket : nodecell_list) {
+            nodes.insert(bucket.second.begin(), bucket.second.end());
+            if (bucket.first == "fix0" || bucket.first == "fix1")
+                fixed.insert(bucket.second.begin(), bucket.second.end());
+        }
+    }
+    std::size_t count = nodes.size();
+    std::sort(uses.begin(), uses.end(), [](const Use& a, const Use& b) {
+        return a.site < b.site;
+    });
+    for (std::size_t i = 0; i < uses.size();) {
+        const auto& first = uses[i];
+        const auto& site = first.site;
+        bool emitted = false;
+        do {
+            if (uses[i].source != first.source) {
+                std::ostringstream message;
+                message << "different source routes share exact QCA site ("
+                        << site.xy.first << ',' << site.xy.second << ",L"
+                        << site.layer << ')';
+                throw std::runtime_error(message.str());
+            }
+            emitted |= uses[i].emitted;
+            ++i;
+        } while (i < uses.size() && uses[i].site == site);
+        if (output || !emitted) continue;
+        if (site.layer == 0 && nodes.count(site.xy)) {
+            if (fixed.count(site.xy))
+                throw std::runtime_error("signal route crosses a fixed input at (" +
+                    std::to_string(site.xy.first) + "," + std::to_string(site.xy.second) + ")");
+            continue;
+        }
+        ++count;
+    }
+    return count;
 }
 
 std::set<PhysicalCellSite> Mapping::physicalCellSites(
@@ -2404,6 +2532,68 @@ std::set<PhysicalCellSite> Mapping::physicalCellSites(
     return sites;
 }
 
+// A tile has only 25 sites. Check a segment directly, without constructing
+// a temporary mapping or allocating a hash set per crossing.
+static const char* crossoverError(const std::vector<position>& cells)
+{
+    if (cells.size() < 2 || cells.size() > 9) {
+        return "crossover must be a bounded 2..9-cell local path";
+    }
+
+    const unsigned int tileX = cells.front().first / 5;
+    const unsigned int tileY = cells.front().second / 5;
+    unsigned occupied = 0;
+    int previousDx = 0;
+    int previousDy = 0;
+    std::size_t turns = 0;
+    for (std::size_t index = 0; index < cells.size(); ++index) {
+        const position& cell = cells[index];
+        if (cell.first / 5 != tileX || cell.second / 5 != tileY) {
+            return "crossover leaves its owning 5x5 tile";
+        }
+        const unsigned bit = 1u << ((cell.second % 5) * 5 + cell.first % 5);
+        if (occupied & bit) {
+            return "crossover contains a repeated cell";
+        }
+        occupied |= bit;
+        if (index == 0) {
+            continue;
+        }
+
+        const long long dx = static_cast<long long>(cell.first) -
+                             static_cast<long long>(cells[index - 1].first);
+        const long long dy = static_cast<long long>(cell.second) -
+                             static_cast<long long>(cells[index - 1].second);
+        if ((dx == 0) == (dy == 0) ||
+            (dx != 0 && (dx < -1 || dx > 1)) ||
+            (dy != 0 && (dy < -1 || dy > 1))) {
+            return "crossover cells are not 4-connected";
+        }
+
+        const int stepDx = dx == 0 ? 0 : (dx > 0 ? 1 : -1);
+        const int stepDy = dy == 0 ? 0 : (dy > 0 ? 1 : -1);
+        if (index > 1 && (stepDx != previousDx || stepDy != previousDy)) {
+            ++turns;
+        }
+        previousDx = stepDx;
+        previousDy = stepDy;
+    }
+
+    if (turns > 1) {
+        return "crossover contains more than one turn";
+    }
+
+    const auto onTileBoundary = [](const position& cell) {
+        const unsigned int localX = cell.first % 5;
+        const unsigned int localY = cell.second % 5;
+        return localX == 0 || localX == 4 || localY == 0 || localY == 4;
+    };
+    if (!onTileBoundary(cells.front()) || !onTileBoundary(cells.back())) {
+        return "crossover endpoints must terminate on the tile boundary";
+    }
+    return nullptr;
+}
+
 bool Mapping::validate_crossovers(std::string* error) const
 {
     const auto fail = [&](const auto& routeKey,
@@ -2426,65 +2616,8 @@ bool Mapping::validate_crossovers(std::string* error) const
              segmentIndex < routeEntry.second.size();
              ++segmentIndex) {
             const auto& cells = routeEntry.second[segmentIndex];
-            if (cells.size() < 2 || cells.size() > 9) {
-                return fail(routeEntry.first, segmentIndex,
-                            "crossover must be a bounded 2..9-cell local path");
-            }
-
-            const unsigned int tileX = cells.front().first / 5;
-            const unsigned int tileY = cells.front().second / 5;
-            std::unordered_set<position, MappingPositionHash> uniqueCells;
-            int previousDx = 0;
-            int previousDy = 0;
-            std::size_t turns = 0;
-            for (std::size_t index = 0; index < cells.size(); ++index) {
-                const position& cell = cells[index];
-                if (cell.first / 5 != tileX || cell.second / 5 != tileY) {
-                    return fail(routeEntry.first, segmentIndex,
-                                "crossover leaves its owning 5x5 tile");
-                }
-                if (!uniqueCells.insert(cell).second) {
-                    return fail(routeEntry.first, segmentIndex,
-                                "crossover contains a repeated cell");
-                }
-                if (index == 0) {
-                    continue;
-                }
-
-                const long long dx = static_cast<long long>(cell.first) -
-                                     static_cast<long long>(cells[index - 1].first);
-                const long long dy = static_cast<long long>(cell.second) -
-                                     static_cast<long long>(cells[index - 1].second);
-                if ((dx == 0) == (dy == 0) ||
-                    (dx != 0 && (dx < -1 || dx > 1)) ||
-                    (dy != 0 && (dy < -1 || dy > 1))) {
-                    return fail(routeEntry.first, segmentIndex,
-                                "crossover cells are not 4-connected");
-                }
-
-                const int stepDx = dx == 0 ? 0 : (dx > 0 ? 1 : -1);
-                const int stepDy = dy == 0 ? 0 : (dy > 0 ? 1 : -1);
-                if (index > 1 && (stepDx != previousDx || stepDy != previousDy)) {
-                    ++turns;
-                }
-                previousDx = stepDx;
-                previousDy = stepDy;
-            }
-
-            if (turns > 1) {
-                return fail(routeEntry.first, segmentIndex,
-                            "crossover contains more than one turn");
-            }
-
-            const auto onTileBoundary = [](const position& cell) {
-                const unsigned int localX = cell.first % 5;
-                const unsigned int localY = cell.second % 5;
-                return localX == 0 || localX == 4 || localY == 0 || localY == 4;
-            };
-            if (!onTileBoundary(cells.front()) || !onTileBoundary(cells.back())) {
-                return fail(routeEntry.first, segmentIndex,
-                            "crossover endpoints must terminate on the tile boundary");
-            }
+            if (const char* reason = crossoverError(cells))
+                return fail(routeEntry.first, segmentIndex, reason);
         }
     }
 
@@ -2499,12 +2632,9 @@ void Mapping::routepos_Deviate(std::vector<position>& _oneroutepos_list){
     if (_oneroutepos_list.size() < 2)
         throw std::runtime_error("cannot offset a route with fewer than two coordinates");
     std::vector<std::pair<std::pair<unsigned int, unsigned int>, std::string>> RouteDeviate_list;
-    std::vector<std::vector<std::pair<std::pair<unsigned int, unsigned int>, std::string>>> temp_list_vector;
-    std::vector<std::pair<std::pair<unsigned int, unsigned int>, std::string>> temp_list;
-
+    RouteDeviate_list.reserve(_oneroutepos_list.size() - 2);
     std::string XMIDDLE("XMIDDLE"), XSIDE("XSIDE"), YMIDDLE("YMIDDLE"), YSIDE("YSIDE"), XMYM("XMYM"), XMYS("XMYS"), XSYM("XSYM"), XSYS("XSYS"), EMPTY("EMPTY");  
     bool isFirst = true; 
-    bool isFanout = false;
     int tempdirection = 0; 
     std::pair<unsigned int, unsigned int> startpos = _oneroutepos_list.front();
     std::pair<unsigned int, unsigned int> endpos = _oneroutepos_list.back();
@@ -2520,54 +2650,27 @@ void Mapping::routepos_Deviate(std::vector<position>& _oneroutepos_list){
         {
             if (isFirst)
             {
-                //判断是否多扇出
-                temp_list_vector.clear();
-                if (!deviate_list.empty())
+                // Routes are ordered by (source, destination). Only a sibling
+                // route can supply the shared prefix. Keep the last equal match.
+                const decltype(RouteDeviate_list)* best = nullptr;
+                size_t longest = 0;
+                for (auto sibling = deviate_list.lower_bound({startpos, position{0, 0}});
+                     sibling != deviate_list.end() && sibling->first.first == startpos; ++sibling)
                 {
-                    for ( auto& pair : deviate_list) 
-                    {  
-                        if (pair.first.first == startpos) 
-                        {  
-                            position tempsecondpos = _oneroutepos_list[1];
-                            if(!pair.second.empty())
-                            {
-                                if (tempsecondpos == (pair.second.front()).first)
-                                {
-                                    auto temp = pair.second;
-                                    temp_list_vector.emplace_back(temp);
-                                    isFanout = true;
-                                }
-                            }
-                        }  
-                    } 
-                    //多条线路复用，后面线路与前面多条线路比较，追踪复用坐标最多线路
-                    int maxrepeat = 0;
-                    if (!temp_list_vector.empty())
+                    const auto& route = sibling->second;
+                    size_t common = 0;
+                    while (common < route.size() && common + 1 < _oneroutepos_list.size()
+                           && route[common].first == _oneroutepos_list[common + 1])
+                        ++common;
+                    if (common && common >= longest)
                     {
-                        for (auto &v : temp_list_vector)
-                        {
-                            int temprepeat = 0;
-                            for (size_t i = 0; i < v.size() && i + 1 < _oneroutepos_list.size(); ++i)
-                            {
-                                if (v[i].first == _oneroutepos_list[i+1])
-                                {
-                                    temprepeat++;
-                                }
-                                else
-                                {
-                                    break;
-                                }
-                            }
-                            if (temprepeat >= maxrepeat)
-                            {
-                                maxrepeat = temprepeat;
-                                temp_list = v;
-                            }
-                        }
+                        longest = common;
+                        best = &route;
                     }
                 }
-                if (isFanout)
+                if (best)
                 {
+                    const auto& temp_list = *best;
                     for (size_t i = 0; i < temp_list.size() && i + 1 < _oneroutepos_list.size(); ++i)
                     {  
                         if (_oneroutepos_list[i+1] == temp_list[i].first) 
@@ -4872,7 +4975,8 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
     std::set<std::pair<RoutePair, position>> tempposKeys;
     std::unordered_set<position, MappingPositionHash> onerouteposPositions;
     std::vector<std::unordered_set<position, MappingPositionHash>> routePositionSets;
-    const auto requiredCrossPositions = buildRequiredCrossPositions(_routepos_list);
+    // Only stitched segments spanning multiple tiles may need local repair.
+    std::optional<std::unordered_set<position, MappingPositionHash>> requiredCrossPositions;
     // With monotone routes and independent launch ports a tile can be
     // indexed directly. Preserve the old (i,j,offset-in-j) order, since
     // adjacent crossover decisions depend on the cells already lifted.
@@ -5105,6 +5209,7 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
     
     //输出元胞级映射的交叉线具体坐标（5×5结构）
     std::unordered_set<position, MappingPositionHash> crossTiles;
+    crossTiles.reserve(temppos_list.size() + oneroutepos_list.size());
     for (const auto &cross : oneroutepos_list) crossTiles.insert(cross.second);
     for (const auto &cross : temppos_list) crossTiles.insert(cross.second);
 
@@ -5201,6 +5306,7 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
     // Each choice depends only on membership in the previously lifted cells.
     // Seed with self-crossings and keep the index current as routes are lifted.
     std::unordered_set<position, MappingPositionHash> crossedCells;
+    crossedCells.reserve(temppos_list.size() * 5);
     for (const auto &entry : crossline_list)
         for (const auto &segment : entry.second)
             crossedCells.insert(segment.begin(), segment.end());
@@ -5219,33 +5325,27 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
         const auto &vec2 = deviate_list[pospair2];
         const auto &mapping1 = deviatemapping_list[pospair1];
         const auto &mapping2 = deviatemapping_list[pospair2];
-        std::vector<position> unitpos1;
-        std::vector<position> unitpos2;
-        std::string deviate1;
-        std::string deviate2;
-
-        for (auto it1 = vec1.begin(); it1 != vec1.end(); it1++)
-        {
-            if ((*it1).first == crosspos)
-            {
-                size_t index1 = std::distance(vec1.begin(), it1); 
-                unitpos1 = mapping1[index1];
-                deviate1 = (*it1).second;
+        // A monotone unit path reaches a tile at its Manhattan offset.
+        // Confirm the lookup, and preserve the last match for general routes.
+        const auto locate = [&](const auto& positions, const position& start) {
+            if (indexed) {
+                const size_t offset = size_t(crosspos.first - start.first)
+                                    + (crosspos.second - start.second);
+                if (offset && offset <= positions.size()
+                    && positions[offset - 1].first == crosspos) return offset - 1;
             }
-            
-        }
+            for (size_t n = positions.size(); n; --n)
+                if (positions[n - 1].first == crosspos) return n - 1;
+            return positions.size();
+        };
+        const auto i = locate(vec1, pospair1.first);
+        const auto j = locate(vec2, pospair2.first);
+        if (i == vec1.size() || j == vec2.size()) continue;
+        const auto& unitpos1 = mapping1.at(i);
+        const auto& unitpos2 = mapping2.at(j);
+        const auto& deviate1 = vec1[i].second;
+        const auto& deviate2 = vec2[j].second;
 
-        for (auto it2 = vec2.begin(); it2 != vec2.end(); it2++)
-        {
-            if ((*it2).first == crosspos)
-            {
-                size_t index2 = std::distance(vec2.begin(), it2); 
-                unitpos2 = mapping2[index2];
-                deviate2 = (*it2).second;
-            }
-            
-        }
-        
         for (auto &unitpos : unitpos1)
         {
             auto it3 = std::find(unitpos2.begin(), unitpos2.end(), unitpos);
@@ -5509,16 +5609,20 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
     // so validate_crossovers() still reports the routing/mapping defect.
     for (auto& routeEntry : crossline_list) {
         for (auto& segment : routeEntry.second) {
-            Mapping originalProbe;
-            originalProbe.crossline_list[routeEntry.first].push_back(segment);
-            if (originalProbe.validate_crossovers(nullptr)) {
+            if (!crossoverError(segment)) {
                 continue;
             }
 
             std::vector<position> bestLocalSegment;
             position bestTile{};
             bool haveBest = false;
-            for (const position& crossPos : requiredCrossPositions) {
+            if (!requiredCrossPositions)
+                requiredCrossPositions.emplace(buildRequiredCrossPositions(_routepos_list));
+            std::set<position> tiles;
+            for (const auto& cell : segment)
+                tiles.emplace(cell.first / 5, cell.second / 5);
+            for (const position& crossPos : tiles) {
+                if (!requiredCrossPositions->count(crossPos)) continue;
                 std::vector<position> localSegment;
                 std::copy_if(segment.begin(), segment.end(),
                              std::back_inserter(localSegment),
@@ -5526,13 +5630,7 @@ void Mapping::crossline_mapping(std::vector<std::vector<position>> &_routepos_li
                                  return cell.first / 5 == crossPos.first &&
                                         cell.second / 5 == crossPos.second;
                              });
-                if (localSegment.empty()) {
-                    continue;
-                }
-
-                Mapping localProbe;
-                localProbe.crossline_list[routeEntry.first].push_back(localSegment);
-                if (!localProbe.validate_crossovers(nullptr)) {
+                if (crossoverError(localSegment)) {
                     continue;
                 }
                 if (!haveBest || localSegment.size() > bestLocalSegment.size() ||

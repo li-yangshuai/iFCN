@@ -14,6 +14,7 @@
 #include <QGraphicsSimpleTextItem>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -437,6 +438,80 @@ void checkGridControls(bool mapped, bool useOverlay)
     qunsetenv("IFCN_FAST_CLOCK_OVERLAY_ITEM_LIMIT");
 }
 
+void checkSchemePhaseUpdates()
+{
+    MainWindow window;
+    window.disableStartupRestore();
+    window.resize(1440, 840);
+    window.show();
+    QApplication::processEvents();
+    window.enterManualDesign();
+    auto *zones = window.findChild<QToolButton *>("clockZoneButton");
+    auto *undo = window.findChild<QAction *>("editUndo");
+    auto *redo = window.findChild<QAction *>("editRedo");
+    assert(zones && zones->menu() && undo && redo);
+    const auto apply = [&](const QString &name, QMessageBox::StandardButton choice, bool toolbar = false) {
+        bool prompted = false;
+        QObject guard;
+        QTimer::singleShot(0, &guard, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box) return;
+            assert(choice != QMessageBox::NoButton && box->objectName() == "syncClockSchemePhases");
+            assert(box->defaultButton() == box->button(QMessageBox::No) && box->button(choice));
+            prompted = true;
+            box->button(choice)->click();
+        });
+        if (toolbar) {
+            for (auto *action : zones->menu()->actions())
+                if (action->text() == name) action->trigger();
+        } else {
+            for (auto *button : window.clockSchemeGroup->buttons())
+                if (button->text() == name) button->click();
+        }
+        assert(prompted == (choice != QMessageBox::NoButton));
+    };
+    apply("USE", QMessageBox::NoButton);
+    undo->trigger();
+    assert(window.scene->clockRegions().isEmpty());
+
+    window.clockComboBox->setCurrentIndex(0);
+    window.insertModeButton->click();
+    clickCanvas(window.scene, 140, 140);
+    window.slotAddLayer();
+    clickCanvas(window.scene, 240, 140);
+    window.layerComboBox->GetItem(0)->setCheckState(Qt::Unchecked);
+    assert(QMetaObject::invokeMethod(window.layerComboBox, "slotVisible", Q_ARG(int, 0)));
+    window.setDirty(false);
+    const auto check = [&](const QString &scheme, int first, int second) {
+        auto *selected = window.clockSchemeGroup->checkedButton();
+        assert(scheme.isEmpty() ? !selected : selected && selected->text() == scheme);
+        assert(window.scene->clockRegions().isEmpty() == scheme.isEmpty());
+        assert(window.layers.size() == 2 && window.layers[0].size() == 1 && window.layers[1].size() == 1);
+        assert(!window.layers[0].first()->isVisible());
+        assert(simon::timezone(*static_cast<QCADCellItem *>(window.layers[0].first())) == first);
+        assert(simon::timezone(*static_cast<QCADCellItem *>(window.layers[1].first())) == second);
+    };
+    apply("2DDWave", QMessageBox::Yes, true);
+    check("2DDWave", 2, 3);
+    assert(window.isWindowModified());
+    undo->trigger();
+    check({}, 0, 0);
+    assert(!window.isWindowModified());
+    redo->trigger();
+    check("2DDWave", 2, 3);
+    apply("RES", QMessageBox::Cancel);
+    check("2DDWave", 2, 3);
+    apply("ONE-D", QMessageBox::No);
+    check("ONE-D", 2, 3);
+    apply("ONE-D", QMessageBox::Yes);
+    check("ONE-D", 1, 2);
+    apply("ONE-D", QMessageBox::NoButton);
+    undo->trigger();
+    check("ONE-D", 2, 3);
+    undo->trigger();
+    check("2DDWave", 2, 3);
+}
+
 void checkManualTemplates()
 {
     const int zoom = UiScale::percent();
@@ -638,6 +713,7 @@ int main(int argc, char **argv)
     checkGridControls(true, true);
     checkGridControls(true, false);
     checkManualTemplates();
+    checkSchemePhaseUpdates();
     const auto source = dir.filePath("xor2.v");
     assert(argc == 5 && QFile::copy(QString::fromLocal8Bit(argv[1]), source));
     const QFileInfo bundled(QString::fromLocal8Bit(argv[1]));

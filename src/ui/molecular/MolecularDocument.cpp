@@ -4,6 +4,7 @@
 #include "ui/UiScale.h"
 #include <QAction>
 #include <QCloseEvent>
+#include <QCryptographicHash>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHash>
@@ -141,10 +142,15 @@ void MolecularEditor::sync(Document &doc, const mol::Check &report)
 
 void MolecularEditor::apply(const Document &doc)
 {
+    ++revision;
+    sampled = {};
+    resultPath.clear();
+    lastWave->setEnabled(false);
     state = doc;
     rules = mol::check(state.design);
     canvas->setDesign(state.design);
     refresh();
+    emit molecularDesignChanged();
 }
 
 void MolecularEditor::commit(const Document &doc, const QString &action)
@@ -356,6 +362,7 @@ bool MolecularEditor::load(const QString &path)
         sync(doc, report);
         history.clear();
         filePath = path;
+        projectFileDigest = project ? QCryptographicHash::hash(data, QCryptographicHash::Sha256) : QByteArray{};
         DesignFile::remember(path);
         apply(doc);
         if (doc.design.tiles.isEmpty() && !doc.design.sites.isEmpty()) {
@@ -363,6 +370,7 @@ bool MolecularEditor::load(const QString &path)
             selectTool->trigger();
         }
         canvas->fit();
+        emit documentReplaced();
         emit titleChanged();
         return true;
     } catch (const std::exception &e) {
@@ -390,7 +398,9 @@ bool MolecularEditor::saveAs(const QString &path)
                                {"load", s.load},
                                {"holdStep", s.holdStep},
                                {"latency", timings(s.latency)}};
-        persist(path, QJsonDocument(json).toJson());
+        const auto data = QJsonDocument(json).toJson();
+        persist(path, data);
+        projectFileDigest = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
         filePath = path;
         DesignFile::remember(path);
         history.setClean();
@@ -405,13 +415,16 @@ bool MolecularEditor::saveAs(const QString &path)
 
 bool MolecularEditor::save(bool choose)
 {
-    auto path = filePath.startsWith(":/") ? QFileInfo(filePath).fileName() : filePath;
-    if (choose || !path.endsWith(".molfcn", Qt::CaseInsensitive)) {
+    const bool example = filePath.startsWith(":/");
+    auto path = example ? QFileInfo(filePath).fileName() : filePath;
+    if (choose || example || !path.endsWith(".molfcn", Qt::CaseInsensitive)) {
         if (!path.isEmpty())
             path = QFileInfo(path).absolutePath() + "/" + QFileInfo(path).completeBaseName() + ".molfcn";
         path = savePath(this, tr("Save Molecular Design"), path, tr("Molecular design (*.molfcn)"), "molfcn");
         if (path.isEmpty())
             return false;
+    } else if (!DesignFile::confirmSave(this, path, projectFileDigest)) {
+        return false;
     }
     return saveAs(path);
 }

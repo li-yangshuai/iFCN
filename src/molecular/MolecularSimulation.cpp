@@ -26,6 +26,7 @@ constexpr int period = 28;
 constexpr double tolerance = 5e-6;
 constexpr double mixing = 0.4;
 constexpr int iterationLimit = 4000;
+constexpr int extraIterations = 1000;
 
 [[noreturn]] void fail(const QString &message)
 {
@@ -440,8 +441,9 @@ try {
                     voltage[i] = mixing * field[i];
         }
         kernel.clock(g.active, t, field, base, weights);
-        double error = 0.;
-        for (int iter = 0; iter < iterationLimit; ++iter) {
+        double error = 0., previousBlockError = 0.;
+        int budget = iterationLimit;
+        for (int iter = 0; iter < budget; ++iter) {
             for (int i = 0; i < n; ++i)
                 q[i] = weights[i] * table.centered(voltage[i]);
             residual = base;
@@ -455,13 +457,20 @@ try {
             }
             if (error < tolerance)
                 break;
+            // A slow switching step can still be approaching the fixed point
+            // at the usual limit. Give it one final block only if the residual
+            // is decreasing and already within a factor of two of tolerance.
+            if (iter + 1 == iterationLimit - extraIterations)
+                previousBlockError = error;
+            if (iter + 1 == iterationLimit && error < previousBlockError && error < 2 * tolerance)
+                budget += extraIterations;
             for (int i = 0; i < n; ++i)
                 voltage[i] += mixing * residual[i];
         }
         if (error >= tolerance)
             fail(QString("DB17 did not converge at step %1 after %2 iterations (residual %3 V).")
                      .arg(t + 1)
-                     .arg(iterationLimit)
+                     .arg(budget)
                      .arg(error, 0, 'g', 8));
         result.maxResidual = std::max(result.maxResidual, error);
         for (auto tap = g.taps.cbegin(); tap != g.taps.cend(); ++tap) {

@@ -125,6 +125,8 @@
     "Loaded %1": "已加载 %1",
     "Mapped %1": "已映射 %1",
     "Save Failed": "保存失败",
+    "File changed": "文件已更改",
+    "%1 has changed on disk. Replace it with this tab's version?\nChoose No to keep both versions and use Save As for your edits.": "磁盘上的文件 %1 已更改。是否用当前标签页的版本覆盖它？\n如需保留两个版本，请选择“否”，再将当前修改另存为新文件。",
     "Could not write to %1.\n%2": "无法写入 %1。\n%2",
     "Could not finish writing %1.\n%2": "未能完成对 %1 的写入。\n%2",
     "Saved successfully": "保存成功",

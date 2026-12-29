@@ -2958,7 +2958,6 @@ bool validateCyclicGeometry(
         }
     }
 
-    std::map<std::pair<int, int>, std::size_t> sourcePairCrossings;
     for (const auto &site : interiorUse)
     {
         if (site.second.size() <= 1)
@@ -2982,13 +2981,6 @@ bool validateCyclicGeometry(
             firstOrientation == secondOrientation)
         {
             return fail("inter-source overlap is not a straight H/V crossover");
-        }
-        const std::pair<int, int> sourcePair{
-            std::min(first->first, second->first),
-            std::max(first->first, second->first)};
-        if (++sourcePairCrossings[sourcePair] > 1)
-        {
-            return fail("two source trees cross at more than one coordinate");
         }
     }
 

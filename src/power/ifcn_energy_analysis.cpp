@@ -17,16 +17,15 @@
 #include <vector>
 
 #include <mapping/mapping.h>
+#include <mapping/io/ifcnGeometry.h>
 #include <layout/algorithms/phase_codec.h>
 #include <mapping/io/ifcnMappingMetadata.h>
-#include <mapping/io/ifcnPrimaryOutputs.h>
 #include <simulation/simon.hpp>
 
 namespace {
 
 using fcngraph::Mapping;
 using fcngraph::MappingMode;
-using fcngraph::MappingPositionHash;
 using fcngraph::PhysicalCellSite;
 using fcngraph::IfcnMappingModeResolver;
 using fcngraph::position;
@@ -82,9 +81,7 @@ struct EnergyRunOptions {
     std::vector<std::string> probeNodeNames;
 };
 
-constexpr std::size_t kMaxSamePhaseTileRun = 4;
-
-void validateSequentialTilePhases(const LayoutData &data)
+void validateSequentialTilePhases(const LayoutData &data, std::size_t maxSamePhaseTiles)
 {
     for (const auto &[edge, path] : data.routes) {
         if (path.empty()) {
@@ -114,12 +111,13 @@ void validateSequentialTilePhases(const LayoutData &data)
 
             if (phase == previousPhase) {
                 ++samePhaseRun;
-                if (samePhaseRun > kMaxSamePhaseTileRun) {
+                if (samePhaseRun > maxSamePhaseTiles) {
                     throw std::runtime_error(
                         "sequential IFCN tile phase DRC failed on route " +
                         std::to_string(edge.first) + "->" +
                         std::to_string(edge.second) +
-                        ": more than 4 consecutive same-phase tiles ending "
+                        ": more than " + std::to_string(maxSamePhaseTiles) +
+                        " consecutive same-phase tiles ending "
                         "at ordered tile " + std::to_string(index) + " (" +
                         std::to_string(tile.first) + "," +
                         std::to_string(tile.second) + "), phase " +
@@ -200,17 +198,6 @@ void parseEnergyOptions(int argc, char **argv, int startIndex, EnergyRunOptions 
         throw std::runtime_error("energy sample count exceeds the supported range");
 }
 
-bool parsePosition(const std::string &xText, const std::string &yText, position &pos)
-{
-    const long long x = std::stoll(xText);
-    const long long y = std::stoll(yText);
-    if (x < 0 || y < 0) {
-        return false;
-    }
-    pos = {static_cast<unsigned int>(x), static_cast<unsigned int>(y)};
-    return true;
-}
-
 std::string lowerCopy(std::string value)
 {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
@@ -231,20 +218,17 @@ LayoutData parseIfcn(const std::string &filename)
     std::string section;
     int codecPhaseCount = 4;
     int codecBlockSize = 4;
+    bool phaseMapSeen = false;
     bool packedPhasesSeen = false;
     bool phaseCodecSeen = false;
     bool periodic = false;
     fcngraph::phase_codec::PhaseMatrix phasePeriod;
     bool legacyEncodedPhaseMap = false;
     std::optional<int> declaredPhaseCount;
+    std::optional<std::size_t> maxSamePhaseTiles;
     int legacyBlockSize = 0;
     unsigned int legacyOriginX = 0, legacyOriginY = 0;
 
-    const std::regex nodePattern(
-        R"(^\s*(\d+)\s*,\s*([^,]+)\s*,\s*([^,]+)\s*,\s*\((-?\d+),(-?\d+)\)\s*;)");
-    const std::regex routePattern(R"(^\s*\((\d+),(\d+)\)\s*:\s*(.*);)");
-    const std::regex coordPattern(R"(\((-?\d+),(-?\d+)\))");
-    const std::regex phasePattern(R"(\((-?\d+),(-?\d+)\)\s*:\s*(-?\d+)\s*;)");
     const std::regex codecKeyPattern(R"(^\s*#\s*phase\s+codec\b.*$)", std::regex::icase);
     const std::regex codecPhaseCountPattern(R"(phase_count\s*=\s*(\d+))");
     const std::regex codecBlockSizePattern(R"(block_size\s*=\s*(\d+))");
@@ -274,6 +258,10 @@ LayoutData parseIfcn(const std::string &filename)
         std::regex::icase);
     const std::regex phaseGranularityKeyPattern(
         R"(^\s*#\s*phase\s+granularity\b.*$)", std::regex::icase);
+    const std::regex maxSamePhasePattern(
+        R"(^\s*#\s*max same phase tiles\s*:\s*([1-4])\s*$)", std::regex::icase);
+    const std::regex maxSamePhaseKeyPattern(
+        R"(^\s*#\s*max same phase tiles\b.*$)", std::regex::icase);
     const std::regex flowPattern(
         R"(^\s*#\s*flow\s*:\s*(.*?)\s*$)", std::regex::icase);
     const std::regex iterationDistancePattern(
@@ -308,11 +296,14 @@ LayoutData parseIfcn(const std::string &filename)
             continue;
         }
         std::smatch metadataMatch;
-        static const std::regex legacyCountPattern(R"(^\s*#phase count:\s*(\d+)\s*$)");
+        static const std::regex legacyCountPattern(R"(^\s*#phase count:\s*([34])\s*$)");
         static const std::regex legacyBlockPattern(R"(^\s*#block size:\s*(3|4)x\1\s*$)");
         static const std::regex legacyOriginPattern(R"(^\s*#absolute bbox:\s*\((\d+),(\d+)\).*$)");
-        if (std::regex_match(line, metadataMatch, legacyCountPattern))
+        if (line.rfind("#phase count:", 0) == 0) {
+            if (!std::regex_match(line, metadataMatch, legacyCountPattern) || declaredPhaseCount)
+                throw std::runtime_error("invalid or duplicate IFCN phase count");
             declaredPhaseCount = std::stoi(metadataMatch[1]);
+        }
         if (std::regex_match(line, metadataMatch, legacyBlockPattern))
             legacyBlockSize = std::stoi(metadataMatch[1]);
         else if (line.rfind("#block size:", 0) == 0)
@@ -415,7 +406,7 @@ LayoutData parseIfcn(const std::string &filename)
             continue;
         }
         if (std::regex_match(line, codecKeyPattern)) {
-            if (phaseCodecSeen || packedPhasesSeen) {
+            if (phaseCodecSeen || packedPhasesSeen || !data.phases.empty()) {
                 throw std::runtime_error("duplicate or late phase codec declaration");
             }
             if (!std::regex_search(line, metadataMatch, codecPhaseCountPattern)) {
@@ -437,8 +428,6 @@ LayoutData parseIfcn(const std::string &filename)
             if (periodic) {
                 if (codecBlockSize != codecPhaseCount)
                     throw std::runtime_error("periodic phase block_size must equal phase_count");
-                if (!data.phases.empty())
-                    throw std::runtime_error("mixed periodic and expanded phase map entries");
             } else if (metadataMatch[1].str() != "packed_hex_2bit_row_major") {
                 throw std::runtime_error("unsupported phase codec encoding");
             }
@@ -449,6 +438,12 @@ LayoutData parseIfcn(const std::string &filename)
         if (std::regex_match(line, physicalPhaseTraceKeyPattern)) {
             throw std::runtime_error(
                 "malformed or unsupported IFCN physical phase trace declaration");
+        }
+        if (std::regex_match(line, maxSamePhaseKeyPattern)) {
+            if (maxSamePhaseTiles || !std::regex_match(line, metadataMatch, maxSamePhasePattern))
+                throw std::runtime_error("IFCN same-phase limit must be specified once between 1 and 4");
+            maxSamePhaseTiles = std::stoul(metadataMatch[1]);
+            continue;
         }
         if (std::regex_match(line, metadataMatch, phaseGranularityPattern)) {
             if (phaseGranularitySeen) {
@@ -512,31 +507,26 @@ LayoutData parseIfcn(const std::string &filename)
         }
         if (line.rfind("#phase map", 0) == 0 ||
             line.rfind("#encoded phase map", 0) == 0) {
-            if (line.rfind("#encoded phase map", 0) == 0) legacyEncodedPhaseMap = true;
+            const bool encoded = line.rfind("#encoded phase map", 0) == 0;
+            if (phaseMapSeen && (section != "phase" || encoded != legacyEncodedPhaseMap))
+                throw std::runtime_error("duplicate or mismatched IFCN phase map section");
+            phaseMapSeen = true;
+            legacyEncodedPhaseMap = encoded;
             rejectDanglingDistance();
             section = (section == "phase") ? "" : "phase";
             continue;
         }
 
-        std::smatch match;
-        if (section == "nodes" && std::regex_search(line, match, nodePattern)) {
-            position pos;
-            if (parsePosition(match[4].str(), match[5].str(), pos)) {
-                data.nodes[std::stoi(match[1])] = {match[2].str(), lowerCopy(match[3].str()), pos};
-            }
-        } else if (section == "paths" && std::regex_search(line, match, routePattern)) {
+        const auto first = line.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos || line[first] == '#') continue;
+        if (section == "nodes") {
+            auto [id, node] = fcngraph::IfcnGeometryLine(line).node();
+            if (!data.nodes.emplace(id, std::move(node)).second)
+                throw std::runtime_error("duplicate IFCN node " + std::to_string(id));
+        } else if (section == "paths") {
             std::vector<position> path;
-            const std::string routeText = match[3].str();
-            for (auto it = std::sregex_iterator(routeText.begin(), routeText.end(), coordPattern);
-                 it != std::sregex_iterator();
-                 ++it) {
-                position pos;
-                if (parsePosition((*it)[1].str(), (*it)[2].str(), pos)) {
-                    path.push_back(pos);
-                }
-            }
-            const auto routeKey =
-                std::make_pair(std::stoi(match[1]), std::stoi(match[2]));
+            const auto routeKey = fcngraph::IfcnGeometryLine(line).route(
+                [&](position tile) { path.push_back(tile); });
             if (data.routes.find(routeKey) != data.routes.end()) {
                 throw std::runtime_error(
                     "duplicate IFCN route " + std::to_string(routeKey.first) +
@@ -552,7 +542,6 @@ LayoutData parseIfcn(const std::string &filename)
             }
             pendingIterationDistance.reset();
         } else if (section == "phase") {
-            if (line[line.find_first_not_of(" \t\r\n")] == '#') continue;
             if (std::regex_match(line, packedTileKeyPattern) ||
                 (line.find('#') == std::string::npos &&
                  (line.find("0x") != std::string::npos || line.find("0X") != std::string::npos))) {
@@ -605,22 +594,19 @@ LayoutData parseIfcn(const std::string &filename)
                 packedPhasesSeen = true;
                 continue;
             }
-            if (periodic)
-                throw std::runtime_error("mixed or malformed periodic phase map entry");
-            for (auto it = std::sregex_iterator(line.begin(), line.end(), phasePattern);
-                 it != std::sregex_iterator();
-                 ++it) {
-                if (packedPhasesSeen) {
-                    throw std::runtime_error("mixed packed and expanded phase map entries");
-                }
-                position pos;
-                if (parsePosition((*it)[1].str(), (*it)[2].str(), pos)) {
-                    data.phases[pos] = std::stoi((*it)[3].str());
-                }
-            }
+            if (packedPhasesSeen || legacyEncodedPhaseMap)
+                throw std::runtime_error("mixed or malformed packed phase map entry");
+            fcngraph::IfcnGeometryLine(line).expandedPhases(
+                declaredPhaseCount.value_or(4), [&](position pos, int phase) {
+                    if (!data.phases.emplace(pos, phase).second)
+                        throw std::runtime_error("duplicate phase entry");
+                });
         }
     }
     rejectDanglingDistance();
+    if (section == "phase") throw std::runtime_error("IFCN phase map section is not closed");
+    if (phaseCodecSeen && declaredPhaseCount && *declaredPhaseCount != codecPhaseCount)
+        throw std::runtime_error("phase codec conflicts with IFCN phase count");
     if (section == "physical_phase") {
         throw std::runtime_error("IFCN physical phase map section is not closed");
     }
@@ -630,12 +616,11 @@ LayoutData parseIfcn(const std::string &filename)
     if (periodic) {
         if (phasePeriod.empty())
             throw std::runtime_error("periodic phase map is missing tile(0,0)");
-        if (declaredPhaseCount && *declaredPhaseCount != codecPhaseCount)
-            throw std::runtime_error("periodic phase count conflicts with IFCN phase count");
     }
-    if (packedPhasesSeen || legacyEncodedPhaseMap) {
-        // A partial packed map must not silently assign phase zero to an
-        // uncovered circuit tile, the original failure for Legacy exports.
+    // Older combinational IFCNs may omit the entire phase section. An
+    // explicitly supplied map must cover every occupied tile.
+    if (packedPhasesSeen || legacyEncodedPhaseMap ||
+        (phaseMapSeen && data.mappingMode == MappingMode::Combinational && !data.hasPhysicalPhaseMap)) {
         const auto requirePhase = [&](const position &tile) {
             // The period is already anchored to the file's origin. Only
             // materialize occupied tiles, including every ordered route step.
@@ -645,7 +630,7 @@ LayoutData parseIfcn(const std::string &filename)
                 return;
             }
             if (data.phases.count(tile) == 0) {
-                throw std::runtime_error("packed phase map is missing occupied tile (" +
+                throw std::runtime_error("IFCN phase map is missing occupied tile (" +
                                          std::to_string(tile.first) + "," +
                                          std::to_string(tile.second) + ")");
             }
@@ -705,7 +690,7 @@ LayoutData parseIfcn(const std::string &filename)
                     std::to_string(tile.second) + ")");
             }
         }
-        validateSequentialTilePhases(data);
+        validateSequentialTilePhases(data, maxSamePhaseTiles.value_or(4));
     } else if (data.exactPhysicalPhaseTrace && !data.hasPhysicalPhaseMap) {
         throw std::runtime_error(
             "layer_aware_xyz physical phase trace requires a physical phase map");
@@ -750,10 +735,7 @@ int phaseAt(const LayoutData &data, const position &mappedCell, int layer)
     }
 
     const auto it = data.phases.find(sourceTile);
-    if (it == data.phases.end() || it->second < 0) {
-        return 0;
-    }
-    return std::clamp(it->second, 0, 3);
+    return it == data.phases.end() ? 0 : it->second;
 }
 
 void addCell(std::vector<Cell> &cells,
@@ -779,6 +761,7 @@ std::vector<Cell> mapIfcnToCells(const LayoutData &data,
                                  const std::vector<std::string> &probeNodeNames)
 {
     Mapping mapping;
+    auto nodeLinks = fcngraph::ifcnNodeLinks(data.nodes, data.routes);
     std::vector<std::vector<position>> routePaths;
     std::vector<unsigned int> routeIterationDistances;
     routePaths.reserve(data.routes.size());
@@ -789,42 +772,8 @@ std::vector<Cell> mapIfcnToCells(const LayoutData &data,
     }
 
     std::map<position, std::string> nodeNameByPos;
-    std::map<std::pair<position, std::string>, std::pair<std::vector<position>, std::vector<position>>> nodeLinks;
-    for (const auto &node : data.nodes) {
-        nodeNameByPos[node.second.pos] = node.second.name;
-        nodeLinks.try_emplace({node.second.pos, node.second.type},
-                              std::make_pair(std::vector<position>{}, std::vector<position>{}));
-    }
-
-    for (const auto &route : data.routes) {
-        const auto &key = route.first;
-        const auto &path = route.second;
-        if (path.size() < 2 || !data.nodes.count(key.first) || !data.nodes.count(key.second)) {
-            continue;
-        }
-
-        const NodeInfo &source = data.nodes.at(key.first);
-        const NodeInfo &sink = data.nodes.at(key.second);
-        nodeLinks[{source.pos, source.type}].second.push_back(path[1]);
-        auto &sinkInputs = nodeLinks[{sink.pos, sink.type}].first;
-        const position sinkPort = path[path.size() - 2];
-        if (std::find(sinkInputs.begin(), sinkInputs.end(), sinkPort) != sinkInputs.end()) {
-            throw std::runtime_error(
-                "multiple fanins share one physical input port at sink node " +
-                std::to_string(key.second));
-        }
-        sinkInputs.push_back(sinkPort);
-    }
-
-    for (auto &entry : nodeLinks) {
-        auto &inputs = entry.second.first;
-        std::sort(inputs.begin(), inputs.end());
-        inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
-
-        auto &outputs = entry.second.second;
-        std::sort(outputs.begin(), outputs.end());
-        outputs.erase(std::unique(outputs.begin(), outputs.end()), outputs.end());
-    }
+    for (const auto &node : data.nodes)
+        nodeNameByPos.emplace(node.second.pos, node.second.name);
 
     mapping.node_mapping(nodeLinks, data.mappingMode);
     auto routeCellsByPath = mapping.mapping_line(
@@ -1163,8 +1112,8 @@ void writeCellColor(std::ostream &out, CellFunction function, int phase)
 
 void writeQcaCell(std::ostream &out, const Cell &cell)
 {
-    const double x = static_cast<double>(cell.pos.first * 20U + 200U);
-    const double y = static_cast<double>(cell.pos.second * 20U + 200U);
+    const double x = cell.pos.first * 20.0 + 200.0;
+    const double y = cell.pos.second * 20.0 + 200.0;
     out << "[TYPE:QCADCell]\n";
     out << "[TYPE:QCADDesignObject]\n";
     out << "x=" << x << "\n";
@@ -1197,10 +1146,7 @@ void writeQcaCell(std::ostream &out, const Cell &cell)
         out << "x=" << x + offset[0] << "\n";
         out << "y=" << y + offset[1] << "\n";
         out << "diameter=5\n";
-        const std::streamsize oldPrecision = out.precision();
-        out << "charge=" << std::setprecision(std::numeric_limits<double>::max_digits10)
-            << charges[dotIndex] << "\n";
-        out.precision(oldPrecision);
+        out << "charge=" << charges[dotIndex] << "\n";
         out << "spin=0\n";
         out << "potential=0\n";
         out << "[#TYPE:CELL_DOT]\n";
@@ -1228,11 +1174,15 @@ void writeQcaCell(std::ostream &out, const Cell &cell)
 
 void writeQcaFile(const std::string &filename, const std::vector<Cell> &cells)
 {
+    if (cells.empty()) throw std::runtime_error("IFCN layout mapped to zero cells");
     std::ofstream out(filename);
     if (!out) {
         throw std::runtime_error("cannot write " + filename);
     }
 
+    // Six significant digits can merge adjacent cells or round away the
+    // +/-4.5 nm dot offsets in layouts with a large absolute origin.
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
     out << "[VERSION]\n";
     out << "qcadesigner_version=2.000000\n";
     out << "[#VERSION]\n";
@@ -1271,6 +1221,8 @@ void writeQcaFile(const std::string &filename, const std::vector<Cell> &cells)
         out << "[#TYPE:QCADLayer]\n";
     }
     out << "[#TYPE:DESIGN]\n";
+    out.close();
+    if (!out) throw std::runtime_error("cannot finish writing " + filename);
 }
 
 std::string replaceSuffix(const std::string &path, const std::string &suffix)
@@ -1282,15 +1234,30 @@ std::string replaceSuffix(const std::string &path, const std::string &suffix)
     return path.substr(0, dot) + suffix;
 }
 
+simon::QCADesign readQcaDesign(const std::string &qcaPath)
+{
+    simon::QCADesign design;
+    bool parsed;
+    try {
+        parsed = simon::parse_design(qcaPath, design);
+    } catch (const std::exception &error) {
+        // The parser throws on truncated records and returns false for an
+        // unreadable file. Include the affected input in both diagnostics.
+        throw std::runtime_error("cannot parse QCA design " + qcaPath + ": " + error.what());
+    }
+    if (!parsed) throw std::runtime_error("cannot parse QCA design " + qcaPath);
+    if (std::none_of(design.layers.begin(), design.layers.end(),
+                     [](const auto &layer) { return !layer.cells.empty(); }))
+        throw std::runtime_error("QCA design contains no cells: " + qcaPath);
+    return design;
+}
+
 void runEnergyAnalysis(const std::string &qcaPath,
                        const std::string &reportPath,
                        const std::string &waveformPath,
                        const EnergyRunOptions &runOptions)
 {
-    simon::QCADesign design;
-    if (!simon::parse_design(qcaPath, design)) {
-        throw std::runtime_error("cannot parse generated qca " + qcaPath);
-    }
+    auto design = readQcaDesign(qcaPath);
 
     simon::EnergyAnalysisOption option;
     option.time_step = runOptions.timeStep;
@@ -1382,7 +1349,7 @@ void runEnergyAnalysis(const std::string &qcaPath,
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        std::cerr << "usage: ifcn_energy_analysis <layout.ifcn> [output-prefix] "
+        std::cerr << "usage: ifcn_energy_analysis <layout.ifcn|design.qca> [output-prefix] "
                      "[--fast] [--time-step seconds] [--duration seconds] "
                      "[--clock-period seconds] [--input-period seconds] [--clock-slope seconds] "
                      "[--waveform] [--qca-only] [--io-contraction] [--vectors vectors.vt] "
@@ -1402,7 +1369,7 @@ int main(int argc, char **argv)
         parseEnergyOptions(argc, argv, optionStart, runOptions);
 
         const bool sourceIsQca = ifcnPath.size() >= 4 &&
-            ifcnPath.substr(ifcnPath.size() - 4) == ".qca";
+            lowerCopy(ifcnPath.substr(ifcnPath.size() - 4)) == ".qca";
         const std::string qcaPath = sourceIsQca ? ifcnPath : outputPrefix + "_energy_input.qca";
         const std::string reportPath = outputPrefix + "_energy.txt";
         const std::string waveformPath = outputPrefix + "_energy.rst";
@@ -1418,6 +1385,7 @@ int main(int argc, char **argv)
                 "--io-contraction and --probe-node apply only to IFCN input");
         }
         if (runOptions.qcaOnly) {
+            if (sourceIsQca) readQcaDesign(qcaPath);
             std::cout << "qca=" << qcaPath << '\n';
             return 0;
         }

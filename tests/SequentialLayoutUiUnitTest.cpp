@@ -7,6 +7,9 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -195,6 +198,24 @@ int main(int argc, char **argv)
         run(window, rtl, options, true);
         assert(metric(window, "State boundaries") == "1");
     }
+    const auto ascending = temp.filePath("ascending.v");
+    QFile asc(ascending);
+    assert(asc.open(QIODevice::WriteOnly));
+    asc.write("module asc(input clk, input [0:3] d, output reg q);\n"
+              "initial q = 1'b0; always @(posedge clk) q <= d[0] | q; endmodule\n");
+    asc.close();
+    options.method = LayoutMethod::RegisterCut;
+    run(window, ascending, options, true);
+    QFile savedReport(window.currentFilePath() + ".json");
+    assert(savedReport.open(QIODevice::ReadOnly));
+    const auto report = QJsonDocument::fromJson(savedReport.readAll()).object();
+    const auto manifest = report["state_manifest"].toObject();
+    const auto inputs = manifest["cut_dag"].toObject()["primary_inputs"].toArray();
+    assert(inputs.size() == 1 && inputs.first().toObject()["signal"] == "d[0]");
+    assert(inputs.first().toObject()["bit"].toInt(-1) == 0);
+    assert(manifest["state_boundaries"].toArray().first().toObject()["init"] == "0");
+    options.method = LayoutMethod::CyclicFeedback;
+
     // Two state pairs must both survive the RTL manifest and CLI handoff.
     const auto johnson = temp.filePath("johnson2_sync.v");
     assert(QFile::copy(fixtures.filePath("johnson2_sync.v"), johnson));

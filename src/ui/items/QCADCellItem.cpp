@@ -11,6 +11,17 @@
 #include "ui/mainwindow/MainWindow.h"
 
 namespace {
+std::shared_ptr<const QCACell> importedModel(const QCACell &cell)
+{
+    // QCADesigner stores dots in world coordinates. Normalize once on import
+    // so moving or pasting a cell only changes its center.
+    auto model = std::make_shared<QCACell>(cell);
+    for (auto &dot : model->dots) {
+        dot.x -= cell.x;
+        dot.y -= cell.y;
+    }
+    return model;
+}
 constexpr qreal kCellLabelOffsetX = 12.0;
 constexpr qreal kCellLabelOffsetY = -5.0;
 constexpr int kCellLabelPointSize = 7;
@@ -130,11 +141,7 @@ QDataStream &operator<<(QDataStream &out, const QCADCellItem &cellItem)
 QCADCellItem::QCADCellItem(CellType _qcaCellType) : myCellType(_qcaCellType)
 {
     nameLabel = nullptr;
-    // 初始化 dots
-    simon::x(dots[0]) =  4.5; simon::y(dots[0]) = -4.5;
-    simon::x(dots[1]) =  4.5; simon::y(dots[1]) =  4.5;
-    simon::x(dots[2]) = -4.5; simon::y(dots[2]) =  4.5;
-    simon::x(dots[3]) = -4.5; simon::y(dots[3]) = -4.5;
+    dots = simon::default_dot_offsets();
 
     // 设置逻辑类型
     switch (_qcaCellType) {
@@ -234,8 +241,10 @@ CellType QCADCellItem::getCellType() const {
         return CellType::NormalCell;
 }
 
-QCADCellItem::QCADCellItem(int mousePointX, int mousePointY, int layerIdx /*= 0*/, 
-    int clockIdx /*=0*/,CellType _qcaCellType, QString _name)
+QCADCellItem::QCADCellItem(double mousePointX, double mousePointY, int layerIdx,
+                           int clockIdx, CellType _qcaCellType, QString _name,
+                           std::shared_ptr<const QCACell> source)
+    : importedCell(std::move(source))
 {
     nameLabel = nullptr;
     myCellType = _qcaCellType;
@@ -244,15 +253,26 @@ QCADCellItem::QCADCellItem(int mousePointX, int mousePointY, int layerIdx /*= 0*
     simon::timezone(*this) = clockIdx; 
     simon::layer_index(*this) = layerIdx; 
 
-    /***********初始化dots位置,相对于cell位置*************/
-    simon::x(dots[0]) =  4.5;
-    simon::y(dots[0]) = -4.5;
-    simon::x(dots[1]) =  4.5;
-    simon::y(dots[1]) =  4.5;
-    simon::x(dots[2]) = -4.5;
-    simon::y(dots[2]) =  4.5;
-    simon::x(dots[3]) = -4.5;
-    simon::y(dots[3]) = -4.5;
+    setFlags(ItemIsSelectable | ItemIsFocusable);
+    setFlag(ItemSendsGeometryChanges);
+    setFlag(ItemUsesExtendedStyleOption);
+    if (importedCell) {
+        const auto &cell = *importedCell;
+        width = cell.width;
+        height = cell.height;
+        dot_diameter = cell.dot_diameter;
+        polarization = cell.polarization;
+        function = cell.function;
+        cellMode = cell.cellMode;
+        dots = cell.dots;
+        myCellType = getCellType();
+        simon::name(*this) = _name.toStdString();
+        if (myCellType == CellType::InputCell || myCellType == CellType::OutputCell)
+            IOName = _name;
+        createNameLabel(_name);
+        return;
+    }
+    dots = simon::default_dot_offsets();
 
     switch (myCellType)
     {
@@ -304,66 +324,24 @@ QCADCellItem::QCADCellItem(int mousePointX, int mousePointY, int layerIdx /*= 0*
             simon::cellMode(*this) = QCACellMode::NORMAL;
             break;
     }
-    //setPos(simon::x(*this), simon::y(*this));     //在scene层添加
-    setFlags(ItemIsSelectable | ItemIsFocusable);
-    setFlag(ItemSendsGeometryChanges);
-    setFlag(ItemUsesExtendedStyleOption);
 }
 
-QCADCellItem::QCADCellItem(const QCACell &cell) 
+QCADCellItem::QCADCellItem(const QCACell &cell)
+    : QCADCellItem(cell.x, cell.y, cell.layer_index, cell.timezone, CellType::NormalCell,
+                   QString::fromStdString(cell.name), importedModel(cell))
 {
-    nameLabel = nullptr;
-    simon::name(*this) = simon::name(cell);
-    simon::x(*this) = simon::x(cell);
-    simon::y(*this) = simon::y(cell);
-    simon::width(*this) = simon::width(cell);
-    simon::height(*this) = simon::height(cell);
-    simon::polarization(*this) = simon::polarization(cell);
-    simon::function(*this) = simon::function(cell);
-    simon::timezone(*this) = simon::timezone(cell);
-    simon::layer_index(*this) = simon::layer_index(cell);
-    //simon::extrinsics(*this) = simon::extrinsics(cell);
-    simon::cellMode(*this) = simon::cellMode(cell);
-
-
-    simon::x(dots[0]) =  cell.dots[0].x - cell.x;
-    simon::y(dots[0]) =  cell.dots[0].y - cell.y;
-    simon::x(dots[1]) =  cell.dots[1].x - cell.x;
-    simon::y(dots[1]) =  cell.dots[1].y - cell.y;
-    simon::x(dots[2]) =  cell.dots[2].x - cell.x;
-    simon::y(dots[2]) =  cell.dots[2].y - cell.y;
-    simon::x(dots[3]) =  cell.dots[3].x - cell.x;
-    simon::y(dots[3]) =  cell.dots[3].y - cell.y;
-
-    for(int i = 0; i < 4; ++i)
-    {
-        simon::diameter(dots[i]) = simon::diameter(simon::dots(cell)[i]);
-        simon::charge(dots[i]) = simon::charge(simon::dots(cell)[i]);
-        simon::spin(dots[i]) = simon::spin(simon::dots(cell)[i]);
-        simon::potential(dots[i]) = simon::potential(simon::dots(cell)[i]);
-    }
-
-    setFlags(ItemIsSelectable | ItemIsFocusable);
-    setFlag(ItemSendsGeometryChanges);
-    setFlag(ItemUsesExtendedStyleOption);
-
-    myCellType = getCellType();
-    const QString copiedName = QString::fromStdString(simon::name(*this));
-    if (myCellType == CellType::InputCell || myCellType == CellType::OutputCell)
-        IOName = copiedName;
-    if (!copiedName.isEmpty() &&
-        (simon::function(*this) == FCNCellFunction::INPUT ||
-         simon::function(*this) == FCNCellFunction::OUTPUT ||
-         simon::function(*this) == FCNCellFunction::FIXED)) {
-        createNameLabel(copiedName);
-    }
 }
-
 
 QRectF QCADCellItem::boundingRect() const 
 {
-    // return QRectF(-width/2, -height/2, width, height);
-    return QRectF(-10, -10, 20, 20);
+    QRectF bounds(-width / 2, -height / 2, width, height);
+    if (importedCell) {
+        for (const auto &dot : dots) {
+            const double r = dot.diameter / 2;
+            bounds = bounds.united(QRectF(dot.x - r, dot.y - r, dot.diameter, dot.diameter));
+        }
+    }
+    return bounds.adjusted(-1, -1, 1, 1);
 }
 
 void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
@@ -395,13 +373,13 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 
     if (lod < 0.45) {
         painter->setBrush(color);
-        painter->drawRect(-width / 2, -height / 2, width, height);
+        painter->drawRect(QRectF(-width / 2, -height / 2, width, height));
         return;
     }
 
     if (lod < 0.8) {
         painter->setBrush(color);
-        painter->drawRect(-width / 2, -height / 2, width, height);
+        painter->drawRect(QRectF(-width / 2, -height / 2, width, height));
         if (isCrossover) {
             painter->drawLine(QPointF(-width / 2, -height / 2), QPointF(width / 2, height / 2));
             painter->drawLine(QPointF(-width / 2, height / 2), QPointF(width / 2, -height / 2));
@@ -423,13 +401,10 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 }
 
 void QCADCellItem::drawNormalCell(QPainter* painter, QColor _color){
-    double dot_radius = simon::diameter(dots[0])/2;
     painter->setBrush(QColor(_color));
-    painter->drawRect(-width/2, -height/2, width, height);
-    painter->drawEllipse(QPointF(simon::x(dots[0]), simon::y(dots[0])), dot_radius, dot_radius);
-    painter->drawEllipse(QPointF(simon::x(dots[1]), simon::y(dots[1])), dot_radius, dot_radius);
-    painter->drawEllipse(QPointF(simon::x(dots[2]), simon::y(dots[2])), dot_radius, dot_radius);
-    painter->drawEllipse(QPointF(simon::x(dots[3]), simon::y(dots[3])), dot_radius, dot_radius);
+    painter->drawRect(QRectF(-width / 2, -height / 2, width, height));
+    for (const auto &dot : dots)
+        painter->drawEllipse(QPointF(dot.x, dot.y), dot.diameter / 2, dot.diameter / 2);
 }
 
 void QCADCellItem::drawFixedCell(QPainter *painter, const QRectF &body, CellType type,
@@ -462,13 +437,13 @@ void QCADCellItem::drawFixedCell(QPainter *painter, const QRectF &body, CellType
 
 void QCADCellItem::drawHoleCell(QPainter* painter, QColor _color){
     painter->setBrush(QBrush(QColor(_color)));
-    painter->drawRect(-width/2, -height/2, width, height);
+    painter->drawRect(QRectF(-width / 2, -height / 2, width, height));
     painter->drawEllipse(QPointF(0, 0) , width/2, height/2);
 }
 
 void QCADCellItem::drawCrossoverCell(QPainter* painter, QColor _color){
     painter->setBrush(QBrush(_color));
-    painter->drawRect(-width/2, -height/2, width, height);
+    painter->drawRect(QRectF(-width / 2, -height / 2, width, height));
     painter->drawLine(QPointF(simon::x(dots[0]), simon::y(dots[0])), QPointF(simon::x(dots[2]), simon::y(dots[2])));
     painter->drawLine(QPointF(simon::x(dots[1]), simon::y(dots[1])), QPointF(simon::x(dots[3]), simon::y(dots[3])));
 }

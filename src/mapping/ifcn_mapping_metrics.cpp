@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -11,43 +10,20 @@
 #include <set>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 #include <mapping/mapping.h>
+#include <mapping/io/ifcnGeometry.h>
 #include <mapping/io/ifcnMappingMetadata.h>
 
 namespace {
 
 using fcngraph::Mapping;
 using fcngraph::MappingMode;
-using fcngraph::MappingPositionHash;
 using fcngraph::IfcnMappingModeResolver;
 using fcngraph::position;
 
-struct NodeInfo {
-    std::string type;
-    position pos{0, 0};
-};
-
-bool parsePosition(const std::string &xText, const std::string &yText, position &pos)
-{
-    const long long x = std::stoll(xText);
-    const long long y = std::stoll(yText);
-    if (x < 0 || y < 0) {
-        return false;
-    }
-    pos = {static_cast<unsigned int>(x), static_cast<unsigned int>(y)};
-    return true;
-}
-
-std::string lowerCopy(std::string value)
-{
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using NodeInfo = fcngraph::IfcnObservationNode;
 
 } // namespace
 
@@ -89,12 +65,6 @@ int main(int argc, char **argv)
     std::string line;
     std::string section;
 
-    const std::regex nodePattern(
-        R"(^\s*(\d+)\s*,\s*[^,]+\s*,\s*([^,]+)\s*,\s*\((-?\d+),(-?\d+)\)\s*;)");
-    // Never match a whole multi-thousand-tile path with .* . libstdc++'s
-    // recursive regex engine can exhaust the desktop process stack.
-    const std::regex routePattern(R"(^\s*\((\d+),(\d+)\)\s*:)");
-    const std::regex coordPattern(R"(\((-?\d+),(-?\d+)\))");
     const std::regex mappingModePattern(
         R"(^\s*#\s*mapping\s+mode\s*:\s*(.*?)\s*$)",
         std::regex::icase);
@@ -160,27 +130,16 @@ int main(int argc, char **argv)
             continue;
         }
 
-        std::smatch match;
-        if (section == "nodes" && std::regex_search(line, match, nodePattern)) {
-            position pos;
-            if (parsePosition(match[3].str(), match[4].str(), pos)) {
-                nodes[std::stoi(match[1])] = {lowerCopy(match[2].str()), pos};
-            }
-        } else if (section == "paths" && std::regex_search(line, match, routePattern)) {
+        const auto first = line.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos || line[first] == '#') continue;
+        if (section == "nodes") {
+            auto [id, node] = fcngraph::IfcnGeometryLine(line).node();
+            if (!nodes.emplace(id, std::move(node)).second)
+                throw std::runtime_error("duplicate IFCN node " + std::to_string(id));
+        } else if (section == "paths") {
             std::vector<position> path;
-            const auto end = line.find(';', match.length());
-            if (end == std::string::npos)
-                throw std::runtime_error("unterminated IFCN route");
-            for (auto it = std::sregex_iterator(match[0].second, line.cbegin() + end, coordPattern);
-                 it != std::sregex_iterator();
-                 ++it) {
-                position pos;
-                if (parsePosition((*it)[1].str(), (*it)[2].str(), pos)) {
-                    path.push_back(pos);
-                }
-            }
-            const auto routeKey =
-                std::make_pair(std::stoi(match[1]), std::stoi(match[2]));
+            const auto routeKey = fcngraph::IfcnGeometryLine(line).route(
+                [&](position tile) { path.push_back(tile); });
             if (routes.find(routeKey) != routes.end()) {
                 throw std::runtime_error(
                     "duplicate IFCN route " + std::to_string(routeKey.first) +
@@ -214,53 +173,14 @@ int main(int argc, char **argv)
     std::vector<unsigned int> routeIterationDistances;
     routePaths.reserve(routes.size());
     routeIterationDistances.reserve(routes.size());
-    for (const auto &route : routes) {
-        if (route.second.size() >= 2) {
-            routePaths.push_back(route.second);
-            routeIterationDistances.push_back(
-                iterationDistances.at(route.first));
-        }
-    }
-
-    std::map<std::pair<position, std::string>, std::pair<std::vector<position>, std::vector<position>>> nodeLinks;
-    for (const auto &node : nodes) {
-        nodeLinks.try_emplace({node.second.pos, node.second.type},
-                              std::make_pair(std::vector<position>{}, std::vector<position>{}));
-    }
-
-    for (const auto &route : routes) {
-        const auto &key = route.first;
-        const auto &path = route.second;
-        if (path.size() < 2 || !nodes.count(key.first) || !nodes.count(key.second)) {
-            continue;
-        }
-
-        const NodeInfo &source = nodes[key.first];
-        const NodeInfo &sink = nodes[key.second];
-        nodeLinks[{source.pos, source.type}].second.push_back(path[1]);
-        auto &sinkInputs = nodeLinks[{sink.pos, sink.type}].first;
-        const position sinkPort = path[path.size() - 2];
-        if (std::find(sinkInputs.begin(), sinkInputs.end(), sinkPort) != sinkInputs.end()) {
-            throw std::runtime_error(
-                "multiple fanins share one physical input port at sink node " +
-                std::to_string(key.second));
-        }
-        sinkInputs.push_back(sinkPort);
-    }
-
-    for (auto &entry : nodeLinks) {
-        auto &inputs = entry.second.first;
-        std::sort(inputs.begin(), inputs.end());
-        inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
-
-        auto &outputs = entry.second.second;
-        std::sort(outputs.begin(), outputs.end());
-        outputs.erase(std::unique(outputs.begin(), outputs.end()), outputs.end());
+    auto nodeLinks = fcngraph::ifcnNodeLinks(nodes, routes);
+    for (auto &route : routes) {
+        routePaths.push_back(std::move(route.second));
+        routeIterationDistances.push_back(iterationDistances.at(route.first));
     }
 
     mapping.node_mapping(nodeLinks, mappingMode);
-    auto routeCellsByPath = mapping.mapping_line(
-        routePaths, mappingMode, routeIterationDistances);
+    mapping.mapRoutes(routePaths, mappingMode, routeIterationDistances);
     std::string crossoverError;
     if (!mapping.validate_crossovers(&crossoverError)) {
         std::cerr << "invalid crossover mapping: " << crossoverError << '\n';
@@ -268,21 +188,21 @@ int main(int argc, char **argv)
     }
     // A cell count is not a valid result when routes disconnect or different
     // sources share a physical site, including in combinational mode.
-    auto physicalSites = mapping.physicalCellSites(routePaths, mappingMode);
+    std::size_t cellCount;
     double ioContractionSeconds = 0.0;
-    if (contractIoPorts) {
+    const auto &crossCellsByPath = mapping.crossline_list;
+    if (!contractIoPorts) {
+        cellCount = mapping.physicalCellCount(routePaths, mappingMode);
+    } else {
+        auto physicalSites = mapping.physicalCellSites(routePaths, mappingMode);
+        auto routeCellsByPath = mapping.deviatemapping_list;
         const auto contractionStart = std::chrono::steady_clock::now();
         mapping.contract_io_ports(nodeLinks, routeCellsByPath);
         const auto contractionEnd = std::chrono::steady_clock::now();
         ioContractionSeconds =
             std::chrono::duration<double>(contractionEnd - contractionStart).count();
-    }
-    const auto crossCellsByPath = mapping.crossline_list;
-    const auto nodeCellsByType = mapping.nodecell_list;
-
-    // Optional contraction removes XY sites after the topology has passed
-    // DRC. Count exactly the same retained layer sites as the QCA exporter.
-    if (contractIoPorts) {
+        const auto &nodeCellsByType = mapping.nodecell_list;
+        // Count the same retained layer sites as the QCA exporter.
         std::set<position> retained;
         for (const auto &bucket : nodeCellsByType) {
             retained.insert(bucket.second.begin(), bucket.second.end());
@@ -298,10 +218,11 @@ int main(int argc, char **argv)
             if (retained.count(site->xy) == 0) site = physicalSites.erase(site);
             else ++site;
         }
+        cellCount = physicalSites.size();
     }
     std::size_t crossCount = 0;
     for (const auto &route : crossCellsByPath) crossCount += route.second.size();
-    const std::size_t cellCount = physicalSites.size();
+    if (cellCount == 0) throw std::runtime_error("IFCN layout mapped to zero cells");
     std::cout << cellCount << ' ' << crossCount;
     if (printTiming) {
         std::cout << ' ' << std::fixed << std::setprecision(9) << ioContractionSeconds;

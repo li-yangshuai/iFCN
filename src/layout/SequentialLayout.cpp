@@ -231,11 +231,19 @@ void SequentialLayout::route(const QString &input, const QStringList &boundaries
 void SequentialLayout::publish()
 {
     const auto layout = readFile(working.filePath("layout.ifcn"));
-    const auto json = readFile(working.filePath("layout.ifcn.json"));
-    const auto report = QJsonDocument::fromJson(json).object();
+    auto json = readFile(working.filePath("layout.ifcn.json"));
+    auto report = QJsonDocument::fromJson(json).object();
     if (layout.isEmpty() || report["mapping_mode"].toString() != "sequential" ||
         !report["tile_phase_drc"].toBool() || report["initiation_interval"].toInt() <= 0)
         return emit failed(tr("The solver did not return a validated sequential layout."));
+
+    // The solver sees compact D:Q names only. Retain the RTL bit mapping and
+    // initial state in the saved report before the job directory is removed.
+    const auto statePath = working.filePath("state.json");
+    if (QFileInfo::exists(statePath)) {
+        report["state_manifest"] = QJsonDocument::fromJson(readFile(statePath)).object();
+        json = QJsonDocument(report).toJson();
+    }
 
     const auto path = outputBase + ".ifcn";
     if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !save(path + ".json", json) || !save(path, layout))

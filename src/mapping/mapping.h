@@ -99,6 +99,11 @@ namespace fcngraph{
             std::vector<std::vector<position>>& _example,
             MappingMode mode = MappingMode::Combinational,
             const std::vector<unsigned int>& iterationDistances = {});
+        // Build the same mapping without copying all wire segments to the caller.
+        void mapRoutes(std::vector<std::vector<position>>& routes, MappingMode mode,
+                       const std::vector<unsigned int>& iterationDistances);
+        std::size_t physicalCellCount(
+            const std::vector<std::vector<position>>& coarseRoutes, MappingMode mode) const;
         // Reconstruct one directed, 4-neighbour physical-cell path for every
         // coarse route passed to mapping_line().  This is a geometry/export
         // view; sequential clock constraints remain on the ordered coarse
@@ -158,6 +163,9 @@ namespace fcngraph{
         {{2, 5}, {1, 5}, {1, 6}, {1, 7}, {1, 8}, {2, 8}}};
         
     private:
+        std::size_t collectPhysicalRoutes(
+            const std::vector<std::vector<position>>& coarseRoutes, MappingMode mode,
+            std::vector<std::vector<PhysicalCellSite>>* output) const;
         std::vector<std::vector<position>> routepos_list;//作为mapping的输入
         std::map<std::pair<position, position>, std::vector<std::pair<position, std::string>>> deviate_list;
         struct DeviateLookupEntry

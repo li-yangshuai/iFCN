@@ -7,6 +7,7 @@
 #include "config.h"
 #include <QSet>
 #include <QHash>
+#include <QSharedData>
 #include <functional>
 #include "ui/items/QCADCellItem.h"
 #include "ui/items/QCATile.h"
@@ -24,6 +25,14 @@ public:
     static constexpr int FastClockRole = 0x1003;
     static constexpr int DisplacedLabelRole = 0x1004;
 
+    // Only pasted off-grid or imported cells need more than the mapped grid
+    // record. Share this data between the clipboard, layers and undo history.
+    struct CellDetails : QSharedData {
+        QPointF offset;
+        QRectF localBounds;
+        std::shared_ptr<const simon::QCACell> importedCell;
+    };
+
     struct FastCellRecord {
         int x = 0;
         int y = 0;
@@ -31,6 +40,13 @@ public:
         int phase = 0;
         CellType type = CellType::NormalCell;
         QString name;
+        QSharedDataPointer<CellDetails> details{};
+
+        static FastCellRecord fromItem(const QCADCellItem &item, QPointF center, int layer);
+        QPointF center() const {
+            return details ? QPointF(x, y) + details->offset : QPointF(x, y);
+        }
+        QCADCellItem *createItem() const;
     };
 
     struct ClockRegionRecord {
@@ -60,6 +76,7 @@ public:
 
     using QGraphicsScene::addItem;
     void addItem(QCADClockScheme *clock);
+    int countClockSchemePhaseChanges(const int phases[4][4]);
     bool placeClockScheme(const int phases[4][4]);
     QRectF clockZoneRectAt(const QPointF &pos) const;
     qca_tile::Declarations declaredTiles;
@@ -100,6 +117,7 @@ public:
     void notifyClockRegionsChanged();
     void beginFastRenderBuild(int layerCount);
     bool addFastCell(int x, int y, int layer, int phase, CellType type, const QString &name = QString());
+    bool addFastCell(const FastCellRecord &record);
     // Takes ownership of the newly created item, including on a rejected placement.
     bool insertFastCell(QCADCellItem *cell, int layer);
     void addFastClock(int x, int y, int phase);
@@ -175,7 +193,8 @@ private:
     void applyClockPhase(const ClockHit &clock, int phase);
     void deleteClockScheme(const ClockHit &clock);
     struct ZoneEdit { int cells = 0; int changed = 0; };
-    ZoneEdit visitZoneCells(const QRectF &region, const std::function<int(QPointF)> &phaseAt = {});
+    ZoneEdit visitZoneCells(const QRectF &region, const std::function<int(QPointF)> &phaseAt = {},
+                            bool apply = true);
     void commitEdit();
     void updateFastBounds();
     int normalizedCellPhase(int phase) const;

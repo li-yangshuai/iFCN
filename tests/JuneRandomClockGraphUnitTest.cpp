@@ -80,7 +80,6 @@ bool validateSourceAwareCrossings(
         }
     }
 
-    std::set<std::pair<unsigned int, unsigned int>> crossedPairs;
     for (const auto &entry : uses) {
         if (entry.second.size() <= 1) {
             continue;
@@ -97,11 +96,6 @@ bool validateSourceAwareCrossings(
         const bool secondV = second->second == std::set<Orientation>{Orientation::Vertical};
         if (!((firstH && secondV) || (firstV && secondH))) {
             error = "different sources overlap without a single straight H/V crossing";
-            return false;
-        }
-        const auto pair = std::minmax(first->first, second->first);
-        if (!crossedPairs.insert(pair).second) {
-            error = "the same source-tree pair crosses more than once";
             return false;
         }
     }

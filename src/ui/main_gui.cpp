@@ -18,7 +18,13 @@
 #include <QtGlobal>
 #include <cmath>
 #include <cstdio>
+#ifdef Q_OS_WIN
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 #include <stdexcept>
+#include "ui/chatfcn/ChatModel.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/mainwindow/DesignFile.h"
@@ -194,6 +200,7 @@ void captureRequestedView(QApplication &app, TabbedMainWindow &mainWindow)
                 throw std::runtime_error("Layout views require an .ifcn or .qca file");
             }
             editor = mainWindow.openFileInNewTab(inputInfo.absoluteFilePath());
+            if (!editor) throw std::runtime_error("Could not open screenshot layout");
             bool hasCells = false;
             for (const auto &layer : editor->layers) hasCells = hasCells || !layer.isEmpty();
             for (const auto &layer : editor->scene->fastCellsByLayer()) hasCells = hasCells || !layer.isEmpty();
@@ -355,7 +362,24 @@ int main(int argc,char *argv[])
         }
     }
     if (captureViewRequested) qputenv("IFCN_NONINTERACTIVE", QByteArrayLiteral("1"));
-    TabbedMainWindow mainWindow;
+    const bool readKey = app.arguments().contains("--chatfcn-key-stdin");
+    const bool showChat = readKey || app.arguments().contains("--chatfcn");
+    if (readKey) {
+        // Require an explicit destination for a piped credential. Never use
+        // a service restored from another session for this purpose.
+#ifdef Q_OS_WIN
+        if (_isatty(_fileno(stdin))) return 2;
+#else
+        if (isatty(fileno(stdin))) return 2;
+#endif
+        const auto endpoint = qEnvironmentVariable("IFCN_CHATFCN_ENDPOINT").trimmed();
+        QFile input;
+        if (endpoint.isEmpty() || !input.open(stdin, QIODevice::ReadOnly)) return 2;
+        const auto key = input.readLine(4098);
+        if (key.size() > 4096 || !chatfcn::ChatModel::setSessionKey(endpoint, key.trimmed())) return 2;
+    }
+    TabbedMainWindow mainWindow(showChat ? TabbedMainWindow::InitialPage::FCN
+                                        : TabbedMainWindow::InitialPage::Home);
     if (captureViewRequested) {
         for (MainWindow *editor : mainWindow.findChildren<MainWindow *>()) editor->disableStartupRestore();
         mainWindow.resize(1600, 900);
@@ -420,6 +444,12 @@ int main(int argc,char *argv[])
     if (!automaticExportRequested && !automaticGraphRenderRequested) {
         for (const QString &inputPath : inputPaths) {
             mainWindow.openFileInNewTab(inputPath);
+        }
+        if (showChat) {
+            auto *pages = qobject_cast<QStackedWidget *>(mainWindow.centralWidget());
+            auto *editor = pages ? pages->currentWidget() : nullptr;
+            if (auto *chat = editor ? editor->findChild<QAction *>("panel_chatfcn") : nullptr)
+                chat->setChecked(true);
         }
     }
 

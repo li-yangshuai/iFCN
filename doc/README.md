@@ -2,7 +2,7 @@
 
 Use **File → Open** to load a layout from [results](../results/). Try [XOR2](../results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn) or [Toggle FF](../results/Sequential/01-Register-Cut/RTL/toggle_ff/Register-Cut__RTL__toggle_ff.ifcn).
 
-The Start page lets you choose **FCN** or **MolFCN**. Each project opens in a separate tab. Use **File → Start Page** or **Ctrl+Alt+Home** to return. Under MolFCN, choose **New MolFCN Design** for the SIM(7) library or **2×2 Switch** for a populated circuit.
+The Start page lets you choose **FCN** or **MolFCN**. Each project opens in a separate tab. Use **File → Start Page** or **Ctrl+Alt+Home** to return. In the development build, under MolFCN choose **New MolFCN Design** for the SIM(7) library, **2×2 Switch** for a populated circuit, or **32-lane FPGA** for the fixed array.
 
 Use **Edit → Preferences → Appearance → Tile library font size** to adjust the text inside the QCA and MolFCN **Tiles** panels. The default is 10 px at 100% window zoom. **Apply** saves the new size, and **Restore Defaults** resets it when applied.
 
@@ -32,7 +32,7 @@ Opening a saved layout by itself shows the recorded routing. Run **Place & Route
 
 **Clock Zones** shows or hides the background. Use its arrow to paint zones or apply a scheme across the canvas. Esc ends painting. Right-click a zone to change its phase across all layers, or right-click empty space to create one. **Unassigned** and **Delete Clock Zone** preserve cell phases.
 
-Changing the whole scheme preserves existing cell phases. Choose **Sync Cell Phases to Zones** to update them in one undoable step.
+When a scheme differs from existing cell phases, choose **Sync Phases** to update cells on all layers or **Keep Phases** to apply only the scheme. **Cancel** leaves the design unchanged. One undo restores the previous scheme and phases. You can also use **Sync Cell Phases to Zones** later.
 
 For a regular clock, **Layout Info → Clock matrix** shows the size of the pattern saved in the `.ifcn` file. The `periodic_hex_2bit_row_major` encoding stores one complete 3×3 or 4×4 matrix in `tile(0,0)`. Each byte represents one row, with the first column in the low two bits. For a period of size `N`, tile `(x,y)` uses `matrix[y % N][x % N]`. The matrix already includes the crop and pattern offsets. A four-phase 2DDWave layout starting at phase zero uses `0xe4394e93`.
 
@@ -50,7 +50,7 @@ Choose **Bistable** or **Coherence** and press Ctrl+Enter. The solver takes a sn
 
 Under **Place & Route → Combinational**, choose **2DDWave-LGD** (Layered Graph Drawing) for smaller circuits. It removes spare rows and columns while keeping primary inputs in the same launch cycle.
 
-For larger scalar netlists, choose **2DDWave-LGD Large**. Try [c432.v](../benchmarks/ISCAS85/c432.v). iFCN plans tracks and ports, then checks the routed layout and maps it to QCA cells. **Layout Info → Repeat crossings** counts additional crossings between the same pair of sources. The total appears under **Cross**. Layouts above the interactive cell limit open in gate preview. Use the wheel to inspect gates and **Fit** to return to the full layout.
+For larger scalar netlists, choose **2DDWave-LGD Large**. Try [c432.v](../benchmarks/ISCAS85/c432.v). iFCN checks and opens the initial layout before any search. Choose **Area first**, **Crossings first** or **Balanced** in **Layout Info** and click **Optimize** to run a background search. Select **GPU** for additional CUDA trial packing or **CPU** for the base search. **Auto** tries CUDA from 256 parsed nodes and can fall back to CPU. **Balanced** limits area relative to the CPU Area first result. Increase the allowance from 0% up to 100% to permit extra tiles. Each allowance is saved separately. Click **Show** to reopen the initial layout or a saved result without repeating the search. With the sidebar folded, use **Place & Route → Optimization goal**. Layouts above the interactive cell limit open in gate preview. Use the wheel to inspect gates and **Fit** to return to the full layout.
 
 Both LGD methods require synchronized inputs. Older [LGD Max layouts](../results/Combinational/04-Fixed-2DDWave-Max-Compaction/) still open with their original algorithm name. If **Layout Info → Input sync** reads **Misaligned**, inspect the geometry only. To regenerate a synchronized layout, open the source Verilog and run LGD or Large.
 
@@ -96,7 +96,9 @@ After the task finishes, choose **Quit iFCN** from the tray menu to exit. iFCN p
 
 ## Help and updates
 
-In **Help → Research Timeline…**, select a method to see the authors, contribution, paper and available source code. Use the SCERPA entries to copy citations for [Ardesi et al., TCAD 2020](https://doi.org/10.1109/TCAD.2019.2960360), [Ardesi et al., TVLSI 2021](https://doi.org/10.1109/TVLSI.2020.3045198) and the [DB17 model, Electronics 2022](https://doi.org/10.3390/electronics11020276).
+In **Help → Research Timeline…**, choose **QCA** or **Molecular FCN**. Each tab sorts papers by first publication date, newest first. Scan the keywords and select a method to view the paper’s title, authors, journal and publication details. Follow the DOI or journal link to the paper, or open the source code where available. Use **Copy citation** for a plain-text reference or **Copy BibTeX** for a `.bib` file.
+
+The **Molecular FCN** tab includes the SCERPA papers by [Ardesi et al., TCAD 2020](https://doi.org/10.1109/TCAD.2019.2960360) and [Ardesi et al., TVLSI 2021](https://doi.org/10.1109/TVLSI.2020.3045198), along with the [DB17 model, Electronics 2022](https://doi.org/10.3390/electronics11020276).
 
 By default, iFCN checks GitHub for stable releases at startup at most once in 24 hours. A newer release opens a notification and lets you decide when to download it. Disable this check in **Edit → Preferences… → Updates** or check on demand with **Help → Check for Updates…**.
 
@@ -110,4 +112,4 @@ Open **Help → Contact Us** to draft a GitHub issue. To send a private message,
 | Layout | [XOR2 logic](images/xor2-logic.png) · [XOR2 cells and connections](images/xor2-layout.png) |
 | Simulation | [Input vectors](images/xor2-vectors.png) · [Waveforms and cursors](images/xor2-waveform.png) |
 | Power analysis | [Energy and average power](images/xor2-energy.png) |
-| Research Timeline | [Authors, contributions and citations](images/research-timeline.png) |
+| Research Timeline | [QCA references](images/research-timeline.png) · [Molecular FCN references](images/molecular-research-timeline.png) |

@@ -14,6 +14,8 @@ struct CellLevelIoCell {
     int phase = 0;
     CellType type = CellType::NormalCell;
     QString name;
+    // Opaque caller index for retaining physical properties through compaction.
+    int sourceIndex = -1;
 };
 
 struct CellLevelIoContractionStats {

@@ -60,7 +60,7 @@ public:
         MainWindow(QWidget *parent = 0);
         ~MainWindow();
 
-        void loadFile(const QString &fileName,
+        bool loadFile(const QString &fileName,
                       bool showStatusMessages = true);    //加载.qca文件
         bool mapIfcnFile(const QString &fileName,
                          bool showStatusMessage = true); //加载.ifcn并映射
@@ -131,7 +131,7 @@ private:
         EnergySettings energySettings;
         QString writeVerilogSourceRunFile(QString *errorMessage) const;
         bool saveVerilogSource(bool saveAs);
-        bool saveLayout();
+        bool saveLayout(bool saveAs = false);
         QWidget* createCellWidget(const QString &text, CellType type, const QString &hint);
         void createTilePage();
         void updateTileTool();
@@ -142,6 +142,7 @@ private:
         QCheckBox *tilePins = nullptr;
         int tileTurns = 0;
         QAbstractButton* createClockSchemeWidget(const QString &text, const QString &image);
+        int previousClockButtonId = -1;
         void setEditMode(EditMode mode);
         void setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows);
         qulonglong currentSceneCellCount() const;
@@ -219,6 +220,10 @@ private:
         void createMenus();
         void createToolBars();
         void createAppearanceControls();
+        void toggleChat(bool visible);
+        QAction *chatAction = nullptr;
+        QDockWidget *chatDock = nullptr;
+        int chatWidth = 0;
         void adaptWorkspace(bool refreshStyle = false);
         void requestInspectorFit();
         void fitInspector();
@@ -363,6 +368,8 @@ private:
 
         /********初始化数据********/
         QString curFile;    //文件名存储
+        QByteArray verilogFileDigest;
+        QByteArray layoutFileDigest;
         bool ioContractionRequiresSaveAs = false;
         QString ioContractionSourceFilePath;
         QVector<QString> inputname;
@@ -373,12 +380,13 @@ private:
         QVector<QSet<quint64>> batchOccupiedByLayer;
 
         struct SnapshotCell {
-            int x = 0;
-            int y = 0;
+            double x = 0;
+            double y = 0;
             int layer = 0;
             int phase = 0;
             CellType type = CellType::NormalCell;
             QString name;
+            std::shared_ptr<const simon::QCACell> importedCell;
         };
 
         struct DesignSnapshot {
@@ -400,6 +408,7 @@ private:
         bool ioContractionOriginalDirty = false;
         bool preserveIoContractionPreviewOnSetCurrentFile = false;
         QString ioContractionOriginalFilePath;
+        QByteArray ioContractionOriginalDigest;
         QVector<QVector<QCADScene::FastCellRecord>> ioContractionOriginalFastCells;
         QVector<QCADScene::ClockRegionRecord> ioContractionOriginalClockRegions;
         DesignSnapshot ioContractionOriginalSnapshot;
@@ -525,6 +534,8 @@ private slots:
 
 signals:
         void designEdited();
+        // Clear document-scoped assistant state only when a new design is loaded.
+        void documentReplaced();
         void savedname(QString fileName);
         void savedinputname(QVector<QString> inputname);
 

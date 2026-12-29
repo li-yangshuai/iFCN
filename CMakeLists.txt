@@ -9,6 +9,17 @@ option(IFCN_BUILD_TESTS "Build iFCN regression tests" ON)
 option(IFCN_BUILD_ANALYSIS_OUTPUT_TEST "Build the analysis output check without the full test suite" OFF)
 option(IFCN_BUILD_TOOLS "Build headless layout, simulation, and diagnostic tools" ON)
 
+option(IFCN_LARGE_CUDA "Build the optional CUDA trial packer for Large 2DDWave" OFF)
+if(IFCN_LARGE_CUDA)
+    if(CMAKE_VERSION VERSION_LESS 3.18)
+        message(FATAL_ERROR "IFCN_LARGE_CUDA requires CMake 3.18 or newer")
+    endif()
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES 80)
+    endif()
+    enable_language(CUDA)
+endif()
+
 # Set paths
 set(EXECUTABLE_OUTPUT_PATH ${PROJECT_BINARY_DIR})
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
@@ -19,8 +30,7 @@ endif()
 # Qt, Boost, and Graphviz are discovered from the selected toolchain, including
 # Windows builds outside the default MSYS2 installation directory.
 if (UNIX)
-    add_compile_options(-W -Wall -Wextra)
-    add_compile_options(-w)  # Disable all warnings for GCC/Clang
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-W;-Wall;-Wextra;-w>")
 endif()
 
 # Boost

@@ -1,6 +1,7 @@
 #include "waveformwindow.h"
 #include "plotWidget.h"
 #include "ui/UiScale.h"
+#include "ui/mainwindow/DesignFile.h"
 
 #include <QAction>
 #include <QComboBox>
@@ -658,7 +659,10 @@ void WaveformWindow::chooseExport(bool snapshot)
                                : tr("PNG image (*.png);;SVG image (*.svg)"), &filter);
     if (path.isEmpty()) return;
     const auto extension = filter.section("*.",1).section(')',0,0);
-    if (!path.endsWith("."+extension, Qt::CaseInsensitive)) path += "."+extension;
+    if (!path.endsWith("."+extension, Qt::CaseInsensitive)) {
+        path += "." + extension;
+        if (!DesignFile::confirmReplacement(this, path)) return;
+    }
     bool ok = false;
     if (snapshot && extension == "pdf") {
         QPdfWriter pdf(path);

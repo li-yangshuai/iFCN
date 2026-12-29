@@ -629,6 +629,12 @@ add_test(
 set_tests_properties(physical_benchmark_rejects_missing_design
                      PROPERTIES WILL_FAIL TRUE)
 
+add_test(NAME physical_benchmark_rejects_empty_design
+    COMMAND $<TARGET_FILE:ifcn_physical_benchmark>
+            "${IFCN_RUNTIME_FIXTURE_DIR}/empty.qca" --model bistable --samples 128 --repetitions 1)
+set_tests_properties(physical_benchmark_rejects_empty_design
+                     PROPERTIES WILL_FAIL TRUE)
+
 add_test(NAME physical_benchmark_selective_reuse
     COMMAND $<TARGET_FILE:ifcn_physical_benchmark>
             "${IFCN_RUNTIME_FIXTURE_DIR}/io_no_change.qca"
@@ -742,10 +748,21 @@ add_test(NAME clock_background_regression COMMAND clock_background_tests
 set_tests_properties(clock_background_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 40)
 
 if(IFCN_BUILD_LAYOUT_BINDINGS)
+    add_test(NAME large_2ddwave_objectives
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/src/layout/backend/tests/test_large_2ddwave.py")
+    set_tests_properties(large_2ddwave_objectives PROPERTIES TIMEOUT 60 ENVIRONMENT
+        "IFCN_LAYOUT_BINDINGS_DIR=$<TARGET_FILE_DIR:iFCN_Lab>;IFCN_MAPPING_METRICS_EXE=$<TARGET_FILE:ifcn_mapping_metrics>")
     add_executable(large_2ddwave_ui_tests Large2DDWaveUiTest.cpp)
     target_include_directories(large_2ddwave_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(large_2ddwave_ui_tests PRIVATE ifcn_ui)
     add_dependencies(large_2ddwave_ui_tests iFCN_Lab ifcn_mapping_metrics ifcn_large_2ddwave)
+    if(TARGET ifcn_large_2ddwave_cuda)
+        add_dependencies(large_2ddwave_ui_tests ifcn_large_2ddwave_cuda)
+        add_test(NAME large_2ddwave_cuda_regression
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_large_2ddwave_cuda.py"
+                    $<TARGET_FILE:ifcn_large_2ddwave> $<TARGET_FILE:ifcn_large_2ddwave_cuda>)
+        set_tests_properties(large_2ddwave_cuda_regression PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+    endif()
     add_test(NAME large_2ddwave_ui_regression COMMAND large_2ddwave_ui_tests
              "${PROJECT_SOURCE_DIR}/benchmarks/ISCAS85/c432.v")
     set_tests_properties(large_2ddwave_ui_regression PROPERTIES TIMEOUT 150)
@@ -873,6 +890,10 @@ add_test(NAME automatic_design_flow_ui_regression COMMAND automatic_design_flow_
          "${PROJECT_SOURCE_DIR}/benchmarks/TOY/xor2_demo.v")
 set_tests_properties(manual_design_flow_ui_regression automatic_design_flow_ui_regression
     PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 100)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Make stale reads during destruction of a selected cell reproducible on glibc.
+    set_property(TEST manual_design_flow_ui_regression APPEND PROPERTY ENVIRONMENT "MALLOC_PERTURB_=85")
+endif()
 
 add_executable(simulation_input_tests SimulationInputUnitTest.cpp)
 target_link_libraries(simulation_input_tests PRIVATE simon)
@@ -914,15 +935,37 @@ if(Python3_Interpreter_FOUND AND molecular_ortools EQUAL 0)
 endif()
 add_test(NAME molecular_flow_ui_regression COMMAND molecular_flow_ui_tests ${molecular_ui_args})
 set_tests_properties(molecular_flow_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
+if(Python3_Interpreter_FOUND)
+    set_property(TEST molecular_flow_ui_regression APPEND PROPERTY ENVIRONMENT
+        "IFCN_FABRIC_PYTHON=${Python3_EXECUTABLE}")
+endif()
 if(molecular_ui_args)
     set_property(TEST molecular_flow_ui_regression APPEND PROPERTY ENVIRONMENT
         "IFCN_MOLECULAR_PYTHON=${Python3_EXECUTABLE}")
 endif()
 
+foreach(component IN ITEMS Array32 Array32Logic Array32Verilog Array32Compiler Array32Replay)
+    add_executable(${component}_tests ${component}Test.cpp)
+    target_link_libraries(${component}_tests PRIVATE ifcn_molecular)
+    add_test(NAME ${component}_regression COMMAND ${component}_tests "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(${component}_regression PROPERTIES TIMEOUT 90)
+endforeach()
+
+add_executable(array32_flow_ui_tests Array32FlowUiTest.cpp)
+target_link_libraries(array32_flow_ui_tests PRIVATE ifcn_ui)
+add_test(NAME array32_flow_ui_regression COMMAND array32_flow_ui_tests "${PROJECT_SOURCE_DIR}")
+set_tests_properties(array32_flow_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+
 add_executable(design_home_ui_tests DesignHomeUiTest.cpp)
 target_link_libraries(design_home_ui_tests PRIVATE ifcn_ui)
 add_test(NAME design_home_ui_regression COMMAND design_home_ui_tests)
 set_tests_properties(design_home_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+add_executable(document_save_ui_tests DocumentSaveUiTest.cpp)
+target_link_libraries(document_save_ui_tests PRIVATE ifcn_ui)
+add_test(NAME document_save_ui_regression COMMAND document_save_ui_tests
+    "${IFCN_RUNTIME_FIXTURE_DIR}/io_no_change.qca")
+set_tests_properties(document_save_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
 add_executable(qca_tile_ui_tests QCATileUiTest.cpp)
 target_link_libraries(qca_tile_ui_tests PRIVATE ifcn_ui)
@@ -933,3 +976,36 @@ add_executable(qca_tile_logic_tests QCATileLogicTest.cpp ../src/ui/items/QCATile
 target_link_libraries(qca_tile_logic_tests PRIVATE autopr simon Qt5::Core)
 add_test(NAME qca_tile_logic_regression COMMAND qca_tile_logic_tests)
 set_tests_properties(qca_tile_logic_regression PROPERTIES TIMEOUT 60)
+
+foreach(suite IN ITEMS MolecularFabric MolecularExperiments)
+    add_test(NAME ${suite}_regression
+        COMMAND "${Python3_EXECUTABLE}" -IB "${CMAKE_CURRENT_SOURCE_DIR}/${suite}Test.py")
+    set_tests_properties(${suite}_regression PROPERTIES TIMEOUT 180)
+endforeach()
+
+add_executable(array32_experiments_ui_tests Array32ExperimentsUiTest.cpp)
+target_link_libraries(array32_experiments_ui_tests PRIVATE ifcn_ui)
+add_test(NAME array32_experiments_ui_regression COMMAND array32_experiments_ui_tests)
+set_tests_properties(array32_experiments_ui_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+
+foreach(part IN ITEMS Model Dock Panel Molecular)
+    string(TOLOWER "${part}" suffix)
+    set(target chatfcn_${suffix}_tests)
+    add_executable(${target} Chat${part}Test.cpp)
+    target_link_libraries(${target} PRIVATE ifcn_ui)
+    set(args "")
+    if(part STREQUAL "Dock")
+        set(args "${PROJECT_SOURCE_DIR}/results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn")
+    endif()
+    add_test(NAME chatfcn_${suffix}_regression COMMAND ${target} ${args})
+    set_tests_properties(chatfcn_${suffix}_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+endforeach()
+if(molecular_ui_args)
+    set_property(TEST chatfcn_molecular_regression APPEND PROPERTY ENVIRONMENT
+        "IFCN_MOLECULAR_PYTHON=${Python3_EXECUTABLE}")
+endif()
+add_dependencies(chatfcn_panel_tests ifcn_combinational_pnr ifcn_energy_analysis ifcn_physical_benchmark)
+add_test(NAME chatfcn_research_regression
+    COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_chatfcn.py"
+            --build-dir "$<TARGET_FILE_DIR:ifcn_combinational_pnr>")
+set_tests_properties(chatfcn_research_regression PROPERTIES TIMEOUT 150)

@@ -31,12 +31,20 @@ public:
     const mol::Design &layoutData() const { return state.design; }
     const mol::Simulation &settings() const { return state.sim; }
     QString lastResult() const { return resultPath; }
+    struct SampleSummary {
+        int samples = 0, indeterminate = 0, differences = 0;
+        int firstVector = 0, firstOutput = 0;
+        QChar expected, observed;
+        double maxResidual = 0;
+    };
+    const SampleSummary &sampleSummary() const { return sampled; }
     void place(const QString &id, QPoint origin, int replace = -1);
     void placeCell(QPoint position, int move = -1);
     enum class ModelUse { Preferences, ChargeTables, LiveScerpa };
     static bool configureModels(QWidget *parent, ModelUse use);
     void runSimulation();
     void runPlacement(const QString &source, bool verilog, int seconds);
+    void routeDraft(const QByteArray &rtl);
 
 signals:
     void calculationFinished(bool success);
@@ -63,6 +71,7 @@ private:
     void verifyLogic();
     void simulationSetup();
     void placementDialog();
+    void startPlacement(QString source, bool verilog, int seconds, const QByteArray *draft);
     void openWaveform(const QString &path);
     void exportQll();
     bool save(bool choose);
@@ -94,6 +103,8 @@ private:
     QAction *inspectorAction = nullptr;
     QUndoStack history;
     Document state;
+    quint64 revision = 0;
+    SampleSummary sampled;
     mol::Check rules;
     QString filePath, resultPath;
     QProgressDialog *progress = nullptr;

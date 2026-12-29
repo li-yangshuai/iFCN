@@ -1,4 +1,5 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/DesignFile.h"
 #include "ui/widgets/CircuitSchematicView.h"
 
 #include <QDir>
@@ -174,18 +175,10 @@ void MainWindow::exportCircuitSchematicSvg()
         return;
     }
 
-    QFileInfo fileInfo(filePath);
-    QString suffix = fileInfo.suffix().toLower();
-    if (suffix.isEmpty()) {
-        suffix = selectedFilter.contains(QStringLiteral("SVG"), Qt::CaseInsensitive)
-            ? QStringLiteral("svg")
-            : QStringLiteral("pdf");
-        filePath += QLatin1Char('.') + suffix;
-    } else if (suffix != QStringLiteral("svg") && suffix != QStringLiteral("pdf")) {
-        suffix = selectedFilter.contains(QStringLiteral("SVG"), Qt::CaseInsensitive)
-            ? QStringLiteral("svg")
-            : QStringLiteral("pdf");
-        filePath += QLatin1Char('.') + suffix;
+    const auto suffix = QFileInfo(filePath).suffix().toLower();
+    if (suffix != "svg" && suffix != "pdf") {
+        filePath += selectedFilter.contains("*.svg", Qt::CaseInsensitive) ? ".svg" : ".pdf";
+        if (!DesignFile::confirmReplacement(this, filePath)) return;
     }
 
     const bool saved = saveCircuitSchematicGraphic(filePath);

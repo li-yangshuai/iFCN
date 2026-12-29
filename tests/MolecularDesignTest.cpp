@@ -237,6 +237,14 @@ void importTest()
           QByteArray(xml).replace("x=\"5\"", "x=\"bad\"")})
         mustReject([&] { readQll(bad); }, "Malformed or incompatible QLL accepted");
     mustReject([] { writeQll({}); }, "Empty layout exported");
+
+    // Distinct record IDs do not disambiguate sites at the same position.
+    Design rawSites;
+    rawSites.sites = {{{0, 0}, Role::Active, 1, {}, 0}, {{1, 0}, Role::Active, 2, {}, 0}};
+    const auto overlap = writeQll(rawSites).replace("x=\"1\"", "x=\"0\"");
+    mustReject([&] { readQll(overlap); }, "Two phases imported at the same position");
+    rawSites.sites.last().pos = rawSites.sites.first().pos;
+    mustReject([&] { writeQll(rawSites); }, "Overlapping molecular sites exported");
 }
 } // namespace
 

@@ -10,7 +10,12 @@
 #include "ui/widgets/LayeredStructure3DView.h"
 #include <layout/algorithms/phase_codec.h>
 #include <QAbstractButton>
+#include <QActionGroup>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QSpinBox>
+#include <QInputDialog>
+#include <QLabel>
 #include <QCursor>
 #include <QDir>
 #include <QGraphicsRectItem>
@@ -31,6 +36,7 @@
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <QMessageBox>
+#include <QMenu>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
@@ -675,6 +681,186 @@ QWidget* MainWindow::createLayoutInfoPanel()
     layoutInfoTable->setMinimumHeight(45);
 
     layout->addLayout(toolbarLayout);
+    // Keep the optional search with the results, out of the main toolbar.
+    auto *choices = new QWidget(panel);
+    choices->setObjectName("waveChoices");
+    auto *choiceLayout = new QGridLayout(choices);
+    choiceLayout->setContentsMargins(6, 4, 6, 4);
+    choiceLayout->setSpacing(4);
+    auto *goal = new QComboBox(choices);
+    goal->setObjectName("waveGoal");
+    goal->setAccessibleName(tr("Optimization goal"));
+    goal->addItem(tr("Initial layout"), "initial");
+    goal->addItem(tr("Area first"), "area");
+    goal->addItem(tr("Crossings first"), "cross");
+    goal->addItem(tr("Balanced"), "balance");
+    goal->setToolTip(tr("Each goal starts from the initial layout. Saved results can be reopened."));
+    auto *device = new QComboBox(choices);
+    device->setObjectName("waveDevice");
+    device->setAccessibleName(tr("Candidate evaluation"));
+    device->addItem(tr("Auto"), "auto");
+    device->addItem("CPU", "cpu");
+    device->addItem("GPU", "gpu");
+    device->setToolTip(tr("Auto can use the CPU. GPU requires a working CUDA backend. Validation and cell mapping use the CPU."));
+    auto *deviceLabel = new QLabel(device->accessibleName(), choices);
+    deviceLabel->setBuddy(device);
+    deviceLabel->setToolTip(device->toolTip());
+    auto *apply = new QPushButton(choices);
+    apply->setObjectName("applyWaveGoal");
+    auto *summary = new QLabel(choices);
+    summary->setObjectName("waveComparison");
+    summary->setWordWrap(true);
+    summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *slack = new QSpinBox(choices);
+    slack->setObjectName("waveAreaSlack");
+    slack->setRange(0, 100);
+    slack->setSuffix("%");
+    slack->setAccessibleName(tr("Maximum area increase"));
+    slack->setToolTip(tr("0% keeps the CPU Area first limit. Allow more tiles to search for fewer crossings."));
+    auto *limit = new QLabel(choices);
+    limit->setObjectName("waveAreaLimit");
+    limit->setBuddy(slack);
+    limit->setWordWrap(true);
+    limit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    limit->setToolTip(slack->toolTip());
+    choiceLayout->addWidget(goal, 0, 0);
+    choiceLayout->addWidget(apply, 0, 1);
+    choiceLayout->addWidget(deviceLabel, 1, 0);
+    choiceLayout->addWidget(device, 1, 1);
+    choiceLayout->addWidget(limit, 2, 0);
+    choiceLayout->addWidget(slack, 2, 1);
+    choiceLayout->addWidget(summary, 3, 0, 1, 2);
+    choiceLayout->setColumnStretch(0, 1);
+    layout->addWidget(choices);
+    choices->hide();
+    const auto updateAction = [this, goal, apply, slack, limit, device, deviceLabel] {
+        const auto selected = goal->currentData().toString();
+        const auto backend = device->currentData().toString();
+        const bool initial = selected == "initial";
+        device->setVisible(!initial);
+        deviceLabel->setVisible(!initial);
+        const bool balanced = selected == "balance";
+        slack->setVisible(balanced);
+        limit->setVisible(balanced);
+        const int pct = balanced ? slack->value() : 0;
+        if (balanced) {
+            const int reference = verilogHandler->waveReferenceArea();
+            limit->setText(reference ? tr("CPU area limit · %1 tiles").arg(qint64(reference) * (100 + pct) / 100)
+                                     : tr("Increase over CPU Area first"));
+        }
+        const bool current = selected == verilogHandler->waveGoal()
+                          && (initial || backend == verilogHandler->waveDevice())
+                          && (!balanced || pct == verilogHandler->waveAreaSlack());
+        apply->setEnabled(!current);
+        apply->setText(current ? tr("Current") :
+                       verilogHandler->hasWaveLayout(selected, pct, backend) ? tr("Show") : tr("Optimize"));
+    };
+    connect(slack, QOverload<int>::of(&QSpinBox::valueChanged), choices, updateAction);
+    connect(goal, QOverload<int>::of(&QComboBox::currentIndexChanged), choices, updateAction);
+    connect(device, QOverload<int>::of(&QComboBox::currentIndexChanged), choices, updateAction);
+    connect(apply, &QPushButton::clicked, choices, [this, goal, slack, device] {
+        const auto selected = goal->currentData().toString();
+        verilogHandler->selectWaveGoal(selected, selected == "balance" ? slack->value() : 0,
+                                       device->currentData().toString());
+    });
+    // Keep the same controls available with Layout Info folded.
+    auto *waveMenu = new QMenu(tr("Optimization goal"), choices);
+    waveMenu->setObjectName("waveMenu");
+    auto *budgets = new QMenu(waveMenu);
+    budgets->setObjectName("waveBudgetMenu");
+    for (int i = 0; i < goal->count(); ++i) {
+        auto *action = waveMenu->addAction(goal->itemText(i));
+        action->setData(goal->itemData(i));
+        action->setCheckable(true);
+        if (action->data() == "balance") {
+            action->setMenu(budgets);
+            continue;
+        }
+        connect(action, &QAction::triggered, choices, [this, action, device] {
+            action->setChecked(false);
+            verilogHandler->selectWaveGoal(action->data().toString(), 0, device->currentData().toString());
+        });
+    }
+    for (int pct : {0, 1, 2, 5, 10, 20}) {
+        auto *action = budgets->addAction(pct == 0 ? tr("Keep CPU Area first limit") : QStringLiteral("+%1%").arg(pct));
+        action->setCheckable(true);
+        action->setData(pct);
+        connect(action, &QAction::triggered, choices, [this, action, pct, device] {
+            action->setChecked(false);
+            verilogHandler->selectWaveGoal("balance", pct, device->currentData().toString());
+        });
+    }
+    auto *custom = budgets->addAction(tr("Custom increase…"));
+    connect(custom, &QAction::triggered, choices, [this, slack, device] {
+        bool ok = false;
+        const int pct = QInputDialog::getInt(this, tr("Balanced"), tr("Maximum increase over CPU Area first (%)"),
+                                             slack->value(), 0, 100, 1, &ok);
+        if (ok) verilogHandler->selectWaveGoal("balance", pct, device->currentData().toString());
+    });
+    waveMenu->addSeparator();
+    auto *devices = waveMenu->addMenu(tr("Candidate evaluation"));
+    devices->setObjectName("waveDeviceMenu");
+    auto *deviceGroup = new QActionGroup(devices);
+    for (int i = 0; i < device->count(); ++i) {
+        auto *action = devices->addAction(device->itemText(i));
+        action->setCheckable(true);
+        action->setData(device->itemData(i));
+        deviceGroup->addAction(action);
+        connect(action, &QAction::triggered, choices, [device, i] { device->setCurrentIndex(i); });
+    }
+    const auto updateMenu = [this, waveMenu, budgets, deviceGroup, device] {
+        if (verilogHandler->waveGoal().isEmpty()) {
+            placeRouteMenu->removeAction(waveMenu->menuAction());
+            return;
+        }
+        if (!placeRouteMenu->actions().contains(waveMenu->menuAction()))
+            placeRouteMenu->insertMenu(placeRouteMenu->actions().first(), waveMenu);
+        const bool sameDevice = verilogHandler->waveDevice() == device->currentData().toString();
+        if (auto *selected = deviceGroup->actions().value(device->currentIndex()))
+            selected->setChecked(true);
+        for (auto *action : waveMenu->actions()) {
+            if (!action->isCheckable()) continue;
+            const bool current = action->data().toString() == verilogHandler->waveGoal()
+                              && (action->data() == "initial" || sameDevice);
+            action->setChecked(current);
+            action->setEnabled(!current || action->menu());
+        }
+        for (auto *action : budgets->actions()) {
+            if (!action->isCheckable()) continue;
+            const bool current = sameDevice && verilogHandler->waveGoal() == "balance"
+                              && action->data().toInt() == verilogHandler->waveAreaSlack();
+            action->setChecked(current);
+            action->setEnabled(!current);
+        }
+    };
+    connect(device, QOverload<int>::of(&QComboBox::currentIndexChanged), choices, updateMenu);
+    const auto updateComparison = [this, goal, summary] {
+        const auto current = verilogHandler->waveGoal();
+        if (current.isEmpty()) return;
+        const auto name = goal->itemText(goal->findData(current));
+        summary->setText(verilogHandler->waveComparison());
+        auto tip = current == "initial" ? name : tr("Initial layout → %1").arg(name);
+        const auto note = verilogHandler->waveDeviceNote();
+        if (!note.isEmpty()) tip += QLatin1Char('\n') + note;
+        summary->setToolTip(tip);
+    };
+    UiScale::onLanguageChanged(choices, updateComparison);
+    UiScale::onLanguageChanged(choices, updateAction);
+    connect(verilogHandler, &VerilogHandler::waveChoicesChanged, choices,
+            [this, goal, choices, slack, device, updateComparison, updateAction, updateMenu] {
+        const auto current = verilogHandler->waveGoal();
+        choices->setVisible(!current.isEmpty());
+        if (!current.isEmpty()) device->setCurrentIndex(device->findData(verilogHandler->waveDevice()));
+        updateMenu();
+        if (current.isEmpty()) return;
+        slack->setValue(verilogHandler->waveAreaSlack());
+        goal->setCurrentIndex(goal->findData(current));
+        updateAction();
+        updateComparison();
+    });
+    connect(verilogHandler, &VerilogHandler::operationStarted, choices, [choices] { choices->setEnabled(false); });
+    connect(verilogHandler, &VerilogHandler::operationFinished, choices, [choices] { choices->setEnabled(true); });
+    connect(verilogHandler, &VerilogHandler::operationFailed, choices, [choices] { choices->setEnabled(true); });
     layout->addWidget(layoutInfoTable, 1);
 
     connect(closeButton, &QToolButton::clicked, this, [this]() {
@@ -732,6 +918,7 @@ void MainWindow::createVerilogSourceDock()
 
     verilogSourceEditor = new VerilogSourceEditor(content);
     verilogSourceEditor->setObjectName(QStringLiteral("verilogSourceEditor"));
+    connect(verilogSourceEditor, &QPlainTextEdit::textChanged, verilogHandler, &VerilogHandler::clearWaveChoices);
     verilogSourceEditor->setReadOnly(false);
     verilogSourceEditor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     verilogSourceEditor->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -793,7 +980,9 @@ void MainWindow::updateVerilogSourceFile(const QString &fileName)
 
 void MainWindow::setVerilogSourceContent(const QString &sourceText, const QString &filePath)
 {
+    if (filePath != verilogSourceFilePath) emit documentReplaced();
     verilogSourceFilePath = filePath;
+    verilogFileDigest = DesignFile::fileDigest(filePath);
     const auto fileName = QFileInfo(filePath).fileName();
     const auto title = fileName.isEmpty() ? tr("Verilog Source") : tr("Verilog Source - %1").arg(fileName);
     verilogSourceDock->setWindowTitle(title);
@@ -1263,20 +1452,10 @@ void MainWindow::exportStructure3DGraphic()
         return;
     }
 
-    QFileInfo info(filePath);
-    QString suffix = info.suffix().toLower();
-    if (suffix.isEmpty()) {
-        suffix = selectedFilter.contains(QStringLiteral("SVG"), Qt::CaseInsensitive)
-            ? QStringLiteral("svg")
-            : QStringLiteral("pdf");
-        filePath += QLatin1Char('.') + suffix;
-    }
-
-    if (suffix != QStringLiteral("svg") && suffix != QStringLiteral("pdf")) {
-        suffix = selectedFilter.contains(QStringLiteral("SVG"), Qt::CaseInsensitive)
-            ? QStringLiteral("svg")
-            : QStringLiteral("pdf");
-        filePath += QLatin1Char('.') + suffix;
+    const auto suffix = QFileInfo(filePath).suffix().toLower();
+    if (suffix != "svg" && suffix != "pdf") {
+        filePath += selectedFilter.contains("*.svg", Qt::CaseInsensitive) ? ".svg" : ".pdf";
+        if (!DesignFile::confirmReplacement(this, filePath)) return;
     }
 
     const bool saved = saveStructure3DGraphic(filePath);
@@ -1553,6 +1732,9 @@ void MainWindow::createToolBox(){
 
     createTilePage();
     clockSchemeGroup = new QButtonGroup(this);
+    // The exclusive button group changes its selection before buttonClicked.
+    connect(clockSchemeGroup, qOverload<QAbstractButton *>(&QButtonGroup::buttonPressed),
+            this, [this] { previousClockButtonId = clockSchemeGroup->checkedId(); });
     connect(clockSchemeGroup, SIGNAL(buttonClicked(QAbstractButton*)),  this, SLOT(slotClockSchemeGroupClicked(QAbstractButton*)));
     clearClockButton = createClockSchemeWidget(tr("Clear"), ":/cleanCS.svg");
     clearClockButton->setToolTip(tr("Clear all clock zones and keep cell phases"));
@@ -1581,7 +1763,7 @@ void MainWindow::createToolBox(){
         auto *action = menu->addAction(button->icon(), custom ? tr("Paint Clock Zones") : button->text());
         const auto refreshTip = [action, button, custom] {
             if (!custom)
-                button->setToolTip(tr("Apply %1 to the whole canvas and keep cell phases").arg(button->text()));
+                button->setToolTip(tr("Apply %1 to the whole canvas and choose whether to sync cell phases").arg(button->text()));
             action->setStatusTip(button->toolTip());
         };
         refreshTip();
@@ -1643,7 +1825,37 @@ void MainWindow::buttonGroupClicked(int id){
 }
 
 void MainWindow::slotClockSchemeGroupClicked(QAbstractButton* button){
-    QString text = button->text();
+    const QString text = button->text();
+    const bool preset = button != clearClockButton && button != paintClockButton;
+    int phases[4][4];
+    int changes = 0;
+    bool sync = false;
+    if (preset) {
+        clockPattern(text, phases);
+        changes = scene->countClockSchemePhaseChanges(phases);
+        if (changes) {
+            QMessageBox prompt(QMessageBox::Question, tr("Apply Clock Scheme"),
+                               tr("Update cell phases to match %1?").arg(text),
+                               QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, this);
+            prompt.setObjectName("syncClockSchemePhases");
+            prompt.setInformativeText(tr("Syncing changes %1 cell(s) across all layers, including hidden layers. "
+                                         "Undo restores the previous scheme and cell phases.").arg(changes));
+            prompt.button(QMessageBox::Yes)->setText(tr("Sync Phases"));
+            prompt.button(QMessageBox::No)->setText(tr("Keep Phases"));
+            prompt.setDefaultButton(QMessageBox::No);
+            prompt.setEscapeButton(QMessageBox::Cancel);
+            const auto choice = prompt.exec();
+            if (choice != QMessageBox::Yes && choice != QMessageBox::No) {
+                clockSchemeGroup->setExclusive(false);
+                button->setChecked(false);
+                if (auto *previous = clockSchemeGroup->button(previousClockButtonId))
+                    previous->setChecked(true);
+                clockSchemeGroup->setExclusive(true);
+                return;
+            }
+            sync = choice == QMessageBox::Yes;
+        }
+    }
     if (currentMode == EditMode::ClockScheme) {
         selectModeButton->setChecked(true);
         if (button == paintClockButton) return;
@@ -1664,23 +1876,31 @@ void MainWindow::slotClockSchemeGroupClicked(QAbstractButton* button){
         scene->setEditMode(EditMode::ClockScheme);
         view->setFocus();
         customStatusBar->addMessage(tr("Click to paint a zone. Right-click to edit. Press Esc to finish."));
-    } else if (text == tr("ONE-D") || FixedClock::scheme(text)) {
-        int phases[4][4];
+    } else {
         if (const auto scheme = FixedClock::scheme(text))
             layoutOptions.clockScheme = FixedClock::name(*scheme);
-        clockPattern(text, phases);
         toggleClockGridAction->setChecked(true);
         changedClockRegions = scene->placeClockScheme(phases);
+        // Sync commits the zones and cells together, even on reapplying the
+        // same preset after a manual phase edit.
+        if (sync) {
+            const int count = scene->syncCellPhasesToZones();
+            if (count) {
+                customStatusBar->addMessage(tr("Cell phases updated across all layers (%1)").arg(count));
+                view->setFocus();
+                return;
+            }
+        }
     }
     if (changedClockRegions) {
         setDirty(true);
         pushUndoSnapshot();
-        if (currentSceneCellCount() > 0) {
-            customStatusBar->addMessage(button == clearClockButton
-                ? tr("Clock zones cleared. Cell phases preserved.")
-                : tr("Cell phases preserved. Use Sync Cell Phases to Zones to update them."));
-        }
+        view->setFocus();
+        if (button == clearClockButton && currentSceneCellCount())
+            customStatusBar->addMessage(tr("Clock zones cleared. Cell phases preserved."));
     }
+    if (changes && !sync)
+        customStatusBar->addMessage(tr("Cell phases preserved. Use Sync Cell Phases to Zones to update them."));
 }
 
 int MainWindow::selectedClockPhase() const
@@ -2466,7 +2686,8 @@ void MainWindow::addCellToScene(QCADCellItem *cellItem, int layerIndex)
 bool MainWindow::snapshotCellsEqual(const SnapshotCell &lhs, const SnapshotCell &rhs) const
 {
     return lhs.x == rhs.x && lhs.y == rhs.y && lhs.layer == rhs.layer &&
-           lhs.phase == rhs.phase && lhs.type == rhs.type && lhs.name == rhs.name;
+           lhs.phase == rhs.phase && lhs.type == rhs.type && lhs.name == rhs.name &&
+           lhs.importedCell == rhs.importedCell;
 }
 
 bool MainWindow::clockRegionsEqual(const QCADScene::ClockRegionRecord &lhs,
@@ -2495,7 +2716,7 @@ bool MainWindow::snapshotsEqual(const DesignSnapshot &lhs, const DesignSnapshot 
             const auto &u = a[index];
             const auto &v = b[index];
             if (u.x != v.x || u.y != v.y || u.layer != v.layer || u.phase != v.phase ||
-                u.type != v.type || u.name != v.name) return false;
+                u.type != v.type || u.name != v.name || u.details != v.details) return false;
         }
     }
     for (int layer = 0; layer < lhs.cellsByLayer.size(); ++layer) {
@@ -2557,8 +2778,9 @@ MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot(int insertedLayer) 
             }
             const auto *cellItem = static_cast<const QCADCellItem *>(item);
             SnapshotCell cell;
-            cell.x = static_cast<int>(std::round(simon::x(*cellItem)));
-            cell.y = static_cast<int>(std::round(simon::y(*cellItem)));
+            cell.x = simon::x(*cellItem);
+            cell.y = simon::y(*cellItem);
+            cell.importedCell = cellItem->importedCell;
             cell.layer = layer;
             cell.phase = qBound(0, simon::timezone(*cellItem), 3);
             cell.type = cellItem->getCellType();
@@ -2622,7 +2844,8 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
         for (int layer = 0; layer < snapshot.cellsByLayer.size(); ++layer) {
             ensureLayerExists(layer);
             for (const SnapshotCell &cell : snapshot.cellsByLayer[layer]) {
-                auto *cellItem = new QCADCellItem(cell.x, cell.y, layer, cell.phase, cell.type, cell.name);
+                auto *cellItem = new QCADCellItem(cell.x, cell.y, layer, cell.phase, cell.type,
+                                                  cell.name, cell.importedCell);
                 addCellToScene(cellItem, layer);
                 cellItem->setVisible(visible.value(layer, true));
             }
@@ -2758,9 +2981,13 @@ bool MainWindow::restoreCellInsertion(const DesignSnapshot &before, const Design
     };
     if (after.fastRender) {
         if (layer >= before.fastCellsByLayer.size() || layer >= after.fastCellsByLayer.size()) return false;
+        const auto &added = after.fastCellsByLayer.at(layer);
+        if (!added.isEmpty() && added.last().details) return false;
         return apply(before.fastCellsByLayer.at(layer), after.fastCellsByLayer.at(layer));
     }
     if (layer >= before.cellsByLayer.size() || layer >= after.cellsByLayer.size()) return false;
+    const auto &added = after.cellsByLayer.at(layer);
+    if (!added.isEmpty() && added.last().importedCell) return false;
     return apply(before.cellsByLayer.at(layer), after.cellsByLayer.at(layer));
 }
 

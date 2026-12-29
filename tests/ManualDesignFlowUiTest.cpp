@@ -23,6 +23,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -663,10 +664,20 @@ int main(int argc, char **argv)
     assert(broken.open(QIODevice::WriteOnly));
     broken.write("invalid design");
     broken.close();
-    reopened->loadFile(broken.fileName(), false);
+    assert(!reopened->loadFile(broken.fileName(), false));
+    const auto wire = readFile(qca);
+    assert(broken.open(QIODevice::WriteOnly));
+    assert(broken.write(wire.left(wire.size() / 2)) == wire.size() / 2);
+    broken.close();
+    assert(!reopened->loadFile(broken.fileName(), false));
+    auto *pages = qobject_cast<QStackedWidget *>(host.centralWidget());
+    assert(pages && pages->currentWidget() == reopened);
+    const int pageCount = pages->count();
+    assert(!host.openFileInNewTab(broken.fileName()));
+    assert(pages->count() == pageCount && pages->currentWidget() == reopened);
     assert(reopened->isWindowModified() && reopened->currentFilePath() == qca);
-    assert(last->text() == "Simulation Waveform" && reopened->layers.size() == 2);
-    reopened->loadFile(qca);
+    assert(last->isEnabled() && last->text() == "Simulation Waveform" && reopened->layers.size() == 2);
+    assert(reopened->loadFile(qca));
     assert(reopened->layers.size() == 1 && reopened->layers.first().size() == 8);
     assert(!last->isEnabled() && last->text() == "Simulation Waveform");
     assert(reopened->findChild<QMenu *>("showSimulationResultsHistory")->isEmpty());
@@ -678,6 +689,57 @@ int main(int argc, char **argv)
     assert(retained->findChild<QTableView *>()->model()->index(0, 4).data().toString() == "0");
     assert(noSnapshot());
     retained->close();
+
+    // An imported physical design can have non-grid centers, asymmetric dots
+    // and nonzero initial conditions, including on non-fixed cells.
+    auto physicalBytes = wire;
+    auto setField = [&](int record, const QByteArray &key, const QByteArray &value) {
+        const auto start = physicalBytes.indexOf("\n" + key + "=", record);
+        const auto end = physicalBytes.indexOf('\n', start + 1);
+        assert(record >= 0 && start > record && end > start);
+        physicalBytes.replace(start + 1, end - start - 1, key + "=" + value);
+    };
+    const int cell = physicalBytes.indexOf("[TYPE:QCADCell]");
+    setField(cell, "x", "0.125");
+    setField(cell, "cell_options.cxCell", "17.625");
+    setField(cell, "cell_options.dot_diameter", "4.25");
+    const int dot = physicalBytes.indexOf("[TYPE:CELL_DOT]", cell);
+    setField(dot, "x", "4.812500125");
+    setField(dot, "diameter", "4.625");
+    setField(dot, "charge", "1.25e-20");
+    setField(dot, "spin", "0.125");
+    setField(dot, "potential", "-0.03125");
+    QFile physical(root.filePath("physical.qca"));
+    assert(physical.open(QIODevice::WriteOnly) && physical.write(physicalBytes) == physicalBytes.size());
+    physical.close();
+    auto *geometry = host.openFileInNewTab(physical.fileName());
+    assert(geometry);
+    geometry->slotAddLayer();
+    command(*geometry, "Ctrl+Z")->trigger();
+    assert(geometry->layers.size() == 1 && !geometry->isWindowModified());
+    // Redo the layer edit so the normal Save action is available again.
+    auto *redo = geometry->findChild<QAction *>("editRedo");
+    assert(redo && redo->isEnabled());
+    redo->trigger();
+    assert(geometry->layers.size() == 2 && geometry->isWindowModified());
+    command(*geometry, "Ctrl+S")->trigger();
+    assert(geometry->loadFile(physical.fileName(), false));
+    assert(geometry->layers.size() == 2);
+    auto *first = qgraphicsitem_cast<QCADCellItem *>(geometry->layers.first().first());
+    assert(first && first->pos().x() == 0.125 && first->width == 17.625 && first->dot_diameter == 4.25);
+    const auto &savedDot = first->dots[0];
+    assert(std::abs(first->pos().x() + savedDot.x - 4.812500125) < 1e-14);
+    assert(savedDot.diameter == 4.625 && std::abs(savedDot.charge / 1.25e-20 - 1.0) < 1e-14);
+    assert(savedDot.spin == 0.125 && savedDot.potential == -0.03125);
+    first->setSelected(true);
+    command(*geometry, "Ctrl+C")->trigger();
+    command(*geometry, "Ctrl+V")->trigger();
+    auto *copy = qgraphicsitem_cast<QCADCellItem *>(geometry->layers.first().last());
+    assert(copy && copy != first && copy->pos() == first->pos() + QPointF(20, 20));
+    assert(copy->dots[0].x == savedDot.x && copy->dots[0].charge == savedDot.charge);
+    // Closing an editor with selected cells used to invoke the selection
+    // handler after the mapping object had been freed.
+    assert(copy->isSelected());
     checkFixedGate(root, CellType::FixedCell_0);
     checkFixedGate(root, CellType::FixedCell_1);
     assert(noSnapshot());

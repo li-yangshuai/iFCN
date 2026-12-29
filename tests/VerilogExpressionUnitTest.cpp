@@ -106,10 +106,35 @@ void runSuite(const std::string& backend)
     expression("xor", "a ^ b", [](bool a,bool b,bool){return a!=b;});
     expression("xor_nested", "a ^ (b | c)", [](bool a,bool b,bool c){return a!=(b||c);});
     expression("xor_precedence", "a | b ^ c & a", [](bool a,bool b,bool c){return a||(b!=(c&&a));});
+    const Truth xnorAnd = [](bool a,bool b,bool c){return a==(b&&c);};
+    expression("xnor_precedence", "a ^~ b & c", xnorAnd);
+    expression("xnor_reverse", "a~^b&c", xnorAnd);
+    expression("xnor_chain", "a ^~ b ~^ c", [](bool a,bool b,bool c){return (a==b)==c;});
+    expression("xnor_mux", "((a ^~ a & b) & c) | (a & b)", [](bool a,bool b,bool c){return a?b:c;});
+    const Truth xorInverted = [](bool a,bool b,bool c){return a!=(!b&&c);};
+    expression("xor_space", "a ^ ~b & c", xorInverted);
+    expression("xor_comment", "a ^/* separate operators */~b & c", xorInverted);
+    expression("commuted_xor", "(a ^ b) & (b ^ a)", [](bool a,bool b,bool){return a!=b;});
     expression("repeated_xor_input", "a ^ a", [](bool,bool,bool){return false;});
+    expression("repeated_xnor_input", "a ~^ a", [](bool,bool,bool){return true;});
     expression("double_not", "~~(a | b)", [](bool a,bool b,bool){return a||b;});
     assert(expression("shared_not", "(~a & b) | (~a & c)",
                [](bool a,bool b,bool c){return (!a&&b)||(!a&&c);}) == 1);
+
+    // Each XOR shares its two inputs across OR and AND. Recursively expanding
+    // those subgraphs would make this single assignment impractical to parse.
+    constexpr int width = 64;
+    std::string ports = "x0", parity = "x0";
+    for (int i = 1; i < width; ++i) {
+        ports += ",x" + std::to_string(i);
+        parity += "^x" + std::to_string(i);
+    }
+    Parser chain;
+    chain.parseVerilog(sources.write("xor_chain",
+        "module top(input " + ports + ",output y); assign y=" + parity + "; endmodule"));
+    assert(chain.get_andGateNum_num() == 2 * (width - 1));
+    assert(chain.get_orGateNum_num() == width - 1);
+    assert(chain.get_notGateNum_num() == width - 1);
 
     // All eight literal-polarity combinations and all six pair orderings.
     for (int signs = 0; signs < 8; ++signs) {
@@ -261,7 +286,7 @@ void runSuite(const std::string& backend)
     assert(drawableNodes==8);
     assert(rawXnor.getEffectiveEdges().size()==9);
     assert(typeOf(rawXnor,rawXnor.getVertexIndex("out"))=="not");
-    for (const auto& rhs : {"a &", "(a|b", "a + b", "a ? b : c", "unknown"}) {
+    for (const auto& rhs : {"a &", "(a|b", "a + b", "a ? b : c", "unknown", "a ^~", "a ~ ^ b"}) {
         Parser invalid;
         bool rejected=false;
         try { invalid.parseVerilog(sources.write("invalid",

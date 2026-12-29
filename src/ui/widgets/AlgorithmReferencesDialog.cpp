@@ -14,6 +14,8 @@
 #include <QScrollBar>
 #include <QStyle>
 #include <QStyledItemDelegate>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -32,11 +34,14 @@ struct Source {
     QString path;
 };
 
+using Track = AlgorithmReferencesDialog::Track;
+
 struct Paper {
+    Track track;
     // The timeline uses the first publication date. Citations
     // use the final issue date, which may be in another year.
     int timelineMonth; // YYYYMM
-    const char *method, *keywords, *contribution;
+    const char *method, *keywords;
     QString title;
     QStringList authors;
     QString journal, date, year, doi, key;
@@ -59,16 +64,20 @@ struct Paper {
             else fields << "Art. no. " + pages;
         }
         fields << (date + " " + year).trimmed();
-        return fields.join(", ");
+        QString reference = fields.join(", ");
+        if (!note.isEmpty()) reference += " (" + note + ")";
+        return reference;
+    }
+
+    QString authorNames() const
+    {
+        return authors.size() <= 2 ? authors.join(" and ")
+            : authors.mid(0, authors.size() - 1).join(", ") + ", and " + authors.last();
     }
 
     QString citation() const
     {
-        QString reference = publication();
-        if (!note.isEmpty()) reference += " (" + note + ")";
-        const QString names = authors.size() <= 2 ? authors.join(" and ")
-            : authors.mid(0, authors.size() - 1).join(", ") + ", and " + authors.last();
-        return QString("%1, “%2,” %3. %4").arg(names, title, reference, url());
+        return QString("%1, “%2,” %3. %4").arg(authorNames(), title, publication(), url());
     }
 
     QString bibTeX() const
@@ -94,97 +103,85 @@ struct Paper {
 };
 
 const Paper papers[] = {
-    {202211, "Heuristic (GA+A*)", "Genetic placement · A* routing · Fixed clocking",
-     "A genetic algorithm searches for gate positions. A* connects the gates along the allowed clock directions.",
+    {Track::QCA, 202211, "Heuristic (GA+A*)", "Genetic placement · A* routing",
      "Field-Coupled Nanocomputing Placement and Routing With Genetic and A* Algorithms",
      {"Yangshuai Li", "Guangjun Xie", "Qian Han", "Xiaoshuai Li", "Gaisheng Li", "Bing Zhang", "Fei Peng"},
      tcas, "Nov.", "2022", "10.1109/TCSI.2022.3197450", "Li2022Genetic", "69", "11", "4619--4631", {},
      {{"GA placement", "include/autopr/algorithms/genetic.cpp"},
       {"A* routing", "include/autopr/algorithms/astar.cpp"}}},
-    {202508, "iFCN", "RTL synthesis · Random clocking · Device mapping",
-     "iFCN turns a Verilog netlist into a device layout by combining placement, routing and clock assignment with cell mapping.",
+    // Group by the workspace using the implementation, keeping the published title intact.
+    {Track::QCA, 202508, "iFCN", "RTL synthesis · Device mapping",
      "iFCN: An Automated RTL-to-Device Framework for Molecular Field-Coupled Nanocomputing Circuits",
      {"Yangshuai Li", "Fei Peng", "Xiansheng Tong", "Rongjie Zhu", "Qian Han", "Guangjun Xie"},
      tcas, "Feb.", "2026", "10.1109/TCSI.2025.3599115", "Li2026iFCN", "73", "2", "1196--1208", {},
      {{"Random clocking", "include/autopr/algorithms/irregularLayout.cpp"},
       {"Device mapping", "src/controllers/GateLevelMapping.cpp"}}},
-    {202612, "Sequential circuits", "Sequential logic · Feedback routing · Clock constraints",
-     "The router assigns clock phases along feedback paths to coordinate signal arrival times.",
+    {Track::QCA, 202612, "Sequential circuits", "Feedback routing · Clocking",
      "Feedback-Aware Placement and Routing for Sequential Quantum-Dot Cellular Automata Circuits",
      {"Yangshuai Li", "Hao Xiao", "Tianyu Ma", "Liang Yao", "Qian Han", "Guangjun Xie"},
      "International Journal of Circuit Theory and Applications", "Dec. 6,", "2026",
      "10.1002/cta.70724", "Li2026Feedback", {}, {}, {}, "Early View",
      {{"Feedback routing", "src/app/ifcn_paper_cyclic_pnr.cpp"},
       {"Clock solver", "include/autopr/sequential/globalPhaseSolver.cpp"}}},
-    {202602, "Cell-level mapping", "Gate templates · Wire routing · Crossovers",
-     "The mapper converts gates and routes into QCA cells, connects neighboring tiles and checks wire crossings.",
+    {Track::QCA, 202602, "Cell-level mapping", "Gate templates · Crossovers",
      "A scalable and adaptive cell-level mapping algorithm for QCA placement and routing",
      {"Xiansheng Tong", "Yangshuai Li", "Rongjie Zhu", "Fei Peng", "Guangjun Xie"},
      "International Journal of Electronics", "Aug.", "2026", "10.1080/00207217.2026.2630811",
      "Tong2026Mapping", "113", "8", "1492--1517", {},
      {{"Gate templates", releaseSource + "mapping/mapping.cpp"},
       {"Device mapping", releaseSource + "mapping/GateLevelMapping.cpp"}}},
-    {201911, "Simulation object model", "HFUT simon · C++ object model · QCA cells",
-     "Peng and colleagues describe the object model used by HFUT’s simon framework. iFCN uses it for both simulation engines.",
+    {Track::QCA, 201911, "Simulation object model", "simon · C++ models",
      "Automatic object model generation for nanoelectronics using C++ meta programming",
      {"Fei Peng", "Zhenjie Xiao", "Dong Xu", "Jianhong Huang", "Guangjun Xie"},
      "Electronics Letters", "Nov.", "2019", "10.1049/el.2019.1861",
      "Peng2019ObjectModel", "55", "24", "1286--1288", {},
      {{"Cell model", releaseSource + "simulation/Model.hpp"},
       {"Simulation engines", releaseSource + "simulation/Simulation.hpp"}}},
-    {200403, "QCA simulation", "QCADesigner · Bistable approximation · Coherence vector",
-     "QCADesigner is a reference simulator. In iFCN, the bistable engine solves for cell polarization, while the coherence-vector engine tracks its evolution over time.",
+    {Track::QCA, 200403, "QCA simulation", "Bistable · Coherence vector",
      "QCADesigner: A Rapid Design and Simulation Tool for Quantum-Dot Cellular Automata",
      {"K. Walus", "T. J. Dysart", "G. A. Jullien", "R. A. Budiman"},
      "IEEE Transactions on Nanotechnology", "Mar.", "2004", "10.1109/TNANO.2003.820815",
      "Walus2004QCADesigner", "3", "1", "26--31", {},
      {{"iFCN bistable engine", releaseSource + "simulation/AcceleratedBistable.hpp"},
       {"iFCN coherence vector", releaseSource + "simulation/AcceleratedCoherence.hpp"}}},
-    {201812, "Energy analysis", "QCADesigner-E · Energy per cycle · Average power",
-     "iFCN adapts the QCADesigner-E energy model to simon. It estimates heat transfer per cell and clock cycle, then computes average power.",
+    {Track::QCA, 201812, "Energy analysis", "QCADesigner-E · Power",
      "An Energy-Aware Model for the Logic Synthesis of Quantum-Dot Cellular Automata",
      {"Frank Sill Torres", "Robert Wille", "Philipp Niemann", "Rolf Drechsler"},
      "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems", "Dec.", "2018",
      "10.1109/TCAD.2018.2789782", "SillTorres2018Energy", "37", "12", "3031--3041", {},
      {{"QCADesigner-E", "https://github.com/FSillT/QCADesigner-E/blob/master/QCADesignerE/src/coherence_vector_energy.c"},
       {"iFCN energy analysis", releaseSource + "power/EnergyAnalysis.hpp"}}},
-    {200201, "Energy dissipation model", "Cell polarization · Clock work · Heat bath",
-     "Timler and Lent model how a clocked QCA cell exchanges energy with its neighbors, the clock and the environment. This is the physical basis for QCADesigner-E.",
+    {Track::QCA, 200201, "Energy dissipation model", "Clock work · Heat",
      "Power gain and dissipation in quantum-dot cellular automata",
      {"John Timler", "Craig S. Lent"}, "Journal of Applied Physics", "Jan.", "2002",
      "10.1063/1.1421217", "Timler2002Dissipation", "91", "2", "823--831", {},
      {{"iFCN energy equations", releaseSource + "power/EnergyAnalysis.hpp#L578-L606"}}},
-    {202104, "Spars", "iFCN predecessor · Majority-inverter graphs · Logic depth",
-     "Spars brought QCA synthesis, layout and simulation into one design flow. Its synthesis algorithm targets logic depth in majority-inverter graphs.",
+    {Track::QCA, 202104, "Spars", "MIG synthesis · Logic depth",
      "Spars: A Full Flow Quantum-Dot Cellular Automata Circuit Design Tool",
      {"Fei Peng", "Yongqiang Zhang", "Rui Kuang", "Guangjun Xie"},
      "IEEE Transactions on Circuits and Systems II: Express Briefs", "Apr.", "2021",
      "10.1109/TCSII.2020.3039532", "Peng2021Spars", "68", "4", "1233--1237", {}, {},
      "https://wdzxy.hfut.edu.cn/2022/0828/c11308a282182/page.htm"},
-    {201912, "Simulation framework", "HFUT simon · Bistable approximation · Coherence vector",
-     "Xiao and colleagues reimplemented both simulation algorithms in an extensible C++ framework and demonstrated its use for energy analysis.",
+    {Track::QCA, 201912, "Simulation framework", "simon · Simulation",
      "Design of an extensible framework for QCA circuit simulation software",
      {"Zhen-jie Xiao", "Fei Peng", "Dong Xu", "Rui Kuang", "Guang-jun Xie"},
      "Microelectronics & Computer", {}, "2019", {}, "Xiao2019Simulation", "36", "12", "6--10", {},
      {{"Simulation engines", releaseSource + "simulation/Simulation.hpp"},
       {"iFCN energy analysis", releaseSource + "power/EnergyAnalysis.hpp"}},
      "https://mc.spacejournal.cn/article/id/3477bf7b-40db-499a-895c-76c15d43edac"},
-    {201912, "SCERPA", "Molecular FCN · Self-consistent electrostatics · Signal propagation",
-     "Ardesi and colleagues introduced SCERPA at Politecnico di Torino. It iterates molecular charges and electrostatic potentials to model signal propagation. iFCN uses external DB17 data from SCERPA.",
+    {Track::Molecular, 201912, "SCERPA", "Electrostatics · Propagation",
      "SCERPA: A Self-Consistent Algorithm for the Evaluation of the Information Propagation in Molecular Field-Coupled Nanocomputing",
      {"Yuri Ardesi", "Ruiyu Wang", "Giovanna Turvani", "Gianluca Piccinini", "Mariagrazia Graziano"},
      "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems", "Oct.", "2020",
      "10.1109/TCAD.2019.2960360", "Ardesi2020SCERPA", "39", "10", "2749--2760", {},
      {{"SCERPA", "https://github.com/vlsi-nanocomputing/SCERPA"}}},
-    {202101, "Clocked SCERPA", "Molecular FCN · Multiphase clocks · Voltage traces",
-     "The authors extend SCERPA to clocked molecular circuits. The PULSE comparison in iFCN uses SCERPA 4 as an independent reference for molecular voltages.",
+    {Track::Molecular, 202101, "Clocked SCERPA", "Clocking · Voltage",
      "SCERPA Simulation of Clocked Molecular Field-Coupling Nanocomputing",
      {"Yuri Ardesi", "Giovanna Turvani", "Mariagrazia Graziano", "Gianluca Piccinini"},
      "IEEE Transactions on Very Large Scale Integration (VLSI) Systems", "Mar.", "2021",
      "10.1109/TVLSI.2020.3045198", "Ardesi2021ClockedSCERPA", "29", "3", "558--567", {},
      {{"SCERPA 4", "https://github.com/vlsi-nanocomputing/SCERPA/tree/f2e21800bc2ea3571901d20fae467e22d909a36c"}}},
-    {202201, "SCERPA DB17", "Molecular FCN · Electrostatics · Ideal zwitterion",
-     "SCERPA names this paper as the reference for the DB17 ideal zwitterion. PULSE uses the DB17 charge tables to compute molecular voltages.",
+    {Track::Molecular, 202201, "SCERPA DB17", "DB17 · Zwitterion",
      "Impact of Molecular Electrostatics on Field-Coupled Nanocomputing and Quantum-Dot Cellular Automata Circuits",
      {"Yuri Ardesi", "Giuliana Beretta", "Marco Vacca", "Gianluca Piccinini", "Mariagrazia Graziano"},
      "Electronics", "Jan.", "2022", "10.3390/electronics11020276", "Ardesi2022Electrostatics", "11", "2", "276", {},
@@ -277,21 +274,86 @@ public:
         p->restore();
     }
 };
-} // namespace
 
-AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(parent)
+class CitationStatus final : public QLabel
 {
-    setWindowTitle(tr("Research Timeline"));
-    setObjectName("algorithmReferencesDialog");
+public:
+    CitationStatus()
+    {
+        setAccessibleName(tr("Citation status"));
+        setWordWrap(true);
+        clearStatus.setSingleShot(true);
+        connect(&clearStatus, &QTimer::timeout, this, &QLabel::clear);
+    }
+
+    QLabel *links(const QString &html)
+    {
+        auto *label = new QLabel(html);
+        label->setTextFormat(Qt::RichText);
+        label->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        label->setWordWrap(true);
+        connect(label, &QLabel::linkActivated, this, [this](const QString &url) {
+            if (!QDesktopServices::openUrl(QUrl(url))) {
+                clearStatus.stop();
+                setText(tr("Could not open the link. Right-click it to copy the address."));
+            }
+        });
+        return label;
+    }
+
+    void copy(const QString &text, const QString &confirmation)
+    {
+        QApplication::clipboard()->setText(text);
+        setText(confirmation);
+        clearStatus.start(2500);
+    }
+
+private:
+    QTimer clearStatus;
+};
+
+// Each technology keeps its own selection, scroll position and narrow-window navigator.
+class ReferencePage final : public QWidget
+{
+public:
+    ReferencePage(Track track, CitationStatus *status);
+    int sidebarWidth() const;
+    void applyScale(int scale, int width);
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+
+private:
+    void updateNavigation();
+    void jumpTo(int row);
+    void selectRow(int row);
+
+    QWidget *sidebar;
+    QWidget *compactBar;
+    QLabel *jumpLabel;
+    QComboBox *navigator;
+    QListView *timeline;
+    QScrollArea *reader;
+    QTimer *reflow;
+    QList<QLabel *> headings;
+    QList<QBoxLayout *> rows;
+    QHBoxLayout *header;
+};
+
+ReferencePage::ReferencePage(Track track, CitationStatus *status)
+{
+    // A hidden tab may still have its wide sidebar until it becomes current.
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
 
     compactBar = new QWidget(this);
     auto *compact = new QHBoxLayout(compactBar);
-    auto *jumpLabel = new QLabel(tr("Research Timeline"));
+    jumpLabel = new QLabel(tr("Research Timeline"));
     navigator = new QComboBox;
     navigator->setObjectName("referenceNavigator");
+    navigator->setAccessibleName(jumpLabel->text());
     navigator->setToolTip(tr("Jump to a method by year and name."));
     navigator->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     navigator->setMinimumContentsLength(12);
@@ -309,7 +371,7 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
     auto *side = new QVBoxLayout(sidebar);
     side->setContentsMargins(0, 0, 0, 0);
     side->setSpacing(0);
-    auto *header = new QHBoxLayout;
+    header = new QHBoxLayout;
     auto *title = new QLabel(tr("Research Timeline"));
     title->setObjectName("timelineTitle");
     auto *order = new QLabel(tr("Latest first"));
@@ -343,35 +405,16 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
     reader->setWidget(content);
     body->addWidget(reader, 1);
 
-    auto *status = new QLabel(this);
-    status->setAccessibleName(tr("Citation status"));
-    status->setWordWrap(true);
-    auto *clearStatus = new QTimer(status);
-    clearStatus->setSingleShot(true);
-    connect(clearStatus, &QTimer::timeout, status, &QLabel::clear);
-    const auto links = [this, status, clearStatus](const QString &html) {
-        auto *label = new QLabel(html);
-        label->setTextFormat(Qt::RichText);
-        label->setTextInteractionFlags(Qt::TextBrowserInteraction);
-        label->setWordWrap(true);
-        connect(label, &QLabel::linkActivated, this, [status, clearStatus](const QString &url) {
-            if (!QDesktopServices::openUrl(QUrl(url))) {
-                clearStatus->stop();
-                status->setText(tr("Could not open the link. Right-click it to copy the address."));
-            }
-        });
-        return label;
-    };
-
     // Build the timeline exclusively from published references. Keep the
     // original indices so citation and BibTeX actions stay bound to each paper.
     QVector<int> entries;
-    for (int i = 0; i < int(std::size(papers)); ++i) entries.append(i);
+    for (int i = 0; i < int(std::size(papers)); ++i)
+        if (papers[i].track == track) entries.append(i);
     std::stable_sort(entries.begin(), entries.end(), [](int a, int b) {
         return papers[a].timelineMonth > papers[b].timelineMonth;
     });
 
-    const auto addText = [](QVBoxLayout *layout, const QString &text, const QString &role) {
+    const auto addText = [](QBoxLayout *layout, const QString &text, const QString &role) {
         auto *label = new QLabel(text);
         label->setTextFormat(Qt::PlainText);
         label->setObjectName(role);
@@ -394,17 +437,38 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
         navigator->addItem(caption, year);
         navigator->setItemData(headings.size(), name, MethodRole);
         navigator->setItemData(headings.size(), caption, Qt::ToolTipRole);
-        auto *method = new QLabel(caption);
-        method->setObjectName("method");
-        method->setWordWrap(true);
-        headings << method;
-        auto *bar = new QBoxLayout(QBoxLayout::LeftToRight);
-        bar->setObjectName("referenceHeading");
-        bar->addWidget(method, 1);
-        list->addLayout(bar);
+        auto *heading = new QBoxLayout(QBoxLayout::LeftToRight);
+        rows << heading;
+        headings << addText(heading, caption, "method");
+        addText(heading, tr(paper.keywords), "keywords")->setAccessibleName(tr("Keywords"));
+        heading->setStretch(1, 1);
+        list->addLayout(heading);
 
+        addText(list, paper.title, "paperTitle");
+        addText(list, paper.authorNames() + " · " + paper.publication(), "bibliography");
+        QString article = paper.doi.isEmpty() ? link(tr("Journal article"), paper.url())
+                                              : "DOI&nbsp; " + link(paper.doi, paper.url());
+        if (!paper.doi.isEmpty() && !paper.articleUrl.isEmpty())
+            article += " &nbsp;· " + link(tr("HFUT project history"), paper.articleUrl);
+        list->addWidget(status->links(article));
+
+        auto *tools = new QBoxLayout(QBoxLayout::LeftToRight);
+        rows << tools;
+        QStringList sources;
+        for (const auto &source : paper.sources) {
+            const auto url = source.path.startsWith("https://") ? source.path : publishedSource + source.path;
+            sources << link(tr(source.label), url);
+        }
+        if (!sources.isEmpty()) {
+            auto *code = status->links(tr("Source code").toHtmlEscaped() + "&nbsp;&nbsp; "
+                                       + sources.join(" &nbsp;·&nbsp; "));
+            code->setObjectName("sourceLinks");
+            tools->addWidget(code, 1);
+        }
         auto *actions = new QHBoxLayout;
-        bar->addLayout(actions);
+        actions->addStretch();
+        tools->addLayout(actions);
+        list->addLayout(tools);
         const auto copyButton = [&](const QString &label, const QString &id, const QString &hint,
                                     const QString &text, const QString &confirmation) {
             auto *button = new QPushButton(label);
@@ -412,10 +476,8 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
             button->setAccessibleName(label + " — " + caption);
             button->setToolTip(hint);
             button->setAutoDefault(false);
-            connect(button, &QPushButton::clicked, this, [status, clearStatus, text, confirmation] {
-                QApplication::clipboard()->setText(text);
-                status->setText(confirmation);
-                clearStatus->start(2500);
+            connect(button, &QPushButton::clicked, status, [status, text, confirmation] {
+                status->copy(text, confirmation);
             });
             actions->addWidget(button);
         };
@@ -423,29 +485,6 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
                    paper.citation(), tr("Citation copied."));
         copyButton(tr("Copy BibTeX"), "copyBibTeX", tr("Copy this paper's BibTeX entry for a .bib file."),
                    paper.bibTeX(), tr("BibTeX copied."));
-
-        addText(list, paper.authors.join(", "), "authors")->setAccessibleName(tr("Authors"));
-        addText(list, tr(paper.keywords), "keywords")->setAccessibleName(tr("Keywords"));
-        addText(list, tr(paper.contribution), "contribution")->setAccessibleName(tr("Contribution"));
-        auto *publication = new QFrame;
-        publication->setObjectName("publication");
-        auto *details = new QVBoxLayout(publication);
-        addText(details, paper.title, "paperTitle");
-        addText(details, paper.publication(), "journal");
-        QString article = paper.doi.isEmpty() ? link(tr("Journal article"), paper.url())
-                                               : "DOI&nbsp; " + link(paper.doi, paper.url());
-        if (!paper.doi.isEmpty() && !paper.articleUrl.isEmpty())
-            article += " &nbsp;· " + link(tr("HFUT project history"), paper.articleUrl);
-        details->addWidget(links(article));
-        list->addWidget(publication);
-
-        QStringList sources;
-        for (const auto &source : paper.sources) {
-            const auto url = source.path.startsWith("https://") ? source.path : publishedSource + source.path;
-            sources << link(tr(source.label), url);
-        }
-        if (!sources.isEmpty())
-            list->addWidget(links(tr("Source code").toHtmlEscaped() + "&nbsp;&nbsp; " + sources.join(" &nbsp;·&nbsp; ")));
     }
     list->addStretch();
 
@@ -456,7 +495,7 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
     connect(reflow, &QTimer::timeout, this, [this] { jumpTo(navigator->currentIndex()); });
     // The scrollbar may clamp its value before the dialog gets resizeEvent.
     connect(reader->verticalScrollBar(), &QScrollBar::rangeChanged, reflow, qOverload<>(&QTimer::start));
-    connect(navigator, qOverload<int>(&QComboBox::activated), this, &AlgorithmReferencesDialog::jumpTo);
+    connect(navigator, qOverload<int>(&QComboBox::activated), this, &ReferencePage::jumpTo);
     connect(timeline->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex &index) {
         if (index.row() != navigator->currentIndex()) jumpTo(index.row());
     });
@@ -469,55 +508,27 @@ AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent) : QDialog(
         if (row != navigator->currentIndex()) selectRow(row);
     });
     selectRow(0);
-
-    auto *footer = new QHBoxLayout;
-    auto *github = links(link(tr("iFCN on GitHub"), repository));
-    github->setWordWrap(false);
-    footer->addWidget(github);
-    footer->addWidget(status, 1, Qt::AlignCenter);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    footer->addWidget(buttons);
-    outer->addLayout(footer);
-    UiScale::installZoomShortcuts(this);
-    UiScale::onChanged(this, [this, header, compact, list, footer] {
-        const int scale = parentWidget() ? UiScale::workspacePercent(parentWidget()->window()->size()) : UiScale::percent();
-        const auto px = [scale](int n) { return UiScale::px(n, scale); };
-        compact->setContentsMargins(px(16), px(9), px(16), px(9));
-        header->setContentsMargins(px(18), px(20), px(18), px(14));
-        list->setContentsMargins(px(26), px(22), px(26), px(22));
-        list->setSpacing(px(11));
-        for (auto *block : reader->findChildren<QFrame *>("publication")) {
-            block->layout()->setContentsMargins(px(15), px(10), px(12), px(10));
-            block->layout()->setSpacing(px(5));
-        }
-        footer->setContentsMargins(px(16), px(9), px(16), px(9));
-        setFont(UiScale::uiFont(scale));
-        setStyleSheet(UiScale::style(QStringLiteral(
-            "QWidget#referenceList { background: #ffffff; }"
-            "QWidget#referenceSidebar { background: #f5f6f8; border-right: 1px solid #e2e7ed; }"
-            "QListView#referenceTimeline { background: #f5f6f8; border: none; }"
-            "QComboBox, QPushButton { font-size: @uiFont; }"
-            "QLabel { font-size: 14px; }"
-            "QListView#referenceTimeline { font-size: 16px; }"
-            "QLabel { background: transparent; color: #53667c; }"
-            "QLabel#timelineTitle { color: #202c38; font-size: 18px; font-weight: 600; }"
-            "QLabel#method { color: #202c38; font-size: 21px; font-weight: 600; }"
-            "QLabel#authors { color: #34445a; font-size: 15px; font-weight: 500; }"
-            "QLabel#keywords { color: #144d81; font-weight: 500; }"
-            "QLabel#contribution { color: #273342; font-size: 16px; }"
-            "QFrame#publication { background: #f5f6f8; border: none; border-left: 3px solid #b9c3cf; }"
-            "QLabel#paperTitle { color: #293849; font-weight: 600; font-size: 15px; }"
-            "QFrame#divider { background: #e2e7ed; }"
-            "QPushButton { min-height: 21px; padding: 2px 9px; }"), scale));
-        timeline->ensurePolished();
-        sidebar->setFixedWidth(timeline->sizeHintForColumn(0) + timeline->style()->pixelMetric(QStyle::PM_ScrollBarExtent));
-        updateNavigation();
-    });
-    resize(UiScale::windowSize(this, {1180, 780}));
 }
 
-void AlgorithmReferencesDialog::selectRow(int row)
+int ReferencePage::sidebarWidth() const
+{
+    timeline->ensurePolished();
+    return timeline->sizeHintForColumn(0) + timeline->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+}
+
+void ReferencePage::applyScale(int scale, int width)
+{
+    const auto px = [scale](int n) { return UiScale::px(n, scale); };
+    compactBar->layout()->setContentsMargins(px(16), px(9), px(16), px(9));
+    header->setContentsMargins(px(16), px(16), px(16), px(12));
+    auto *list = reader->widget()->layout();
+    list->setContentsMargins(px(24), px(18), px(24), px(18));
+    list->setSpacing(px(8));
+    sidebar->setFixedWidth(width);
+    updateNavigation();
+}
+
+void ReferencePage::selectRow(int row)
 {
     navigator->setCurrentIndex(row);
     const QModelIndex item = timeline->model()->index(row, 0);
@@ -525,7 +536,7 @@ void AlgorithmReferencesDialog::selectRow(int row)
     timeline->scrollTo(item);
 }
 
-void AlgorithmReferencesDialog::jumpTo(int row)
+void ReferencePage::jumpTo(int row)
 {
     if (auto *heading = headings.value(row)) {
         reader->verticalScrollBar()->setValue(heading->y() - reader->widget()->layout()->contentsMargins().top());
@@ -534,20 +545,83 @@ void AlgorithmReferencesDialog::jumpTo(int row)
     }
 }
 
-void AlgorithmReferencesDialog::updateNavigation()
+void ReferencePage::updateNavigation()
 {
     reflow->start(0);
     const int em = font().pixelSize();
     const bool wide = width() >= sidebar->width() + 36 * em;
     sidebar->setVisible(wide);
     compactBar->setVisible(!wide);
+    jumpLabel->setVisible(width() >= 32 * em);
     const int available = width() - (wide ? sidebar->width() : 0);
-    for (auto *bar : reader->findChildren<QBoxLayout *>("referenceHeading"))
-        bar->setDirection(available < 40 * em ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    const bool narrow = available < 40 * em;
+    for (auto *heading : headings)
+        heading->setWordWrap(narrow);
+    for (auto *row : rows)
+        row->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
 }
 
-void AlgorithmReferencesDialog::resizeEvent(QResizeEvent *event)
+void ReferencePage::resizeEvent(QResizeEvent *event)
 {
-    QDialog::resizeEvent(event);
+    QWidget::resizeEvent(event);
     updateNavigation();
+}
+} // namespace
+
+AlgorithmReferencesDialog::AlgorithmReferencesDialog(QWidget *parent, Track initialTrack) : QDialog(parent)
+{
+    setWindowTitle(tr("Research Timeline"));
+    setObjectName("algorithmReferencesDialog");
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    auto *status = new CitationStatus;
+    auto *tracks = new QTabWidget;
+    tracks->setObjectName("referenceTracks");
+    tracks->setDocumentMode(true);
+    tracks->tabBar()->setExpanding(false);
+    tracks->tabBar()->setDrawBase(false);
+    auto *qca = new ReferencePage(Track::QCA, status);
+    auto *molecular = new ReferencePage(Track::Molecular, status);
+    tracks->addTab(qca, "QCA");
+    tracks->addTab(molecular, tr("Molecular FCN"));
+    tracks->setCurrentWidget(initialTrack == Track::Molecular ? molecular : qca);
+    outer->addWidget(tracks, 1);
+
+    auto *footer = new QHBoxLayout;
+    auto *github = status->links(link(tr("iFCN on GitHub"), repository));
+    github->setWordWrap(false);
+    footer->addWidget(github);
+    footer->addWidget(status, 1, Qt::AlignCenter);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    footer->addWidget(buttons);
+    outer->addLayout(footer);
+    UiScale::installZoomShortcuts(this);
+    UiScale::onChanged(this, [this, qca, molecular, footer] {
+        const int scale = parentWidget() ? UiScale::workspacePercent(parentWidget()->window()->size()) : UiScale::percent();
+        const auto px = [scale](int n) { return UiScale::px(n, scale); };
+        footer->setContentsMargins(px(16), px(9), px(16), px(9));
+        setFont(UiScale::uiFont(scale));
+        setStyleSheet(UiScale::style(QStringLiteral(
+            "QTabBar { font-size: 14px; font-weight: 600; }"
+            "QTabBar::tab { padding: 9px 24px; border: none; border-bottom: 2px solid transparent; }"
+            "QTabBar::tab:selected { color: @activeInk; background: @tabActive; border-bottom-color: @accent; }"
+            "QWidget#referenceList { background: #ffffff; }"
+            "QWidget#referenceSidebar { background: #f5f6f8; border-right: 1px solid #e2e7ed; }"
+            "QListView#referenceTimeline { background: #f5f6f8; border: none; font-size: 14px; }"
+            "QComboBox, QPushButton { font-size: @uiFont; }"
+            "QLabel { font-size: @uiFont; background: transparent; color: #53667c; }"
+            "QLabel#timelineTitle { color: #202c38; font-size: 16px; font-weight: 600; }"
+            "QLabel#method { color: @activeInk; font-size: 14px; font-weight: 600; }"
+            "QLabel#keywords, QLabel#sourceLinks { font-size: 12px; }"
+            "QLabel#paperTitle { color: #202c38; font-size: 16px; font-weight: 600; }"
+            "QLabel#bibliography { color: #34445a; font-size: 14px; }"
+            "QFrame#divider { background: #e2e7ed; }"
+            "QPushButton { min-height: 21px; padding: 2px 9px; }"), scale));
+        const int width = qMax(qca->sidebarWidth(), molecular->sidebarWidth());
+        qca->applyScale(scale, width);
+        molecular->applyScale(scale, width);
+    });
+    resize(UiScale::windowSize(this, {1180, 780}));
 }

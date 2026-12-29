@@ -218,6 +218,16 @@ std::size_t commonPhysicalPrefixLength(const std::vector<position>& left,
     return length;
 }
 
+// Exercise both the full exporter and the memory-saving metrics path.
+auto checkedSites(const Mapping& mapping, const std::vector<std::vector<position>>& routes,
+                  MappingMode mode = MappingMode::Sequential)
+{
+    const auto sites = mapping.physicalCellSites(routes, mode);
+    if (mapping.physicalCellCount(routes, mode) != sites.size())
+        throw std::runtime_error("metrics and exported layer sites disagree");
+    return sites;
+}
+
 } // namespace
 
 int main()
@@ -344,7 +354,7 @@ int main()
 
     // The same layer-aware connectivity/ownership DRC also applies to
     // combinational routes, including legal shared fanout and crossings.
-    static_cast<void>(mapping.physicalCellSites(routes, MappingMode::Combinational));
+    static_cast<void>(checkedSites(mapping, routes, MappingMode::Combinational));
 
     std::size_t crossoverCount = 0;
     for (const auto& routeEntry : mapping.crossline_list) {
@@ -409,6 +419,15 @@ int main()
         std::cerr << "local legacy crossover turn was rejected: "
                   << validationError << '\n';
         return 6;
+    }
+
+    Mapping repeatedSite;
+    repeatedSite.crossline_list[{{1, 0}, {3, 4}}].push_back(
+        {{9, 9}, {8, 9}, {9, 9}});
+    if (repeatedSite.validate_crossovers(&validationError) ||
+        validationError.find("repeated cell") == std::string::npos) {
+        std::cerr << "failed to detect a repeated site at the last bit of a 5x5 tile\n";
+        return 1;
     }
 
     Mapping invalidLiftedCorridor;
@@ -586,7 +605,7 @@ int main()
         return 33;
     }
     const auto layeredSites =
-        layeredCrossing.physicalCellSites(layeredCoarseRoute);
+        checkedSites(layeredCrossing, layeredCoarseRoute);
     if (layeredSites.size() != expectedLayeredPath.size() ||
         !std::all_of(expectedLayeredPath.begin(), expectedLayeredPath.end(),
                      [&](const PhysicalCellSite& site) {
@@ -610,8 +629,7 @@ int main()
     };
     cornerNot.node_mapping(cornerNodes, MappingMode::Combinational);
     cornerNot.mapping_line(cornerRoutes, MappingMode::Combinational);
-    const auto cornerSites = cornerNot.physicalCellSites(
-        cornerRoutes, MappingMode::Combinational);
+    const auto cornerSites = checkedSites(cornerNot, cornerRoutes, MappingMode::Combinational);
     for (const PhysicalCellSite &site :
          std::vector<PhysicalCellSite>{{9, 7, 0}, {8, 8, 0},
                                       {7, 8, 0}, {7, 9, 0}}) {
@@ -637,7 +655,7 @@ int main()
         if (distance == 2) paths[0].insert(paths[0].begin(), position{0, 1});
         fork.node_mapping(links, MappingMode::Combinational);
         fork.mapping_line(paths, MappingMode::Combinational);
-        const auto sites = fork.physicalCellSites(paths, MappingMode::Combinational);
+        const auto sites = checkedSites(fork, paths, MappingMode::Combinational);
         if (sites.count({10, 7, 0}) || !sites.count({9, 7, 0}) ||
             !sites.count({10, 6, 0}) || !sites.count({10, 8, 0})) {
             std::cerr << "forked inverter input gap or diagonal contacts changed\n";
@@ -686,6 +704,19 @@ int main()
             std::cerr << "broken wire failed for an unexpected reason: "
                       << error.what() << '\n';
             return 39;
+        }
+    }
+
+    for (const bool missingCell : {false, true}) {
+        try {
+            if (missingCell)
+                brokenWire.physicalCellCount(brokenCoarseRoute, MappingMode::Combinational);
+            else
+                shorted.physicalCellCount({{{0, 0}, {1, 0}}}, MappingMode::Combinational);
+            throw std::logic_error("cell counting accepted invalid physical geometry");
+        } catch (const std::runtime_error& error) {
+            const char* expected = missingCell ? "physical route is disconnected" : "fixed input";
+            if (std::string(error.what()).find(expected) == std::string::npos) throw;
         }
     }
 

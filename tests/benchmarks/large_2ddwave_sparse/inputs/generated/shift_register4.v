@@ -1,0 +1,23 @@
+module ifcn_cut_shift_register4(q0,q1,q2,q3,i0,i1,i2,d0,d1,d2,d3);
+input q0,q1,q2,q3,i0,i1,i2;
+output d0,d1,d2,d3;
+wire d0,d1,d2,d3,n0,n1,n2,n3,n4,n6,n7,n8,n10,n11,n12,n14,n15,n16;
+assign n0=~i0;
+assign n1=~i1;
+assign n2=q2&n0;
+assign n3=q1&i0;
+assign n4=n2|n3;
+assign d2=n1&n4;
+assign n6=q1&n0;
+assign n7=i0&q0;
+assign n8=n6|n7;
+assign d1=n1&n8;
+assign n10=n0&q0;
+assign n11=i0&i2;
+assign n12=n10|n11;
+assign d0=n1&n12;
+assign n14=n0&q3;
+assign n15=q2&i0;
+assign n16=n14|n15;
+assign d3=n1&n16;
+endmodule

@@ -34,7 +34,18 @@ public:
     static bool configureFixedClockProcess(QProcess &process);
     void generateSVG();
 
+    void selectWaveGoal(const QString &goal, int areaSlack = 0, const QString &device = QStringLiteral("auto"));
+    void clearWaveChoices();
+    QString waveGoal() const { return wave.current; }
+    QString waveDevice() const { return wave.requestedDevice; }
+    QString waveDeviceNote() const;
+    int waveAreaSlack() const { return wave.areaSlack; }
+    int waveReferenceArea() const { return wave.referenceArea; }
+    bool hasWaveLayout(const QString &goal, int areaSlack = 0, const QString &device = QStringLiteral("auto")) const;
+    QString waveComparison() const;
+
 signals:
+    void waveChoicesChanged();
     void layoutInputReady(const QString &path, bool registerCut);
     void operationStarted(const QString &title, const QString &detail);
     void operationProgress(const QString &detail, int value, int maximum);
@@ -44,7 +55,25 @@ signals:
 private:
     void runHeuristicLayoutForFile(const QString &filePath, const LayoutOptions &options);
     void runNormalGraphDrawLayoutForFile(const QString &filePath, const LayoutOptions &options);
-    void runLarge2DDWave(const QString &filePath);
+    struct WaveResult {
+        QString path;
+        QByteArray fingerprint;
+        int area, crossings;
+        QString device, note;
+        int gpuCandidates;
+    };
+    struct WaveSession {
+        QString source, current;
+        QString requestedDevice = QStringLiteral("auto");
+        QByteArray fingerprint;
+        QMap<QString, WaveResult> results;
+        int areaSlack = 0;
+        int referenceArea = 0;
+    } wave;
+    quint64 designRevision = 0;
+    void runLarge2DDWave(const QString &filePath, const QString &goal, int areaSlack = 0,
+                         const QString &device = QStringLiteral("cpu"));
+    void showWaveResult(WaveSession session);
     void runGraphRender(const QString &filePath, const LayoutOptions &options);
 
     void finishGraphRender(const QString &filePath, const LayoutOptions &settings,

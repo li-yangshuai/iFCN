@@ -15,7 +15,6 @@
 #include <QStyleOptionGraphicsItem>
 #include <QWindow>
 #include <algorithm>
-#include <charconv>
 #include <iterator>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,6 +22,7 @@
 #include <exception>
 #include <string>
 #include "layout/FixedClock.h"
+#include <mapping/io/ifcnGeometry.h>
 #include <mapping/io/ifcnMappingMetadata.h>
 #include "ui/mainwindow/MainWindow.h"
 
@@ -403,6 +403,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     bool nodeSection = false;
     bool pathSection = false;
     bool phaseSection = false;
+    bool phaseMapSeen = false;
     bool physicalPhaseSection = false;
     bool physicalPhaseSectionSeen = false;
     bool physicalPhaseTraceSeen = false;
@@ -566,6 +567,13 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             continue;
         }
 
+        if (line.startsWith("#phase count:")) {
+            const QString count = line.section(':', 1).trimmed();
+            if ((count != "3" && count != "4") || metadata.contains("phase count")) {
+                parseError = QStringLiteral("invalid or duplicate IFCN phase count");
+                break;
+            }
+        }
         if (line.startsWith("#")) {
             parseMetadataLine(line);
         }
@@ -605,7 +613,13 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             continue;
         }
         else if (line.startsWith("#phase map") || line.startsWith("#encoded phase map")) {
-            if (line.startsWith("#encoded phase map")) legacyEncodedPhaseMap = true;
+            const bool encoded = line.startsWith("#encoded phase map");
+            if (phaseMapSeen && (!phaseSection || encoded != legacyEncodedPhaseMap)) {
+                parseError = QStringLiteral("duplicate or mismatched IFCN phase map section");
+                break;
+            }
+            phaseMapSeen = true;
+            legacyEncodedPhaseMap = encoded;
             if (rejectDanglingDistance()) break;
             const bool opening = !phaseSection;
             phaseSection = opening;
@@ -655,10 +669,15 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             continue;
         }
 
-        if (nodeSection && line.contains(',')) {
-            parseNodeLine(line);
-        } 
-        else if (pathSection && line.contains(':')) {
+        if (nodeSection) {
+            try {
+                parseNodeLine(line);
+            } catch (const std::exception &error) {
+                parseError = QString::fromUtf8(error.what());
+                break;
+            }
+        }
+        else if (pathSection) {
             QPair<int, int> parsedEdge;
             QString routeError;
             if (!parsePathLine(line,
@@ -676,7 +695,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             pendingIterationDistance = 0;
             hasPendingIterationDistance = false;
         }
-        else if (phaseSection && (line.contains(':') || phasePeriod)) {
+        else if (phaseSection) {
             try {
                 parsePhaseLine(line);
             } catch (const std::exception &error) {
@@ -691,6 +710,11 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     if (parseError.isEmpty() && hasPendingIterationDistance) {
         rejectDanglingDistance();
     }
+    if (parseError.isEmpty() && phaseSection)
+        parseError = QStringLiteral("IFCN phase map section is not closed");
+    if (parseError.isEmpty() && phaseCodecDeclared && metadata.contains("phase count") &&
+        metadata.value("phase count").toInt() != phaseCodecPhaseCount)
+        parseError = QStringLiteral("phase codec conflicts with IFCN phase count");
     if (parseError.isEmpty() && physicalPhaseSection) {
         parseError = QStringLiteral("IFCN physical phase map section is not closed");
     }
@@ -700,7 +724,8 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     const qulonglong areaLimit = environmentLimit("IFCN_MAX_INTERACTIVE_LAYOUT_AREA", 300000);
     const bool skipByCellCount = cellCount > 0 && exceedsInteractiveLimit(cellCount, cellLimit);
     const bool skipByArea = cellCount == 0 && layoutArea > 0 && exceedsInteractiveLimit(layoutArea, areaLimit);
-    if (parseError.isEmpty() && (packedPhasesSeen || phaseCodecDeclared || legacyEncodedPhaseMap)) {
+    if (parseError.isEmpty() && (packedPhasesSeen || phaseCodecDeclared || legacyEncodedPhaseMap ||
+                                 (phaseMapSeen && !hasPhysicalPhaseMap))) {
         QSet<QPoint> occupied;
         for (const auto &node : nodes) occupied.insert(node.pos);
         // The period defines all phases. A gate preview only draws clock
@@ -716,7 +741,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
         } else {
             for (const auto &point : occupied) {
                 if (!coordPhaseMap.contains(point)) {
-                    parseError = QStringLiteral("packed phase map is missing occupied tile (%1,%2)")
+                    parseError = QStringLiteral("IFCN phase map is missing occupied tile (%1,%2)")
                         .arg(point.x()).arg(point.y());
                     break;
                 }
@@ -1177,24 +1202,12 @@ void GateLevelMapping::updateMappingMetrics(qulonglong cellCount, qulonglong cro
 
 void GateLevelMapping::parseNodeLine(const QString &line)
 {
-    // 格式: 0, pi00, Input, (0,0);
-    QString clean = line;
-    clean.remove(';');
-    QStringList parts = clean.split(',', QString::SkipEmptyParts);
-    if (parts.size() < 4) return;
-
-    NodeInfo node;
-    node.index = parts[0].trimmed().toInt();
-    node.name  = parts[1].trimmed();
-    node.type  = parts[2].trimmed().toLower();
-
-    static const QRegularExpression posPattern("\\((\\d+),(\\d+)\\)");
-    QRegularExpressionMatch match = posPattern.match(line);
-    if (match.hasMatch()) {
-        node.pos = QPoint(match.captured(1).toInt(), match.captured(2).toInt());
-    }
-
-    nodes.insert(node.index, node);
+    const auto [id, node] = fcngraph::IfcnGeometryLine(line.toStdString()).node();
+    if (nodes.contains(id))
+        throw std::runtime_error("duplicate IFCN node " + std::to_string(id));
+    nodes.insert(id, NodeInfo{id, QString::fromStdString(node.name),
+                              QString::fromStdString(node.type),
+                              QPoint(node.pos.first, node.pos.second)});
 }
 
 bool GateLevelMapping::parsePathLine(const QString &line,
@@ -1202,48 +1215,21 @@ bool GateLevelMapping::parsePathLine(const QString &line,
                                      QPair<int, int> *parsedEdge,
                                      QString *errorMessage)
 {
-    // 格式: (1,2): (10,10),(11,10),(12,10);
-    static const QRegularExpression header("\\((\\d+),(\\d+)\\):");
-    QRegularExpressionMatch headMatch = header.match(line);
-    if (!headMatch.hasMatch()) {
-        if (errorMessage != nullptr) {
-            *errorMessage = QStringLiteral("malformed route declaration");
-        }
-        return false;
-    }
-
-    int u = headMatch.captured(1).toInt();
-    int v = headMatch.captured(2).toInt();
-    const QPair<int, int> edge{u, v};
-    if (routes.contains(edge)) {
-        if (errorMessage != nullptr) {
-            *errorMessage = QStringLiteral("duplicate IFCN route %1->%2")
-                                .arg(u).arg(v);
-        }
-        return false;
-    }
-
     QVector<QPoint> path;
-    // Routes may contain millions of coordinates in total. Parse the
-    // unsigned (x,y) pairs without allocating a match and two strings per tile.
-    const QByteArray bytes = line.toLatin1();
-    const char *cursor = bytes.constData() + headMatch.capturedEnd();
-    const char *end = bytes.constData() + bytes.size();
-    while (cursor != end) {
-        if (*cursor != '(') { ++cursor; continue; }
-        int x, y;
-        auto a = std::from_chars(cursor + 1, end, x);
-        if (a.ec != std::errc{} || a.ptr == end || *a.ptr != ',' || x < 0) {
-            if (errorMessage) *errorMessage = QStringLiteral("malformed route x coordinate");
-            return false;
-        }
-        auto b = std::from_chars(a.ptr + 1, end, y);
-        if (b.ec != std::errc{} || b.ptr == end || *b.ptr != ')' || y < 0) {
-            if (errorMessage) *errorMessage = QStringLiteral("malformed route y coordinate");
-            return false;
-        }
-        path.append(QPoint(x, y));
-        cursor = b.ptr + 1;
+    QPair<int, int> edge;
+    try {
+        auto ids = fcngraph::IfcnGeometryLine(line.toStdString()).route(
+            [&](position p) { path.append(QPoint(p.first, p.second)); });
+        edge = qMakePair(ids.first, ids.second);
+    } catch (const std::exception &error) {
+        if (errorMessage) *errorMessage = QString::fromUtf8(error.what());
+        return false;
+    }
+    if (routes.contains(edge)) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("duplicate IFCN route %1->%2")
+                                .arg(edge.first).arg(edge.second);
+        return false;
     }
 
     routes.insert(edge, path);
@@ -1339,18 +1325,14 @@ void GateLevelMapping::parsePhaseLine(const QString &line)
     if ((packedPhasesSeen || phaseCodecDeclared || legacyEncodedPhaseMap) && !line.startsWith('#'))
         throw std::runtime_error("mixed or malformed packed phase map entry");
 
-    // 格式: (x,y):phase
-    QRegularExpression entry("\\((-?\\d+),(-?\\d+)\\)\\s*:\\s*(-?\\d+)");
-    QRegularExpressionMatchIterator it = entry.globalMatch(line);
-
-    while (it.hasNext()) {
-        QRegularExpressionMatch m = it.next();
-        QPoint pt(m.captured(1).toInt(), m.captured(2).toInt());
-        if (pt.x() < 0 || pt.y() < 0) {
-            continue;
-        }
-        coordPhaseMap.insert(pt, m.captured(3).toInt());
-    }
+    const int count = metadata.value("phase count", "4").toInt();
+    fcngraph::IfcnGeometryLine(line.toStdString()).expandedPhases(
+        count, [&](position tile, int phase) {
+            const QPoint point(tile.first, tile.second);
+            if (coordPhaseMap.contains(point))
+                throw std::runtime_error("duplicate phase entry");
+            coordPhaseMap.insert(point, phase);
+        });
 }
 
 bool GateLevelMapping::parsePhysicalPhaseLine(const QString &line,
@@ -1418,7 +1400,7 @@ bool GateLevelMapping::parsePhysicalPhaseLine(const QString &line,
 
 void GateLevelMapping::parsePhaseCodecLine(const QString &line)
 {
-    if (phaseCodecDeclared || packedPhasesSeen)
+    if (phaseCodecDeclared || packedPhasesSeen || !coordPhaseMap.isEmpty())
         throw std::runtime_error("duplicate or late phase codec declaration");
     const QRegularExpression phaseCountPattern("phase_count\\s*=\\s*(\\d+)");
     const QRegularExpression blockSizePattern("block_size\\s*=\\s*(\\d+)");
@@ -1436,8 +1418,6 @@ void GateLevelMapping::parsePhaseCodecLine(const QString &line)
     if (encoding.captured(1) == QStringLiteral("periodic_hex_2bit_row_major")) {
         if (phaseCodecPhaseCount != phaseCodecBlockSize)
             throw std::runtime_error("periodic phase block_size must equal phase_count");
-        if (!coordPhaseMap.isEmpty())
-            throw std::runtime_error("mixed periodic and expanded phase map entries");
         phasePeriod.emplace();
     } else if (encoding.captured(1) != QStringLiteral("packed_hex_2bit_row_major")) {
         throw std::runtime_error("unsupported phase codec encoding");
@@ -1448,8 +1428,6 @@ void GateLevelMapping::parsePhaseCodecLine(const QString &line)
 QString GateLevelMapping::expandPeriodicPhases(const QSet<QPoint> &occupied)
 {
     if (phasePeriod->empty()) return QStringLiteral("periodic phase map is missing tile(0,0)");
-    if (metadata.contains("phase count") && metadata.value("phase count").toInt() != phaseCodecPhaseCount)
-        return QStringLiteral("periodic phase count conflicts with IFCN phase count");
     metadata.insert("phase count", QString::number(phaseCodecPhaseCount));
 
     // The writer already applied the crop and pattern offset. The matrix's
@@ -1551,11 +1529,18 @@ void GateLevelMapping::applyClockSchemePhaseTemplate()
 
 QString GateLevelMapping::validateParsedRouteGeometry() const
 {
+    if (nodes.isEmpty()) return QStringLiteral("IFCN layout contains no nodes");
     QHash<QPoint, int> nodeAtCoordinate;
     QMap<int, QSet<QPoint>> inputPortsBySink;
     QMap<int, QPoint> gateLaunchPorts;
     for (auto nodeIt = nodes.cbegin(); nodeIt != nodes.cend(); ++nodeIt) {
-        nodeAtCoordinate.insert(nodeIt.value().pos, nodeIt.key());
+        const auto &node = nodeIt.value();
+        const auto prior = nodeAtCoordinate.constFind(node.pos);
+        if (prior != nodeAtCoordinate.cend())
+            return QStringLiteral("IFCN nodes %1 and %2 share tile (%3,%4)")
+                .arg(nodes.constFind(prior.value()).value().name, node.name)
+                .arg(node.pos.x()).arg(node.pos.y());
+        nodeAtCoordinate.insert(node.pos, nodeIt.key());
     }
 
     for (auto routeIt = routes.cbegin(); routeIt != routes.cend(); ++routeIt) {

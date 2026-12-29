@@ -1,4 +1,5 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/UiScale.h"
 #include "ui/widgets/LayoutDialog.h"
 #include <QFileInfo>
@@ -480,7 +481,7 @@ void MainWindow::setDirty(bool on)
 void MainWindow::updateUi()
 {
     saveAction->setEnabled(isWindowModified() || verilogSourceEditor->document()->isModified());
-    //更新Action状态
+    if (tabHost) tabHost->updateTabTitle(this, curFile.isEmpty() ? verilogSourceFilePath : curFile);
 }
 void MainWindow::toggleStatusBar(bool checked)
 {

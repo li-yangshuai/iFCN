@@ -12,3 +12,7 @@ results/**/*.md text eol=lf
 # Layout and reference hashes are byte-exact on all platforms.
 *.qll text eol=lf
 *.m text eol=lf
+
+# Preserve the original sparse experiment manifest and input hashes.
+tests/benchmarks/large_2ddwave_sparse/inputs/coverage.csv -text whitespace=cr-at-eol
+tests/benchmarks/large_2ddwave_sparse/inputs/generated/*.v -text

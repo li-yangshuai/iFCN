@@ -7,8 +7,12 @@ from collections import defaultdict
 import graphlib
 
 
-def validate_clock_epochs(nodes, routes, phases, *, max_same_phase=4):
-    """Lift modulo-four phases to absolute, synchronous tile epochs.
+def _valid_phase_count(count):
+    return type(count) is int and count in (3, 4)
+
+
+def validate_clock_epochs(nodes, routes, phases, *, max_same_phase=4, phase_count=4):
+    """Lift periodic phases to absolute, synchronous tile epochs.
 
     Every route contributes exact 0/1 epoch differences. A shared tile has one
     epoch, and primary inputs launch within the first clock cycle. This catches
@@ -16,18 +20,28 @@ def validate_clock_epochs(nodes, routes, phases, *, max_same_phase=4):
     """
     adjacency = defaultdict(list)
     errors = []
+    if not _valid_phase_count(phase_count):
+        return {'passed': False, 'errors': ['IFCN phase_count must be 3 or 4'],
+                'node_epochs': {}, 'max_same_phase_tiles': max_same_phase}
+    valid_phases = range(1, phase_count + 1)
     missing = [(n['x'], n['y']) for n in nodes.values()
-               if phases.get((n['x'], n['y'])) not in (1, 2, 3, 4)]
+               if phases.get((n['x'], n['y'])) not in valid_phases]
     if missing:
         return {'passed': False, 'errors': [f'Circuit nodes have missing/invalid clock phases: {missing}'],
                 'node_epochs': {}, 'max_same_phase_tiles': max_same_phase}
     for edge, path in routes.items():
         if not path:
             continue
+        if any(phases.get(p) not in valid_phases for p in path):
+            errors.append(f'Route {edge} has an absent or invalid clock phase')
+            continue
         advance = 0
         run = 1
         for left, right in zip(path, path[1:]):
-            step = (phases[right] - phases[left]) % 4
+            step = (phases[right] - phases[left]) % phase_count
+            if step > 1:
+                errors.append(f'Route {edge} contains a backward clock step')
+                break
             advance += step
             run = run + 1 if step == 0 else 1
             if run > max_same_phase:
@@ -37,9 +51,9 @@ def validate_clock_epochs(nodes, routes, phases, *, max_same_phase=4):
             adjacency[right].append((left, -step))
         if advance < 1:
             errors.append(f'Route {edge} has no clock advance between distinct circuit nodes')
-        if len(path) >= 2 and (phases[path[-1]] - phases[path[-2]]) % 4 != 1:
+        if len(path) >= 2 and (phases[path[-1]] - phases[path[-2]]) % phase_count != 1:
             errors.append(f'Route {edge} enters its gate without a clock advance; the fanin wire must hold while the gate switches')
-        if len(path) >= 2 and not nodes[edge[0]].get('is_input') and (phases[path[1]] - phases[path[0]]) % 4 != 1:
+        if len(path) >= 2 and not nodes[edge[0]].get('is_input') and (phases[path[1]] - phases[path[0]]) % phase_count != 1:
             errors.append(f'Route {edge} leaves its gate without a clock advance; the gate must hold while its output wire switches')
     epochs = {}
     inputs = [(n['x'], n['y']) for n in nodes.values() if n.get('is_input')]
@@ -65,15 +79,43 @@ def validate_clock_epochs(nodes, routes, phases, *, max_same_phase=4):
             'max_same_phase_tiles': max_same_phase}
 
 
+def route_check_names(*, source_crossings):
+    """Names shared by general routes and the single-bend 2DDWave validator."""
+    check_names = ['dag_acyclic', 'exact_edge_coverage', 'exact_node_coverage', 'unique_node_positions',
+                   'route_endpoints', 'simple_four_connected_paths', 'no_route_through_gate',
+                   'distinct_fanin_ports', 'single_gate_output_port', 'port_sharing_geometry', 'clock_range_and_forward_steps']
+    if source_crossings:
+        check_names.append('source_aware_crossings')
+    check_names += ['global_clock_epoch_consistency', 'primary_input_launch_cycle',
+                    'gate_to_gate_clock_advance', 'gate_fanin_clock_boundary',
+                    'gate_fanout_clock_boundary',
+                    'bounded_same_phase_runs']
+    return check_names
+
+
 def validate_candidate(candidate, *, source_crossings=False):
     errors = []
+    phase_count = candidate.get('phase_count', 4)
+    if not _valid_phase_count(phase_count):
+        errors.append('IFCN phase_count must be 3 or 4')
+        phase_count = 4  # Continue collecting geometry errors safely.
+    valid_phases = range(1, phase_count + 1)
     node_list, route_list = candidate.get('nodes', []), candidate.get('routes', [])
     nodes = {int(n['id']): n for n in node_list}
     positions = {node: (int(n['x']), int(n['y'])) for node, n in nodes.items()}
     edges_list = [tuple(map(int, edge)) for edge in candidate.get('edges', [])]
     edges = set(edges_list)
     routes = {(int(r['source']), int(r['target'])): [tuple(map(int, p)) for p in r['path']] for r in route_list}
-    cells = {(int(c['x']), int(c['y'])): int(c['phase']) for c in candidate.get('cells', [])}
+    cells = {}
+    for cell in candidate.get('cells', []):
+        point = int(cell['x']), int(cell['y'])
+        phase = cell.get('phase')
+        if type(phase) is not int or phase not in valid_phases:
+            errors.append(f'IFCN phase out of range at {point}: {phase}')
+            continue
+        if point in cells and cells[point] != phase:
+            errors.append(f'Conflicting IFCN phases at {point}')
+        cells[point] = phase
     if not nodes or not edges:
         errors.append('Empty circuit or routed topology')
     if len(nodes) != len(node_list) or len(edges) != len(edges_list) or len(routes) != len(route_list):
@@ -121,7 +163,7 @@ def validate_candidate(candidate, *, source_crossings=False):
         previous_phase, phase_run = None, 0
         for index, point in enumerate(path):
             phase = cells.get(point)
-            if phase not in (1, 2, 3, 4):
+            if phase not in valid_phases:
                 errors.append(f'Route {edge} has an absent or invalid clock phase at {point}')
             phase_run = phase_run + 1 if phase == previous_phase else 1
             max_phase_run = max(max_phase_run, phase_run)
@@ -132,7 +174,7 @@ def validate_candidate(candidate, *, source_crossings=False):
                 prev = path[index - 1]
                 if abs(point[0] - prev[0]) + abs(point[1] - prev[1]) != 1:
                     errors.append(f'Route {edge} is not four-connected')
-                if phase in (1,2,3,4) and cells.get(prev) in (1,2,3,4) and (phase-cells[prev])%4 not in (0,1):
+                if phase is not None and prev in cells and (phase - cells[prev]) % phase_count not in (0, 1):
                     errors.append(f'Route {edge} contains a backward clock step')
             if 0 < index < len(path)-1:
                 before, after = path[index-1], path[index+1]
@@ -156,30 +198,17 @@ def validate_candidate(candidate, *, source_crossings=False):
             if {frozenset(first), frozenset(second)} != {frozenset('H'), frozenset('V')}:
                 errors.append(f'Route {edge} overlaps another source at a gate port without an H/V crossing')
     if source_crossings:
-        crossed_pairs = set()
         for point, sources in crossing_uses.items():
             if len(sources) <= 1:
                 continue
             values = list(sources.values())
             if len(sources) != 2 or {frozenset(v) for v in values} != {frozenset('H'), frozenset('V')}:
                 errors.append(f'Different source trees overlap without a straight H/V crossing at {point}')
-            pair = tuple(sorted(sources))
-            if pair in crossed_pairs:
-                errors.append(f'The same source-tree pair crosses more than once: {pair}')
-            crossed_pairs.add(pair)
-    check_names = ['dag_acyclic', 'exact_edge_coverage', 'exact_node_coverage', 'unique_node_positions',
-                   'route_endpoints', 'simple_four_connected_paths', 'no_route_through_gate',
-                   'distinct_fanin_ports', 'single_gate_output_port', 'port_sharing_geometry', 'clock_range_and_forward_steps']
-    if source_crossings:
-        check_names.append('source_aware_crossings')
     timing = {'passed': False, 'errors': ['Geometry must pass before clock-epoch validation']}
     if not errors:
-        timing = validate_clock_epochs(nodes, routes, cells)
+        timing = validate_clock_epochs(nodes, routes, cells, phase_count=phase_count)
         errors.extend(timing['errors'])
-    check_names += ['global_clock_epoch_consistency', 'primary_input_launch_cycle',
-                    'gate_to_gate_clock_advance', 'gate_fanin_clock_boundary',
-                    'gate_fanout_clock_boundary',
-                    'bounded_same_phase_runs']
+    check_names = route_check_names(source_crossings=source_crossings)
     return {'passed': not errors, 'checks': check_names, 'errors': errors,
             'max_same_phase_run': max_phase_run, 'topological_order': topological_order,
             'clock_timing': timing,
@@ -214,13 +243,13 @@ def export_native_ifcn(candidate, output, algorithm, *, fixed_scheme=None):
     max_x, max_y = max(p[0] for p in used), max(p[1] for p in used)
     width, height = max_x-min_x+1, max_y-min_y+1
     phase_count = candidate.get('phase_count', 4)
-    if phase_count not in (3, 4):
+    if not _valid_phase_count(phase_count):
         raise ValueError('IFCN phase_count must be 3 or 4')
     phases = {}
     for cell in candidate['cells']:
         point = (cell['x'], cell['y'])
         phase = cell['phase']
-        if not isinstance(phase, int) or not 1 <= phase <= phase_count:
+        if type(phase) is not int or not 1 <= phase <= phase_count:
             raise ValueError(f'IFCN phase out of range at {point}: {phase}')
         if point in phases and phases[point] != phase:
             raise ValueError(f'Conflicting IFCN phases at {point}')

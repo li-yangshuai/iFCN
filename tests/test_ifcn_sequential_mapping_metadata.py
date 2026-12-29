@@ -286,6 +286,124 @@ def assert_energy_rejected(
     assert expected in result.stderr.lower(), (name, result.stderr)
 
 
+def check_invalid_geometry(root: Path, metrics: Path, energy: Path, gui: Path) -> None:
+    # Both inputs participate in routes, so silently merging them changes the circuit.
+    collision = """#nodes info
+0, a, input, (0,0);
+1, b, input, (0,0);
+2, x, output, (2,0);
+3, y, output, (0,2);
+#nodes info
+#paths info
+(0,2): (0,0),(1,0),(2,0);
+(1,3): (0,0),(0,1),(0,2);
+#paths info
+"""
+    valid = layout(headers=[], directives=[], phases=ROUTE_TILES)
+    for name, text in {
+        "collision": collision,
+        "bad_endpoint": valid.replace("(0,1): (0,0)", "(1,0): (0,0)"),
+        "unknown_node": valid.replace("(0,1): (0,0)", "(0,9): (0,0)"),
+        "duplicate_id": valid.replace("1, output_z", "0, output_z"),
+        "negative_node": valid.replace("Input, (0,0)", "Input, (-1,0)"),
+        "negative_tile": valid.replace(": (0,0),", ": (-1,0),(0,0),"),
+        "coordinate_overflow": valid.replace("Input, (0,0)", "Input, (4294967296,0)"),
+        "gap": valid.replace("(0,1),(1,1),(2,1)", "(0,1),(2,1)"),
+        "malformed": "not a layout",
+    }.items():
+        source = write_case(root, name, text)
+        for result in (run_metrics(metrics, source), run_energy(energy, source, root / name)):
+            assert result.returncode > 0, (name, result)
+        assert not (root / f"{name}_energy_input.qca").exists()
+        if name in {"collision", "bad_endpoint", "negative_node"}:
+            target = root / f"{name}.svg"
+            result = run_gui_export(gui, source, target)
+            assert result.returncode > 0 and not target.exists(), (name, result)
+
+
+def check_qca_inputs(root: Path, binary: Path, gui: Path, source: Path) -> None:
+    raw = source.read_bytes()
+    upper = root / "upper.QCA"
+    upper.write_bytes(raw)
+    valid_svg = root / "direct.svg"
+    opened = run_gui_export(gui, source, valid_svg)
+    assert opened.returncode == 0 and valid_svg.stat().st_size, opened
+    # Compare actual cell counts and energies. A successful exit alone cannot
+    # distinguish a correctly simulated .QCA file from an empty IFCN mapping.
+    summaries = []
+    for path in (source, upper):
+        prefix = root / f"direct_{path.stem}"
+        mapped = run_energy(binary, path, prefix)
+        assert mapped.returncode == 0 and f"qca={path}" in mapped.stdout, mapped
+        result = subprocess.run(
+            [binary, path, prefix, "--fast", "--duration", "2e-12"],
+            text=True, capture_output=True, check=True,
+        )
+        summaries.append(result.stdout.splitlines()[0])
+        assert f"cells={len(qca_cells(source))} " in summaries[-1], result
+    assert summaries[0] == summaries[1], summaries
+
+    # Corrupt one ordinary cell at a time. Keep the preceding substrate, labels,
+    # and other cell layers intact so the file still reaches the cell parser.
+    cell_pattern = rb"\[TYPE:QCADCell\].*?\[#TYPE:QCADCell\]"
+    cell = next(block for block in re.findall(cell_pattern, raw, re.S)
+                if b"cell_function=QCAD_CELL_NORMAL" in block)
+
+    def change(key: bytes, value: bytes, *, dot: bool = False) -> bytes:
+        start = cell.index(b"[TYPE:CELL_DOT]") if dot else 0
+        modified, count = re.subn(
+            rb"^" + re.escape(key) + rb"=[^\r\n]*", key + b"=" + value,
+            cell[start:], count=1, flags=re.M,
+        )
+        assert count == 1 and modified != cell[start:], key
+        return raw.replace(cell, cell[:start] + modified, 1)
+
+    # Some original QCADesigner files contain long, finite decimal potentials
+    # and a Windows "unset" sentinel for spin. Both must remain readable.
+    legacy = root / "legacy.qca"
+    legacy.write_bytes(re.sub(rb"^spin=[^\r\n]*", b"spin=-1.#QNAN0",
+                              change(b"potential", b"-54" + b"0" * 302 + b".000000", dot=True),
+                              count=1, flags=re.M))
+    result = run_energy(binary, legacy, root / "legacy")
+    assert result.returncode == 0 and f"qca={legacy}" in result.stdout, result
+
+    invalid_records = {
+        "truncated": raw[:len(raw) // 2],
+        "bad_clock": change(b"cell_options.clock", b"100"),
+        "negative_clock": change(b"cell_options.clock", b"-1"),
+        "same_layer_overlap": raw.replace(cell, cell + b"\n" + cell, 1),
+        "nan_center": change(b"x", b"nan"),
+        "negative_cell_height": change(b"cell_options.cyCell", b"-5"),
+        "invalid_dot_size": change(b"cell_options.dot_diameter", b"0"),
+        "nan_dot_coordinate": change(b"x", b"nan", dot=True),
+        "negative_dot_diameter": change(b"diameter", b"-1", dot=True),
+        "infinite_dot_charge": change(b"charge", b"inf", dot=True),
+        "overflow_dot_potential": change(b"potential", b"1e500", dot=True),
+        "trailing_garbage": raw + b"\ninvalid trailing data\n",
+    }
+    for name, contents in {
+        "missing": None,
+        "empty": b"",
+        "no_cells": re.sub(cell_pattern, b"", raw, flags=re.S),
+        **invalid_records,
+    }.items():
+        path = root / f"{name}.qca"
+        if contents is not None:
+            path.write_bytes(contents)
+        result = run_energy(binary, path, root / name)
+        assert result.returncode == 1 and "qca=" not in result.stdout, (name, result)
+        if name in invalid_records:
+            result = subprocess.run(
+                [binary, path, root / name, "--fast", "--duration", "2e-12"],
+                text=True, capture_output=True, timeout=10,
+            )
+            assert result.returncode == 1 and "available=" not in result.stdout, (name, result)
+            assert not (root / f"{name}_energy.txt").exists()
+            target = root / f"{name}.svg"
+            result = run_gui_export(gui, path, target)
+            assert result.returncode == 3 and not target.exists(), (name, result)
+
+
 def main() -> int:
     if len(sys.argv) != 4:
         raise SystemExit(
@@ -301,6 +419,7 @@ def main() -> int:
         accepted = {
             "canonical": canonical_layout(distance=1),
             "canonical_zero": canonical_layout(distance=0),
+            "canonical_two_tile_limit": "#max same phase tiles: 2\n" + canonical_layout(),
             # No explicit mode/granularity: retain the two legacy sequential
             # inference paths, but still require complete tile phase data.
             "legacy_feedback": layout(
@@ -341,6 +460,9 @@ def main() -> int:
             assert qca_path.is_file() and qca_path.stat().st_size > 0
             if name != "legacy_combinational":
                 assert_tile_phase_inheritance(qca_cells(qca_path))
+
+        check_invalid_geometry(root, metrics_binary, energy_binary, gui_binary)
+        check_qca_inputs(root, energy_binary, gui_binary, root / "canonical_mapped_energy_input.qca")
 
         # A legacy combinational clock-scheme hint must never overwrite the
         # authoritative phase map of a sequential IFCN.  The chosen tile phases
@@ -443,6 +565,14 @@ def main() -> int:
             "sequential_five_same_phase_tiles": (
                 five_same_phase_tiles,
                 "more than 4 consecutive same-phase tiles",
+            ),
+            "sequential_declared_same_phase_limit": (
+                "#max same phase tiles: 1\n" + canonical_layout(),
+                "more than 1 consecutive same-phase tiles",
+            ),
+            "sequential_invalid_same_phase_limit": (
+                "#max same phase tiles: 5\n" + canonical_layout(),
+                "same-phase limit",
             ),
             "sequential_physical_map": (
                 with_physical_phase_map(canonical_layout(), ["(2,2,0): 0;"]),

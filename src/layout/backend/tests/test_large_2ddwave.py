@@ -1,0 +1,354 @@
+"""Large 2DDWave objective selection, validation and file isolation."""
+
+from collections import Counter
+import errno
+from itertools import permutations, product
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND / "src" / "algorithm"))
+
+from main import large_2ddwave as wave
+from ifcn.layout_validation import validate_candidate
+
+
+class IntervalValidationTest(unittest.TestCase):
+    def compare(self, positions, edges, axes, inputs=(0, 1), outputs=(2, 3), kind="wire"):
+        coords = dict(enumerate(positions))
+        parser = SimpleNamespace(effective_nodes=set(coords), effective_edges=edges,
+                                 getInputNodesIndex=inputs, getOutputNodesIndex=outputs,
+                                 getNodeTypeString=lambda _: kind)
+        paths = [dict(source=u, target=v, path=list(wave.walk(coords[u], coords[v], axis)))
+                 for (u, v), axis in zip(edges, axes, strict=True)]
+        points = set(coords.values()).union(*(route["path"] for route in paths))
+        reference = validate_candidate(dict(
+            nodes=[dict(id=i, type=kind, x=x, y=y, is_input=i in inputs, is_output=i in outputs)
+                   for i, (x, y) in coords.items()],
+            edges=edges, layers=[list(coords)], routes=paths,
+            cells=[dict(x=x, y=y, phase=1 + (x + y) % 4) for x, y in points]
+        ), source_crossings=True)
+        if reference["passed"]:
+            report = wave.validate(parser, coords, edges, axes)
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["checks"], reference["checks"])
+            self.assertEqual(len(report["checks"]), 18)
+        else:
+            with self.assertRaises(ValueError, msg=str(reference["errors"])):
+                wave.validate(parser, coords, edges, axes)
+        return reference["passed"]
+
+    def test_two_nets_match_expanded_paths(self):
+        # Includes legal straight crossings, touching bends and intervening gates.
+        counts = Counter()
+        for p, q in permutations(product(range(1, 5), repeat=2), 2):
+            if p[1] <= 1 or q[0] <= 1:
+                continue
+            for axes in product((0, 1), repeat=2):
+                with self.subTest(p=p, q=q, axes=axes):
+                    counts[self.compare([(0, 1), (1, 0), p, q], [(0, 2), (1, 3)], axes)] += 1
+        self.assertGreater(counts[True], 0)
+        self.assertGreater(counts[False], 0)
+
+    def test_ports_and_shared_trunks(self):
+        for axes in product((0, 1), repeat=2):
+            with self.subTest(axes=axes):
+                ok = self.compare([(0, 1), (1, 0), (3, 3)], [(0, 2), (1, 2)], axes, outputs=(2,))
+                self.assertEqual(ok, axes[0] != axes[1])
+                for kind in ("fanout", "MAJ"):
+                    ok = self.compare([(0, 0), (2, 3), (4, 5)], [(0, 1), (0, 2)], axes,
+                                      inputs=(0,), outputs=(1, 2), kind=kind)
+                    self.assertEqual(ok, kind == "fanout" or axes[0] == axes[1])
+
+    def test_invalid_plans_fail_before_export(self):
+        parser = SimpleNamespace(effective_nodes={0, 1}, effective_edges=[(0, 1)],
+                                 getInputNodesIndex=[0], getOutputNodesIndex=[1])
+        for pos, edges, axes in [((0, 1), [(0, 1)], [0]), ((0, 0), [(0, 1)], [0]),
+                                ((1, 1), [(0, 1)], [2]), ((1, 1), [], []),
+                                ((1, 1), [(0, 1)], []), ((1, 1), [(1, 0)], [0])]:
+            with self.subTest(pos=pos, edges=edges, axes=axes), self.assertRaises(ValueError):
+                wave.validate(parser, {0: (0, 0), 1: pos}, edges, axes)
+
+
+class ObjectiveProtocolTest(unittest.TestCase):
+    def test_unconfirmed_native_result_is_never_labeled_as_an_objective(self):
+        # The pre-objective executable ignored unknown flags and returned success.
+        plan = ([0, 1], [(0, 1)], [(0, 0), (1, 1)], [0])
+        response = subprocess.CompletedProcess([], 0, "0 0\n1 1\n0\n", "")
+        with patch.object(wave, "make_plan", return_value=plan), \
+                patch.object(wave, "initial_orders") as orders, \
+                patch.object(wave.subprocess, "run", return_value=response) as run:
+            with self.assertRaisesRegex(RuntimeError, "did not confirm"):
+                wave.optimize("solver", SimpleNamespace(InputNodesNum=1), "area")
+            orders.assert_not_called()
+            self.assertEqual(run.call_args.args[0], ["solver", "--objective", "area"])
+            self.assertEqual(run.call_args.kwargs["input"], "2 1 1\n0 0\n1 1\n0 1 0\n")
+
+    def test_balance_requires_one_matching_budget_and_a_layout_inside_it(self):
+        plan = ([0, 1], [(0, 1)], [(0, 0), (1, 1)], [0])
+        response = subprocess.CompletedProcess([], 0, "0 0\n1 1\n0\n", "")
+        parser = SimpleNamespace(InputNodesNum=1)
+        with patch.object(wave, "make_plan", return_value=plan), \
+                patch.object(wave.subprocess, "run", return_value=response) as run:
+            for message in ("", "IFCN_BALANCE 0 4 4", "IFCN_BALANCE 5 4 5",
+                            "IFCN_BALANCE 5 0 0", "IFCN_BALANCE 5 4 4\nIFCN_BALANCE 5 4 4",
+                            "IFCN_BALANCE 5 4 invalid"):
+                response.stderr = "IFCN_OBJECTIVE balance\n" + message
+                with self.subTest(message=message), self.assertRaisesRegex(RuntimeError, "area budget"):
+                    wave.optimize("solver", parser, "balance", 5)
+            response.stderr = "IFCN_OBJECTIVE balance\nIFCN_BALANCE 5 3 3"
+            with self.assertRaisesRegex(ValueError, "exceeds the cap"):
+                wave.optimize("solver", parser, "balance", 5)
+            response.stderr = "IFCN_OBJECTIVE balance\nIFCN_BALANCE 5 4 4"
+            metrics = {}
+            coords, edges, axes = wave.optimize("solver", parser, "balance", 5, metrics=metrics)
+            self.assertEqual((coords, edges, axes), ({0: (0, 0), 1: (1, 1)}, [(0, 1)], [0]))
+            self.assertEqual(metrics, dict(area_slack_pct=5, reference_area=4, area_cap=4,
+                                           requested_device="cpu", device="cpu", gpu_candidates=0,
+                                           gpu_batches=0, gpu_improved=False))
+            self.assertEqual(run.call_args.args[0], ["solver", "--objective", "balance", "--area-slack", "5"])
+
+    def test_invalid_budgets_are_rejected_before_parsing(self):
+        with patch.object(wave, "solver_executable") as solver:
+            for objective, value in [(None, 0), ("area", 0), ("cross", 8), ("initial", 0),
+                                     ("balance", -1), ("balance", 101), ("balance", 1.5),
+                                     ("balance", True)]:
+                with self.subTest(objective=objective, value=value), self.assertRaisesRegex(
+                        ValueError, "--area-slack"):
+                    wave.generate(Path("unused.v"), Path("."), objective, value)
+            solver.assert_not_called()
+
+
+class DeviceSelectionTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="ifcn devices ")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.cpu = self.root / "ifcn_large_2ddwave.exe"
+        self.gpu = self.root / "ifcn_large_2ddwave_cuda.exe"
+        self.gpu.touch()
+        self.gpu.chmod(0o755)
+        self.command = [self.cpu, "--objective", "area"]
+        self.plan = ([0, 1], [(0, 1)], [(0, 0), (1, 1)], [0])
+        self.parser = SimpleNamespace(InputNodesNum=1, effective_nodes=[0, 1],
+                                      effective_edges=[(0, 1)], getInputNodesIndex=[0],
+                                      getOutputNodesIndex=[1])
+
+    def test_device_only_applies_to_search(self):
+        with patch.object(wave, "solver_executable") as solver:
+            for objective, device in [("initial", "cpu"), ("initial", "auto"),
+                                      (None, "gpu"), ("area", "other")]:
+                with self.subTest(objective=objective, device=device), self.assertRaisesRegex(
+                        ValueError, "--device"):
+                    wave.generate(Path("unused.v"), self.root, objective, device=device)
+            solver.assert_not_called()
+
+    def test_threshold_and_explicit_device(self):
+        with patch.object(wave.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            for request, n, expected in [("auto", 255, "cpu"), ("auto", 256, "gpu"),
+                                         ("cpu", 512, "cpu"), ("gpu", 2, "gpu")]:
+                with self.subTest(request=request, n=n):
+                    _, actual, note = wave._run_optimizer(self.command, "plan", request, n)
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(bool(note), request == "auto" and expected == "cpu")
+                    binary = self.cpu if expected == "cpu" else self.gpu
+                    self.assertEqual(run.call_args.args[0], [binary, "--objective", "area"])
+                    self.assertEqual(run.call_args.kwargs["input"], "plan")
+
+    def test_missing_cuda_binary(self):
+        self.gpu.unlink()
+        with patch.object(wave.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "CUDA"):
+                wave._run_optimizer(self.command, "plan", "gpu", 512)
+            run.assert_not_called()
+            _, actual, note = wave._run_optimizer(self.command, "plan", "auto", 512)
+            self.assertEqual(actual, "cpu")
+            self.assertIn("CUDA", note)
+            self.assertEqual(run.call_args.args[0], self.command)
+
+    def test_only_auto_retries_when_cuda_cannot_start(self):
+        for failure in (OSError(errno.ENOEXEC, "bad executable"),
+                        subprocess.CompletedProcess([], 127, "", "error while loading shared libraries: lib.so"),
+                        subprocess.CompletedProcess([], 0xc0000135, "", ""),
+                        subprocess.CompletedProcess([], 3, "", "no CUDA driver")):
+            for request in ("gpu", "auto"):
+                with self.subTest(failure=failure, request=request), patch.object(
+                        wave.subprocess, "run", side_effect=[failure, subprocess.CompletedProcess([], 0)]) as run:
+                    if request == "gpu":
+                        with self.assertRaisesRegex(RuntimeError, "CUDA"):
+                            wave._run_optimizer(self.command, "plan", request, 512)
+                        self.assertEqual(run.call_count, 1)
+                    else:
+                        _, actual, note = wave._run_optimizer(self.command, "plan", request, 512)
+                        self.assertEqual(actual, "cpu")
+                        self.assertIn("CUDA", note)
+                        self.assertEqual([c.args[0][0] for c in run.call_args_list], [self.gpu, self.cpu])
+                        self.assertEqual(run.call_args_list[0].kwargs, run.call_args_list[1].kwargs)
+
+    def test_auto_never_hides_failed_or_malformed_optimizations(self):
+        valid = "IFCN_OBJECTIVE area\nIFCN_CUDA 8 2 1"
+        coords = "0 0\n1 1\n0\n"
+        failures = [subprocess.CompletedProcess([], rc, coords, valid) for rc in (1, 127, -11)]
+        failures += [subprocess.CompletedProcess([], 0, "", valid),
+                     subprocess.CompletedProcess([], 0, coords, "IFCN_CUDA 8 2 1"),
+                     OSError(errno.ENOMEM, "out of memory")]
+        for line in ("", "8 0 0", "0 1 0", "8 1 2", "-1 1 0", "8 1", "8 1 0\nIFCN_CUDA 1 1 0"):
+            failures.append(subprocess.CompletedProcess([], 0, coords, "IFCN_OBJECTIVE area\nIFCN_CUDA " + line))
+        failures.append(subprocess.CompletedProcess([], 0, coords, "IFCN_OBJECTIVE area"))
+        failures.append(subprocess.CompletedProcess([], 0, coords, valid + "\nIFCN_GPU_NAME A\nIFCN_GPU_NAME B"))
+        with patch.object(wave, "AUTO_GPU_MIN_NODES", 2), patch.object(wave, "make_plan", return_value=self.plan):
+            for error in failures:
+                with self.subTest(error=error), patch.object(wave.subprocess, "run", side_effect=[error]) as run:
+                    with self.assertRaises((RuntimeError, ValueError, OSError)):
+                        wave.optimize(self.cpu, self.parser, "area", device="auto")
+                    self.assertEqual(run.call_count, 1)
+            with patch.object(wave.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, coords, valid)):
+                with self.assertRaisesRegex(RuntimeError, "Unexpected CUDA"):
+                    wave.optimize(self.cpu, self.parser, "area", device="cpu")
+
+    def test_auto_accepts_a_confirmed_improvement_without_a_device_name(self):
+        result = subprocess.CompletedProcess([], 0, "0 0\n1 1\n0\n",
+                                             "IFCN_OBJECTIVE cross\nIFCN_CUDA 87 3 1\nIFCN_TRIAL_TIMING 123\n")
+        metrics = {}
+        with patch.object(wave, "AUTO_GPU_MIN_NODES", 2), patch.object(wave, "make_plan", return_value=self.plan), \
+                patch.object(wave.subprocess, "run", return_value=result):
+            wave.optimize(self.cpu, self.parser, "cross", device="auto", metrics=metrics)
+        self.assertEqual(metrics, dict(requested_device="auto", device="gpu", gpu_candidates=87,
+                                       gpu_batches=3, gpu_improved=True))
+        self.assertIs(metrics["gpu_improved"], True)
+
+    def test_result_names_follow_request_even_when_auto_uses_cpu(self):
+        def export(layout, work, stem, verbose):
+            target = work / (stem + ".ifcn")
+            target.write_text("#cross count: 0\n", encoding="utf-8")
+            return target
+
+        source = self.root / "example.v"
+        response = subprocess.CompletedProcess([], 0, "0 0\n1 1\n0\n")
+        with patch.object(wave, "solver_executable", return_value=self.cpu), \
+                patch.object(wave, "parse_circuit", return_value=(self.parser, {})), \
+                patch.object(wave, "make_plan", return_value=self.plan), \
+                patch.object(wave, "generate_gate_level_mapping_file", side_effect=export), \
+                patch.object(wave.subprocess, "run", return_value=response) as run:
+            for request, suffix in [("cpu", ""), ("auto", "_auto"), ("gpu", "_gpu")]:
+                response.stderr = "IFCN_OBJECTIVE balance\nIFCN_BALANCE 5 4 4\n"
+                if request == "gpu":
+                    response.stderr += "IFCN_GPU_NAME NVIDIA Test Device\nIFCN_CUDA 64 2 0\n"
+                layout = wave.generate(source, self.root, "balance", 5, request)
+                stem = "example_large_2ddwave_balance_5" + suffix
+                self.assertEqual(layout, self.root / (stem + ".ifcn"))
+                self.assertEqual(run.call_args.args[0][1:], ["--objective", "balance", "--area-slack", "5"])
+                summary = json.loads((self.root / (stem + "_summary.json")).read_text(encoding="utf-8"))
+                self.assertEqual(summary["requested_device"], request)
+                self.assertEqual(summary["device"], "gpu" if request == "gpu" else "cpu")
+                self.assertEqual(summary["gpu_candidates"], 64 if request == "gpu" else 0)
+                self.assertEqual(summary["gpu_batches"], 2 if request == "gpu" else 0)
+                self.assertIs(summary["gpu_improved"], False)
+                self.assertEqual(summary.get("gpu_name"), "NVIDIA Test Device" if request == "gpu" else None)
+                self.assertEqual("device_note" in summary, request == "auto")
+                self.assertEqual((summary["reference_area"], summary["area_cap"]), (4, 4))
+            saved = {path: path.read_bytes() for path in self.root.glob("example*")}
+            self.assertEqual(len(saved), 6)
+            response.stderr = "IFCN_OBJECTIVE balance\nIFCN_BALANCE 5 3 3\nIFCN_CUDA 64 2 1\n"
+            with self.assertRaisesRegex(ValueError, "exceeds the cap"):
+                wave.generate(source, self.root, "balance", 5, "gpu")
+            for path, data in saved.items():
+                self.assertEqual(path.read_bytes(), data)
+
+
+class ObjectiveExportTest(unittest.TestCase):
+    def test_cli_preserves_initial_and_legacy_outputs(self):
+        try:
+            wave.solver_executable()
+        except RuntimeError as exc:
+            self.skipTest(str(exc))
+        with tempfile.TemporaryDirectory(prefix="ifcn large ") as folder:
+            output = Path(folder).resolve()
+            source = output / "test.c17 example.v"
+            source.write_bytes((BACKEND.parents[2] / "benchmarks/fontes18/c17.v").read_bytes())
+            base = [sys.executable, wave.__file__, "--benchmark", source, "--output-dir", output]
+            saved = {}
+            for objective, slack in [("initial", None), ("area", None), ("cross", None),
+                                     ("balance", None), ("balance", 0), ("balance", 5),
+                                     ("balance", 100), (None, None)]:
+                with self.subTest(objective=objective, slack=slack):
+                    args = base + (["--objective", objective] if objective else [])
+                    if slack is not None:
+                        args += ["--area-slack", str(slack)]
+                    run = subprocess.run(args, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    stem = source.stem + "_large_2ddwave" + ("_" + objective if objective else "")
+                    if slack:
+                        stem += "_" + str(slack)
+                    layout = output / (stem + ".ifcn")
+                    report_path = output / (stem + "_summary.json")
+                    report = json.loads(report_path.read_text(encoding="utf-8"))
+                    self.assertIn(f"IFCN_RESULT {layout}", run.stdout)
+                    self.assertEqual(Path(report["ifcn"]), layout)
+                    self.assertEqual(report["requested_device"], "cpu")
+                    self.assertEqual(report["device"], "cpu")
+                    self.assertEqual(report["gpu_candidates"], 0)
+                    self.assertEqual(report["gpu_batches"], 0)
+                    self.assertIs(report["gpu_improved"], False)
+                    self.assertTrue(report["layout_legal"] and report["input_sync_ok"])
+                    self.assertIn("source_aware_crossings", report["checks"])
+                    self.assertIn("global_clock_epoch_consistency", report["checks"])
+                    self.assertEqual(report["area"], report["width"] * report["height"])
+                    if objective == "balance":
+                        area = json.loads(saved[output / (source.stem + "_large_2ddwave_area_summary.json")])
+                        self.assertEqual(report["area_slack_pct"], slack or 0)
+                        self.assertEqual(report["reference_area"], area["area"])
+                        self.assertEqual(report["area_cap"], area["area"] * (100 + (slack or 0)) // 100)
+                        self.assertLessEqual(report["area"], report["area_cap"])
+                        self.assertLessEqual(report["crossings"], area["crossings"])
+                        if slack == 0:
+                            previous = json.loads(saved[report_path])
+                            for key in ("area", "wire_length", "crossings", "area_cap"):
+                                self.assertEqual(report[key], previous[key])
+                    else:
+                        for key in ("area_slack_pct", "reference_area", "area_cap"):
+                            self.assertNotIn(key, report)
+                    text = layout.read_text(encoding="utf-8")
+                    if objective:
+                        self.assertEqual(report["objective"], objective)
+                        self.assertIn(f"#objective: {objective}\n", text)
+                        self.assertNotIn("repeat_crossings", report)
+                        self.assertNotIn("#repeat crossings:", text)
+                        self.assertIn(f"#cross count: {report['crossings']}\n", text)
+                        routes = re.findall(r"^\(\d+,\d+\): (.*);$", text, re.MULTILINE)
+                        self.assertEqual(len(routes), report["edges"])
+                        paths = [re.findall(r"\(\d+,\d+\)", route) for route in routes]
+                        interiors = Counter(tile for path in paths for tile in path[1:-1])
+                        self.assertEqual(report["crossings"], sum(n > 1 for n in interiors.values()))
+                        length = sum(len(path) - 1 for path in paths)
+                        self.assertEqual(report["wire_length"], length)
+                        self.assertIn(f"#wire length: {length}\n", text)
+                    else:
+                        self.assertNotIn("objective", report)
+                        self.assertEqual(report["repeat_crossings"], 0)
+                        self.assertIn("#repeat crossings: 0\n", text)
+                    saved[layout] = layout.read_bytes()
+                    saved[report_path] = report_path.read_bytes()
+
+            # A failed attempt must leave every existing result intact.
+            for option in (["--area-slack", "0"], ["--objective", "area", "--area-slack", "5"],
+                           ["--objective", "balance", "--area-slack", "101"]):
+                run = subprocess.run(base + option, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("--area-slack", run.stderr)
+            source.write_text("invalid verilog", encoding="utf-8")
+            run = subprocess.run(base + ["--objective", "initial"], capture_output=True, timeout=30)
+            self.assertNotEqual(run.returncode, 0)
+            for path, data in saved.items():
+                self.assertEqual(path.read_bytes(), data)
+
+
+if __name__ == "__main__":
+    unittest.main()

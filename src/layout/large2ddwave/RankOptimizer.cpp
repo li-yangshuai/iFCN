@@ -2,10 +2,13 @@
 //   vertex_count input_count edge_count
 //   x y                         (one line per vertex)
 //   source target first_axis    (one line per arc, 0 = right, 1 = down)
-// Optional: trial_count followed by (non-input order, input order) rows.
+// Without flags, the legacy planner also accepts a trial count and schedules.
+// --objective initial|area|cross|balance reads just the seed and never anneals.
+// Optional --area-slack N for balance allows 0..100% growth over the area winner.
 // Output: packed (x,y) rows and a final row of first axes in input arc order.
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -13,8 +16,15 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
+
+#ifdef IFCN_LARGE_CUDA
+#include "CudaPacking.h"
+#include <chrono>
+#include <cstdlib>
+#endif
 
 namespace {
 using std::max;
@@ -60,14 +70,19 @@ struct Move {
 };
 
 #include "InitialPlanner.h"
+#include "WaveOrders.h"
+
+enum class Objective { Legacy, Initial, Area, Cross, Balance };
 
 class Optimizer {
 public:
-    explicit Optimizer(std::istream &input);
+    Optimizer(std::istream &input, Objective mode, int areaSlack);
     void run();
     void write(std::ostream &output) const;
 
 private:
+    const Objective objective;
+    const int areaSlack;
     int n, inputs, m;
     vector<Vertex> nodes;
     vector<Arc> arcs;
@@ -92,6 +107,7 @@ private:
     void pass(int axis, int u, int v, int direction);
     void exchange(int axis, int position);
     void move(const Move &change, bool undo);
+    std::pair<int, int> insertionRange(int a, int v, bool inputPrefix) const;
     bool propose(Move &change, int v, int bits, bool inputPrefix);
     void undo(const vector<Move> &changes);
     void optimizeOrder();
@@ -107,11 +123,40 @@ private:
     // Scratch space reused across all trial packings.
     Axes low, high, location;
     vector<int> wall, launchOrder;
+    void prepareIntervals();
     double pack();
+    void allocatePacking();
     void optimizePacking();
+
+    // Explicit objectives share one seed and a set of compacted layouts.
+    void recountOpenSegments();
+    void compactTracks();
+    void rankSweep(int radius);
+    using CrossingCost = std::tuple<int, int, int>; // crossings, area, packed wire length
+    struct Layout {
+        int area, crossings, wire;
+        Axes coordinates;
+        vector<int> ports;
+        CrossingCost cost() const { return {crossings, area, wire}; }
+    };
+    CrossingCost packedCost();
+    CrossingCost compactCost() const;
+    void refineCrossings(int stageCap, int outputCap, int budget, Layout &winner);
+    void optimizeObjective();
+#ifdef IFCN_LARGE_CUDA
+    static constexpr int batchCapacity = 64;
+    int* deviceSlots = nullptr;
+    struct DeviceSeed {
+        State ranks;
+        int cap;
+    };
+    void refineOnDevice(vector<DeviceSeed>& starts, Layout& incumbent);
+#endif
+    vector<int> sorted, offsets;
 };
 
-Optimizer::Optimizer(std::istream &input)
+Optimizer::Optimizer(std::istream &input, Objective mode, int areaSlack)
+    : objective(mode), areaSlack(areaSlack)
 {
     if (!(input >> n >> inputs >> m) || n < 2 || n > maxVertices ||
         inputs < 1 || inputs >= n || m < 1 || m > 2 * n)
@@ -181,6 +226,8 @@ Optimizer::Optimizer(std::istream &input)
     // also supplies topological orders for the initial track search.
     input >> std::ws;
     if (!input.eof()) {
+        if (objective != Objective::Legacy)
+            throw std::runtime_error("explicit objectives expect a seed without trial schedules");
         int trials;
         if (!(input >> trials) || trials < 1 || trials > 240)
             throw std::runtime_error("invalid number of initial orders");
@@ -200,25 +247,42 @@ Optimizer::Optimizer(std::istream &input)
         order.resize(n);
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(), [&](int u, int v) {
-            return (u < inputs) != (v < inputs) ? u < inputs : rank[u] < rank[v];
+            if (objective == Objective::Legacy && (u < inputs) != (v < inputs))
+                return u < inputs;
+            return rank[u] < rank[v];
         });
-        for (int j = 1; j < inputs; ++j)
-            if (rank[order[j]] == rank[order[j - 1]])
+        int previous = -1;
+        for (int v : order) {
+            if (v >= inputs)
+                continue;
+            if (rank[v] == previous)
                 throw std::runtime_error("input ranks must be distinct");
+            previous = rank[v];
+        }
         for (int j = 0; j < n; ++j)
             rank[order[j]] = j;
     }
-    for (int j = 0; j < inputs; ++j)
-        if (state.order[0][j] != state.order[1][inputs - 1 - j])
+    int j = n;
+    for (int v : state.order[0]) {
+        if (v >= inputs)
+            continue;
+        while (j > 0 && state.order[1][j - 1] >= inputs)
+            --j;
+        if (j == 0 || state.order[1][--j] != v)
             throw std::runtime_error("inputs must have opposite x and y orders");
-    multiplicity.resize(n * (n - 1) / 2);
-    recount(false);
+    }
+    if (objective == Objective::Legacy) {
+        multiplicity.resize(n * (n - 1) / 2);
+        recount(false);
+    } else {
+        recountOpenSegments();
+    }
 }
 
 inline void Optimizer::record(int u, int v, int delta)
 {
     state.crossings += delta;
-    if (u == v)
+    if (u == v || multiplicity.empty())
         return;
     if (u > v)
         swap(u, v);
@@ -284,6 +348,14 @@ void Optimizer::recount(bool verify)
 
 void Optimizer::flip(int group)
 {
+    // A large coupled component may cover nearly all edges. An open-segment
+    // sweep avoids a quadratic move when source-pair tracking is disabled.
+    if (objective != Objective::Legacy && groups[group].size() > 16) {
+        for (int i : groups[group])
+            state.axis[i] ^= 1;
+        recountOpenSegments();
+        return;
+    }
     auto update = [&](int delta) {
         for (int i : groups[group]) {
             for (int j = 0; j < m; ++j) {
@@ -353,9 +425,8 @@ void Optimizer::undo(const vector<Move> &changes)
 
 // In the first stage the input block is a prefix of both permutations.
 // Later stages can interleave non-input ranks while preserving input order.
-bool Optimizer::propose(Move &change, int v, int bits, bool inputPrefix)
+std::pair<int, int> Optimizer::insertionRange(int a, int v, bool inputPrefix) const
 {
-    int a = change.axis;
     const auto &rank = state.rank[a], &order = state.order[a];
     int from = rank[v], first = 0, last = n - 1;
     if (inputPrefix && v < inputs) {
@@ -381,6 +452,13 @@ bool Optimizer::propose(Move &change, int v, int bits, bool inputPrefix)
             }
         }
     }
+    return {first, last};
+}
+
+bool Optimizer::propose(Move &change, int v, int bits, bool inputPrefix)
+{
+    auto [first, last] = insertionRange(change.axis, v, inputPrefix);
+    int from = state.rank[change.axis][v];
     int limit = 1 << pick(bits);
     first = max(first, from - limit);
     last = min(last, from + limit);
@@ -591,9 +669,19 @@ void Optimizer::repair(unsigned seed)
     recount(true);
 }
 
+// The packing wall holds nonnegative next-free track numbers. Reducing
+// values directly allows vectorization without tracking an argmax iterator.
+inline int nextTrack(vector<int>::const_iterator first, vector<int>::const_iterator last)
+{
+    int pos = 0;
+    for (; first != last; ++first)
+        pos = max(pos, *first);
+    return pos;
+}
+
 // Pack overlapping runs on separate tracks. Each vertex owns an interval
 // along each axis, extended by the incoming and outgoing arcs using that track.
-double Optimizer::pack()
+void Optimizer::prepareIntervals()
 {
     for (int a : {0, 1}) {
         std::iota(low[a].begin(), low[a].end(), 0);
@@ -604,6 +692,11 @@ double Optimizer::pack()
         low[p][arcs[i].target] = arcs[i].source;
         high[1 - p][arcs[i].source] = arcs[i].target;
     }
+}
+
+double Optimizer::pack()
+{
+    prepareIntervals();
     for (int a : {0, 1}) {
         const auto &y = state.rank[1 - a];
         std::fill_n(wall.begin(), n, 0);
@@ -611,7 +704,7 @@ double Optimizer::pack()
         for (int v : state.order[a]) {
             auto begin = wall.begin() + y[low[a][v]];
             auto end = wall.begin() + y[high[a][v]] + 1;
-            int pos = *std::max_element(begin, end);
+            int pos = nextTrack(begin, end);
             if (v < inputs) {
                 pos = max(previous + 1, pos);
                 previous = pos;
@@ -622,6 +715,9 @@ double Optimizer::pack()
                 ++k;
             }
             location[a][v] = pos;
+            // The second pass only consumes primary-input coordinates.
+            if (objective != Objective::Legacy && k == inputs)
+                break;
             std::fill(begin, end, pos + 1);
         }
     }
@@ -655,7 +751,7 @@ double Optimizer::pack()
                 if (l < 0 || l > r || r >= 2 * n)
                     throw std::logic_error("invalid track interval");
                 auto begin = wall.begin() + l, end = wall.begin() + r + 1;
-                int pos = *std::max_element(begin, end);
+                int pos = nextTrack(begin, end);
                 if (v < inputs) {
                     if (x[v] + gap < pos) {
                         gap = pos - x[v];
@@ -678,9 +774,8 @@ double Optimizer::pack()
     throw std::logic_error("input synchronization failed");
 }
 
-void Optimizer::optimizePacking()
+void Optimizer::allocatePacking()
 {
-    rng.seed(812);
     for (int a : {0, 1}) {
         low[a].resize(n);
         high[a].resize(n);
@@ -688,6 +783,12 @@ void Optimizer::optimizePacking()
     }
     wall.resize(2 * n);
     launchOrder.resize(inputs);
+}
+
+void Optimizer::optimizePacking()
+{
+    rng.seed(812);
+    allocatePacking();
     State best = state;
     double current = pack(), bestCost = current;
     constexpr int budget = 14000;
@@ -739,8 +840,465 @@ void Optimizer::optimizePacking()
         throw std::logic_error("packing changed crossing constraints");
 }
 
+// Sweep columns, removing horizontal endpoints before each query and adding
+// starts afterwards. This also works when packing puts several nodes on one
+// track. Only strict interior intersections of straight runs count.
+void Optimizer::recountOpenSegments()
+{
+    const auto &x = state.rank[0], &y = state.rank[1];
+    vector<int> order(n), tree(2 * n + 1);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](int u, int v) { return x[u] < x[v]; });
+    auto update = [&](int edge, int delta) {
+        for (int k = y[anchor(edge, 1)] + 1; k <= 2 * n; k += k & -k)
+            tree[k] += delta;
+    };
+    auto below = [&](int row) {
+        int count = 0;
+        for (int k = row; k > 0; k -= k & -k)
+            count += tree[k];
+        return count;
+    };
+    state.crossings = state.length = 0;
+    for (int start = 0; start < n;) {
+        int end = start + 1;
+        while (end < n && x[order[start]] == x[order[end]])
+            ++end;
+        for (int k = start; k < end; ++k)
+            for (int edge : nodes[order[k]].in)
+                update(edge, -1);
+        for (int k = start; k < end; ++k) {
+            int v = order[k];
+            for (int edge : nodes[v].all) {
+                if (anchor(edge, 0) != v)
+                    continue;
+                const auto &arc = arcs[edge];
+                int u = arc.source, w = arc.target;
+                if (x[u] >= x[w] || y[u] >= y[w])
+                    throw std::logic_error("non-monotone packed route");
+                state.crossings += below(y[w]) - below(y[u] + 1);
+                state.length += x[w] - x[u] + y[w] - y[u];
+            }
+        }
+        for (int k = start; k < end; ++k)
+            for (int edge : nodes[order[k]].out)
+                update(edge, 1);
+        start = end;
+    }
+}
+
+// Match large_wave_plan.compact before scoring. Stable counting sort keeps
+// tied coordinates in node order. Input coordinates remain fixed.
+void Optimizer::compactTracks()
+{
+    for (int pass = 0; pass < 12; ++pass) {
+        bool changed = false;
+        for (int a : {0, 1}) {
+            auto &x = location[a];
+            const auto &y = location[1 - a];
+            std::fill(offsets.begin(), offsets.end(), 0);
+            for (int t : x)
+                ++offsets[t];
+            std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+            for (int v = n - 1; v >= 0; --v)
+                sorted[--offsets[x[v]]] = v;
+            std::fill(wall.begin(), wall.end(), 0);
+            for (int v : sorted) {
+                int l = y[low[a][v]], r = y[high[a][v]];
+                if (l > r)
+                    throw std::logic_error("backward track");
+                auto begin = wall.begin() + l, end = wall.begin() + r + 1;
+                int pos = nextTrack(begin, end);
+                if (pos > x[v])
+                    throw std::logic_error("overlapping tracks");
+                if (v >= inputs && pos < x[v]) {
+                    x[v] = pos;
+                    changed = true;
+                }
+                std::fill(begin, end, x[v] + 1);
+            }
+        }
+        if (!changed)
+            break;
+    }
+}
+
+// Form one compound proposal by moving each node within its legal topological
+// interval. Adjacent swaps give exact crossing deltas. Rank length only breaks
+// ties here, before the caller checks the compact score of the whole proposal.
+void Optimizer::rankSweep(int radius)
+{
+    vector<int> visit(n);
+    std::iota(visit.begin(), visit.end(), 0);
+    for (int a : {0, 1}) {
+        for (int i = n - 1; i > 0; --i)
+            swap(visit[i], visit[pick(i + 1)]);
+        for (int v : visit) {
+            const int j = state.rank[a][v];
+            auto [first, last] = insertionRange(a, v, false);
+            first = max(first, j - radius);
+            last = min(last, j + radius);
+            if (first == last)
+                continue;
+            auto score = [&] { return std::make_pair(state.crossings, state.length); };
+            auto best = score();
+            int pos = j;
+            move({a, j, first, -1}, false);
+            for (int k = first; k <= last; ++k) {
+                if (score() < best) {
+                    best = score();
+                    pos = k;
+                }
+                if (k != last)
+                    exchange(a, k);
+            }
+            move({a, last, pos, -1}, false);
+        }
+    }
+    // Bound work when a large port component contains many arcs.
+    const int limit = min(2 * m, max(32, 1200000 / m));
+    int count = 0, start = pick(static_cast<int>(groups.size()));
+    for (int k = 0; k < static_cast<int>(groups.size()) && count < limit; ++k) {
+        int g = (start + k) % static_cast<int>(groups.size());
+        int before = state.crossings;
+        flip(g);
+        if (state.crossings >= before)
+            flip(g);
+        count += static_cast<int>(groups[g].size());
+    }
+}
+
+Optimizer::CrossingCost Optimizer::packedCost()
+{
+    pack();
+    compactTracks();
+    return compactCost();
+}
+
+Optimizer::CrossingCost Optimizer::compactCost() const
+{
+    int area = 1, wire = 0;
+    for (const auto &coord : location) {
+        area *= 1 + *std::max_element(coord.begin(), coord.end());
+        for (int v = 0; v < n; ++v)
+            wire += coord[v] * nodes[v].balance();
+    }
+    return {state.crossings, area, wire};
+}
+
+// Keep rank permutations throughout the descent. A rejected trial restores
+// the ranks and ports; packed coordinates are scratch until the final check.
+void Optimizer::refineCrossings(int stageCap, int outputCap, int budget, Layout &winner)
+{
+    auto best = winner.cost();
+    auto save = [&] {
+        const auto [crossings, area, wire] = best;
+        winner = {area, crossings, wire, location, state.axis};
+    };
+    int packed = 0;
+    auto accept = [&] {
+        // Crossings depend only on order and ports. A worse count can never
+        // improve the feasible incumbent, even with a tighter packing.
+        if (state.crossings > std::get<0>(best))
+            return false;
+        ++packed;
+        const auto trial = packedCost();
+        if (std::get<1>(trial) > stageCap || trial >= best)
+            return false;
+        best = trial;
+        // For an allowance between milestones the final sweep explores
+        // the next milestone, retaining only feasible intermediate layouts.
+        if (stageCap > outputCap && std::get<1>(best) <= outputCap)
+            save();
+        return true;
+    };
+
+    rng.seed(42);
+    auto shuffle = [&](vector<int> &ids) {
+        for (int i = static_cast<int>(ids.size()) - 1; i > 0; --i)
+            swap(ids[i], ids[pick(i + 1)]);
+    };
+    vector<int> ports(groups.size()), visits(n);
+    std::iota(ports.begin(), ports.end(), 0);
+    std::iota(visits.begin(), visits.end(), 0);
+    const vector<int> radii = n >= 4000 ? vector<int>{100, 32, 8, 3}
+                                        : vector<int>{160, 64, 24, 8, 4, 24, 6, 2};
+    for (int k = 0; k < static_cast<int>(radii.size()) && packed < budget; ++k) {
+        // Flipping a coupled group preserves port legality. Only try a
+        // packing for port changes which strictly reduce crossings.
+        if (k % 3 == 0) {
+            shuffle(ports);
+            for (int g : ports) {
+                if (packed >= budget)
+                    break;
+                const int before = state.crossings;
+                flip(g);
+                if (state.crossings >= before || !accept()) {
+                    // A port flip preserves ranks and length. This objective
+                    // has no pair penalties, so undo needs no second recount.
+                    for (int edge : groups[g])
+                        state.axis[edge] ^= 1;
+                    state.crossings = before;
+                }
+            }
+        }
+
+        // Rank each side of the legal insertion interval by exact crossing
+        // deltas. Periodically use rank length to explore ties. At most two
+        // candidates per node and axis need an actual track assignment.
+        for (int a : {k % 2, 1 - k % 2}) {
+            shuffle(visits);
+            for (int v : visits) {
+                if (packed >= budget)
+                    break;
+                const int j = state.rank[a][v];
+                auto [first, last] = insertionRange(a, v, false);
+                first = max(first, j - radii[k]);
+                last = min(last, j + radii[k]);
+                struct Target {
+                    int pos, crossings, length;
+                };
+                Target choices[2];
+                for (int side : {0, 1}) {
+                    auto &z = choices[side];
+                    z = {j, state.crossings, state.length};
+                    const int stop = side ? last : first;
+                    for (int p = j; p != stop;) {
+                        exchange(a, side ? p : p - 1);
+                        p += side ? 1 : -1;
+                        if (state.crossings < z.crossings ||
+                            (k % 3 == 1 && state.crossings == z.crossings && state.length < z.length))
+                            z = {p, state.crossings, state.length};
+                    }
+                    move({a, stop, j, -1}, false);
+                }
+                if (std::tie(choices[1].crossings, choices[1].length) <
+                    std::tie(choices[0].crossings, choices[0].length))
+                    swap(choices[0], choices[1]);
+                for (auto z : choices) {
+                    if (z.pos == j || packed >= budget)
+                        continue;
+                    const Move change{a, j, z.pos, -1};
+                    move(change, false);
+                    if (accept())
+                        break;
+                    move(change, true);
+                }
+            }
+        }
+    }
+    recountOpenSegments();
+    if (packedCost() != best)
+        throw std::logic_error("inconsistent area-constrained refinement");
+    if (stageCap <= outputCap)
+        save();
+}
+
+#ifdef IFCN_LARGE_CUDA
+#include "CudaRefinement.h"
+#endif
+
+void Optimizer::optimizeObjective()
+{
+    allocatePacking();
+    sorted.resize(n);
+    offsets.resize(2 * n);
+    vector<Layout> frontier;
+    State areaRanks;
+#ifdef IFCN_LARGE_CUDA
+    vector<int> degrees(n);
+    for (int v = 0; v < n; ++v)
+        degrees[v] = nodes[v].balance();
+    deviceSlots = ifcn_cuda::initialize(n, inputs, degrees.data(), batchCapacity);
+    vector<DeviceSeed> starts;
+    CrossingCost bestStart{};
+#endif
+    std::tuple<int, int, int> bestArea{};
+    auto evaluate = [&]() {
+        int c, area, wire;
+        std::tie(c, area, wire) = packedCost();
+        const auto score = std::make_tuple(area, c, wire);
+        // Track sharing can merge ranks, so the compact coordinates alone
+        // cannot reconstruct a legal order for the second search.
+        if (objective == Objective::Balance && (frontier.empty() || score < bestArea)) {
+            areaRanks = state;
+            bestArea = score;
+        }
+#ifdef IFCN_LARGE_CUDA
+        // Save the inverse permutations before compaction merges ranks.
+        if (objective == Objective::Area || objective == Objective::Cross) {
+            const auto key = objective == Objective::Area ? score : CrossingCost{c, area, wire};
+            if (starts.empty() || key < bestStart) {
+                bestStart = key;
+                starts.assign(1, DeviceSeed{state, 4 * n * n});
+            }
+        }
+#endif
+        // Store only nondominated compact layouts. At equal (A,C), retain
+        // the shortest wire length, then the first encountered layout.
+        auto dominates = [](int a, int c, int l, int b, int d, int k) {
+            return a <= b && c <= d && (a < b || c < d || l <= k);
+        };
+        if (std::none_of(frontier.begin(), frontier.end(), [&](const Layout &p) {
+                return dominates(p.area, p.crossings, p.wire, area, c, wire);
+            })) {
+            frontier.erase(std::remove_if(frontier.begin(), frontier.end(), [&](const Layout &p) {
+                return dominates(area, c, wire, p.area, p.crossings, p.wire);
+            }), frontier.end());
+            frontier.push_back({area, c, wire, location, state.axis});
+        }
+        return score;
+    };
+    const auto baseline = evaluate();
+    if (objective != Objective::Initial) {
+        // Compare the preview with two adaptive depth orders and one
+        // reverse-priority order. Port assignments are fixed for this race.
+        using Score = decltype(evaluate());
+        auto key = [](Score score, bool prioritizeCrossings) {
+            if (prioritizeCrossings)
+                swap(std::get<0>(score), std::get<1>(score));
+            return score;
+        };
+        std::array<State, 2> seeds{state, state};
+        std::array<Score, 2> scores{baseline, key(baseline, true)};
+        for (const Axes &order : waveOrders(n, inputs, arcs)) {
+            state.order = order;
+            for (int a : {0, 1}) {
+                if (static_cast<int>(order[a].size()) != n)
+                    throw std::logic_error("incomplete initial order");
+                auto &rank = state.rank[a];
+                std::fill(rank.begin(), rank.end(), -1);
+                for (int j = 0; j < n; ++j) {
+                    int v = order[a][j];
+                    if (v < 0 || v >= n || rank[v] != -1)
+                        throw std::logic_error("invalid initial permutation");
+                    rank[v] = j;
+                }
+            }
+            recountOpenSegments();
+            const auto candidate = evaluate();
+            for (int goal : {0, 1}) {
+                const auto score = key(candidate, goal == 1);
+                if (score < scores[goal]) {
+                    scores[goal] = score;
+                    seeds[goal] = state;
+                }
+            }
+        }
+
+        // Scale the trial budget by node count and total traversed wire.
+        const int work = n * 40 + std::get<2>(baseline);
+        const int budget = std::clamp(85000000 / work, 96, 2800);
+        vector<Move> changes;
+        for (int goal : {0, 1}) {
+            state = std::move(seeds[goal]);
+            rng.seed(812 + goal);
+            auto current = scores[goal];
+            // Score the entire sweep before committing. Independent starts
+            // permit an area reduction even if it adds crossings, and vice versa.
+            for (int radius : {256, 128, 64, 32}) {
+                State previous = state;
+                rankSweep(radius);
+                auto trial = key(evaluate(), goal == 1);
+                if (trial < current)
+                    current = trial;
+                else
+                    state = std::move(previous);
+            }
+            for (int i = 0; i < budget; ++i) {
+                changes.clear();
+                int size = 1 + (i % 3 == 0 ? pick(6) : 0);
+                for (int j = 0; j < size; ++j) {
+                    Move change{pick(2), 0, 0, -1};
+                    if (j == 0 && i % 5 == 0) {
+                        change.group = pick(static_cast<int>(groups.size()));
+                    } else if (!propose(change, pick(n), 8, false)) {
+                        continue;
+                    }
+                    move(change, false);
+                    changes.push_back(change);
+                }
+                if (changes.empty())
+                    continue;
+                auto trial = key(evaluate(), goal == 1);
+                if (trial < current)
+                    current = trial;
+                else
+                    undo(changes);
+            }
+        }
+    }
+
+    // At most one point on the frontier has any given area or crossing
+    // count, since equal objective values were resolved in evaluate().
+    auto byArea = [](const Layout &p, const Layout &q) { return p.area < q.area; };
+    auto byCross = [](const Layout &p, const Layout &q) { return p.crossings < q.crossings; };
+    const auto area = std::min_element(frontier.begin(), frontier.end(), byArea);
+    const auto cross = std::min_element(frontier.begin(), frontier.end(), byCross);
+    const Layout *selected = objective == Objective::Cross ? &*cross : &*area;
+    Layout balanced{};
+    if (objective == Objective::Balance) {
+        state = std::move(areaRanks);
+        auto areaLimit = [&](int percent) {
+            return static_cast<int>(std::int64_t(area->area) * (100 + percent) / 100);
+        };
+        const int cap = areaLimit(areaSlack);
+        if (packedCost() != area->cost() || location != area->coordinates || state.axis != area->ports)
+            throw std::logic_error("cannot restore the minimum-area candidate");
+
+        // Every allowance starts with the same zero-growth refinement.
+        // Fixed milestones give larger allowances the same search prefix,
+        // so relaxing the cap cannot discard a better feasible solution.
+        const int budget = std::clamp(2000000000 / (40 * n + std::get<2>(baseline)), 1600, 8000);
+        balanced = *area;
+        refineCrossings(area->area, cap, budget, balanced);
+#ifdef IFCN_LARGE_CUDA
+        starts.push_back({state, area->area});
+#endif
+        int previous = area->area;
+        for (int percent : {1, 2, 5, 10, 20, 50, 100}) {
+            if (previous >= cap)
+                break;
+            const int limit = areaLimit(percent);
+            if (limit > previous) {
+                refineCrossings(limit, cap, budget / 4, balanced);
+#ifdef IFCN_LARGE_CUDA
+                // Repeat the same completed stages for every looser budget.
+                if (limit <= cap)
+                    starts.push_back({state, limit});
+#endif
+            }
+            previous = limit;
+        }
+        selected = &balanced;
+        for (const auto &p : frontier)
+            if (p.area <= cap && p.cost() < selected->cost())
+                selected = &p;
+        if (selected->area > cap)
+            throw std::logic_error("area allowance exceeded");
+        std::cerr << "IFCN_BALANCE " << areaSlack << ' ' << area->area << ' ' << cap << '\n';
+    }
+#ifdef IFCN_LARGE_CUDA
+    Layout deviceResult = *selected;
+    refineOnDevice(starts, deviceResult);
+    selected = &deviceResult;
+#endif
+    location = selected->coordinates;
+    state.rank = location;
+    state.axis = selected->ports;
+    recountOpenSegments();
+    if (state.crossings != selected->crossings || state.length != selected->wire)
+        throw std::logic_error("packed metrics differ from selected layout");
+    std::cerr << "Packed area " << selected->area << ", crossings " << selected->crossings
+              << ", wire length " << selected->wire << " tiles\n";
+}
+
 void Optimizer::run()
 {
+    if (objective != Objective::Legacy) {
+        optimizeObjective();
+        return;
+    }
     std::cerr << "Ordering " << n << " vertices and " << m << " arcs\n";
     optimizeOrder();
     // Rebuild adaptive penalties between passes. Additional passes are
@@ -770,12 +1328,47 @@ void Optimizer::write(std::ostream &output) const
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
     try {
-        Optimizer optimizer(std::cin);
+        Objective mode = Objective::Legacy;
+        constexpr auto usage = "usage: ifcn_large_2ddwave [--objective initial|area|cross|balance "
+                               "[--area-slack 0..100]]";
+        std::string name;
+        int slack = 0;
+        bool hasSlack = false;
+        for (int i = 1; i < argc; i += 2) {
+            if (i + 1 == argc)
+                throw std::runtime_error(usage);
+            const std::string flag = argv[i], value = argv[i + 1];
+            if (flag == "--objective" && mode == Objective::Legacy) {
+                name = value;
+                if (name == "initial") mode = Objective::Initial;
+                else if (name == "area") mode = Objective::Area;
+                else if (name == "cross") mode = Objective::Cross;
+                else if (name == "balance") mode = Objective::Balance;
+                else throw std::runtime_error(usage);
+            } else if (flag == "--area-slack" && !hasSlack) {
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, slack);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || value.front() == '-' || slack > 100)
+                    throw std::runtime_error("--area-slack must be an integer from 0 to 100");
+                hasSlack = true;
+            } else {
+                throw std::runtime_error(usage);
+            }
+        }
+        if (hasSlack && mode != Objective::Balance)
+            throw std::runtime_error("--area-slack requires --objective balance");
+#ifdef IFCN_LARGE_CUDA
+        if (mode == Objective::Initial || mode == Objective::Legacy)
+            throw std::runtime_error("CUDA refinement requires area, cross or balance");
+#endif
+        Optimizer optimizer(std::cin, mode, slack);
         optimizer.run();
         optimizer.write(std::cout);
+        if (mode != Objective::Legacy && std::cout)
+            std::cerr << "IFCN_OBJECTIVE " << name << '\n';
         return std::cout ? 0 : 1;
     } catch (const std::exception &error) {
         std::cerr << "2DDWave-LGD Large: " << error.what() << '\n';

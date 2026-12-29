@@ -161,3 +161,21 @@ License text https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
 
 M. Frigo and S. G. Johnson, “The Design and Implementation of FFTW3,”
 Proceedings of the IEEE, vol. 93, no. 2, pp. 216–231, Feb. 2005.
+
+Molecular FPGA array
+--------------------
+The embedded Array32 layout and twelve programs come from the MolFCN
+project's artifacts/layouts/array32. The packed data references the SIM(7)
+standard cells credited above. To rebuild the resource from that archive,
+see src/molecular/array32/pack.py.
+
+MolFCN FPGA algorithms and digital experiments
+----------------------------------------------
+src/molecular/pnr/fpga_fabric adapts MolFCN's LUT2 mapping, staged
+switch routing, delay selection, readback and temporal scheduling.
+The compressed experiments are derived from MolFCN artifacts/layouts/
+array2048 and multipass. They contain route or schedule data and logic
+equivalent to the ISCAS'85 and EPFL benchmarks. The benchmark sources
+and credits are listed in benchmarks/README.md. The digital tests use
+seed 20261213 and include no captured FPGA readback or manuscript files.
+Yosys and ABC are optional external synthesis tools.

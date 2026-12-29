@@ -38,9 +38,9 @@ MethodGuide methodGuide(LayoutMethod method)
                 example(119), QObject::tr("IWLS93 / parity has 16 inputs and 103 logic gates.")};
     case LayoutMethod::Fixed2DDWave:
         return {QObject::tr("Smaller circuits"), QObject::tr("Input-aligned compaction"),
-                recommended(237), QObject::tr("For slow routes or repeated crossings, try 2DDWave-LGD Large.")};
+                recommended(237), QObject::tr("For larger designs, try 2DDWave-LGD Large.")};
     case LayoutMethod::Large2DDWave:
-        return {QObject::tr("Large circuits"), QObject::tr("Tracks without repeat crossings"),
+        return {QObject::tr("Large circuits"), QObject::tr("Initial layout with optional optimization"),
                 example(8201),
                 QObject::tr("EPFL / bar routed with 8,201 nodes. The limit is 8,255 parsed nodes, including inputs and fanouts. "
                             "Routing success depends on the circuit structure.")};

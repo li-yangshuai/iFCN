@@ -1114,6 +1114,10 @@ int main(int argc, char **argv) {
         if (!simon::parse_design(command.design_path, prototype)) {
             throw std::runtime_error("cannot parse QCA design: " + command.design_path);
         }
+        if (std::none_of(prototype.layers.begin(), prototype.layers.end(),
+                         [](const auto &layer) { return !layer.cells.empty(); })) {
+            throw std::runtime_error("cannot benchmark a QCA design without cells");
+        }
         simon::VectorTable vector_prototype;
         simon::SimulationMode mode = simon::SimulationMode::Exhaustive;
         if (!command.vector_table_path.empty()) {

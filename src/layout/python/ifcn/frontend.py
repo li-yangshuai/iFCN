@@ -3,11 +3,10 @@
 Normalize supported Boolean expressions, preserve exact majority identities and
 share repeated logic before the native scalar parser performs physical synthesis.
 """
-import ast
 import graphlib
 import re
 
-from ifcn.logic import canonicalize_identifiers
+from ifcn.logic import canonicalize_identifiers, expression_tree
 
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
@@ -47,12 +46,7 @@ def normalize_verilog(source):
         elif assign:
             if assign[1] in assignments:
                 raise ValueError(f"Multiple drivers for {assign[1]}.")
-            # Python and Verilog have the same precedence for this limited grammar.
-            expr = assign[2]
-            if not re.fullmatch(r"[A-Za-z0-9_\s~&|^()]+", expr):
-                raise ValueError("Supported expressions use scalar names and ~, &, |, ^, parentheses.")
-            tree = ast.parse(expr.strip(), mode="eval").body
-            assignments[assign[1]] = tree
+            assignments[assign[1]] = expression_tree(assign[2])
         else:
             raise ValueError(f"Unsupported Verilog statement: {statement[:100]}")
     ports = declarations["input"] + declarations["output"]
@@ -74,10 +68,14 @@ def normalize_verilog(source):
         if target not in declared or target in inputs:
             raise ValueError(f"Invalid assignment target: {target}")
         refs = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name):
-                refs.add(node.id)
-            elif not isinstance(node, (ast.BinOp, ast.UnaryOp, ast.BitAnd, ast.BitOr, ast.BitXor, ast.Invert, ast.Load)):
+        pending = [tree]
+        while pending:
+            node = pending.pop()
+            if node[0] != "value":
+                pending.extend(node[1:])
+            elif re.fullmatch(IDENT, node[1]):
+                refs.add(node[1])
+            else:
                 raise ValueError("Only scalar Boolean expressions are supported (constants require synthesis).")
         if not refs <= declared:
             raise ValueError(f"Undeclared signals: {sorted(refs - declared)}")
@@ -115,23 +113,23 @@ def normalize_verilog(source):
         # M(a,b,c) = ab | ac | bc. Only this exact three-pair identity
         # becomes a native majority gate; parentheses alone carry no meaning.
         def terms(item):
-            if isinstance(item, ast.BinOp) and isinstance(item.op, ast.BitOr):
-                return terms(item.left) + terms(item.right)
+            if item[0] == "|":
+                return terms(item[1]) + terms(item[2])
             return [item]
         def literal(item):
-            if isinstance(item, ast.Name):
-                return item.id
-            if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Invert) and isinstance(item.operand, ast.Name):
-                return "~" + item.operand.id
+            if item[0] == "value":
+                return item[1]
+            if item[0] == "~" and item[1][0] == "value":
+                return "~" + item[1][1]
             return None
         products = terms(node)
         if len(products) != 3:
             return None
         pairs = set()
         for product in products:
-            if not isinstance(product, ast.BinOp) or not isinstance(product.op, ast.BitAnd):
+            if product[0] != "&":
                 return None
-            left, right = literal(product.left), literal(product.right)
+            left, right = literal(product[1]), literal(product[2])
             if left is None or right is None or left == right:
                 return None
             pairs.add(tuple(sorted((left, right))))
@@ -141,26 +139,27 @@ def normalize_verilog(source):
         return names
 
     def lower(node, target=None):
-        if isinstance(node, ast.Name):
-            return gate(node.id, target) if target is not None else node.id
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert):
-            return gate("~" + lower(node.operand), target)
+        op = node[0]
+        if op == "value":
+            return gate(node[1], target) if target is not None else node[1]
+        if op == "~":
+            return gate("~" + lower(node[1]), target)
         majority = majority_literals(node)
         if majority:
             optimization["majority_gates_preserved"] += 1
             a, b, c = majority
             return gate(f"({a} & {b}) | ({a} & {c}) | ({b} & {c})", target)
-        left, right = lower(node.left), lower(node.right)
+        left, right = lower(node[1]), lower(node[2])
         # All supported binary gates are commutative. Canonical temporary
         # expressions share repeated NOT/AND/OR subgraphs without merging
         # separately named primary-output drivers.
         left, right = sorted((left, right))
-        if isinstance(node.op, ast.BitXor):
+        if op == "^":
             either = gate(f"{left} | {right}")
             both = gate(f"{left} & {right}")
             inverted = gate("~" + both)
             return gate(f"{either} & {inverted}", target)
-        return gate(f"{left} {'&' if isinstance(node.op, ast.BitAnd) else '|'} {right}", target)
+        return gate(f"{left} {op} {right}", target)
 
     for target in order:
         lower(assignments[target], target)

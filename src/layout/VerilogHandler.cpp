@@ -5,6 +5,8 @@
 #include "ui/widgets/LayoutDialog.h"
 #include "ui/mainwindow/MainWindow.h"
 #include <QFileDialog>
+#include <QCryptographicHash>
+#include <QJsonArray>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -720,7 +722,10 @@ QString findIfcnMetricsExecutable()
 VerilogHandler::VerilogHandler(MainWindow *parent)
     : QObject(parent), mainWindow(parent)
 {
-
+    if (parent) {
+        connect(parent, &MainWindow::designEdited, this, &VerilogHandler::clearWaveChoices);
+        connect(parent, &MainWindow::savedname, this, &VerilogHandler::clearWaveChoices);
+    }
 }
 
 void VerilogHandler::runLayout(const QString &filePath, const LayoutOptions &options)
@@ -759,7 +764,7 @@ void VerilogHandler::runLayout(const QString &filePath, const LayoutOptions &opt
         runNormalGraphDrawLayoutForFile(filePath, options);
         break;
     case LayoutMethod::Large2DDWave:
-        runLarge2DDWave(filePath);
+        runLarge2DDWave(filePath, QStringLiteral("initial"));
         break;
     case LayoutMethod::Heuristic:
         runHeuristicLayoutForFile(filePath, options);
@@ -806,12 +811,132 @@ bool VerilogHandler::configureFixedClockProcess(QProcess &process)
     return true;
 }
 
-void VerilogHandler::runLarge2DDWave(const QString &filePath)
+namespace {
+// Keep the cache key identical to the suffix used by the backend.
+QString waveVariant(QString goal, int slack, const QString &device)
+{
+    if (goal == "initial") return goal;
+    if (goal == "balance" && slack > 0) goal += "_" + QString::number(slack);
+    if (device != "cpu") goal += "_" + device;
+    return goal;
+}
+
+QByteArray waveFingerprint(const QString &path)
+{
+    QFile file(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file)) return {};
+    return hash.result();
+}
+}
+
+void VerilogHandler::clearWaveChoices()
+{
+    ++designRevision;
+    if (wave.current.isEmpty()) return;
+    wave = {};
+    emit waveChoicesChanged();
+}
+
+bool VerilogHandler::hasWaveLayout(const QString &goal, int areaSlack, const QString &device) const
+{
+    return wave.results.contains(waveVariant(goal, areaSlack, device));
+}
+
+QString VerilogHandler::waveDeviceNote() const
+{
+    return wave.results.value(waveVariant(wave.current, wave.areaSlack, wave.requestedDevice)).note;
+}
+
+QString VerilogHandler::waveComparison() const
+{
+    if (wave.current.isEmpty()) return {};
+    const auto base = wave.results.value(QStringLiteral("initial"));
+    const auto now = wave.results.value(waveVariant(wave.current, wave.areaSlack, wave.requestedDevice));
+    if (wave.current == "initial")
+        return tr("CPU · %1 tiles · %2 crossings").arg(base.area).arg(base.crossings);
+    const auto change = [](const QString &title, int before, int after) {
+        auto line = QStringLiteral("%1  %2 → %3").arg(title).arg(before).arg(after);
+        if (before && after != before) {
+            const double delta = 100.0 * (after - before) / before;
+            line += QStringLiteral("  (%1%2%)").arg(delta > 0 ? QStringLiteral("+") : QString())
+                                               .arg(delta, 0, 'f', 1);
+        }
+        return line;
+    };
+    const QString device = now.device == "gpu"
+        ? tr("GPU evaluated %1 candidates").arg(now.gpuCandidates)
+        : tr("CPU evaluation");
+    QStringList lines{device};
+    if (wave.current == "balance") lines << tr("Balanced (cap +%1%) vs. initial").arg(wave.areaSlack);
+    lines << change(tr("Area (tiles)"), base.area, now.area)
+          << change(tr("Crossings"), base.crossings, now.crossings);
+    return lines.join(QLatin1Char('\n'));
+}
+
+void VerilogHandler::selectWaveGoal(const QString &goal, int areaSlack, const QString &device)
+{
+    if (areaSlack < 0 || areaSlack > 100 || (goal != "balance" && areaSlack != 0)) return;
+    if (device != "auto" && device != "cpu" && device != "gpu") return;
+    const auto variant = waveVariant(goal, areaSlack, device);
+    if (wave.current.isEmpty() || variant == waveVariant(wave.current, wave.areaSlack, wave.requestedDevice)
+        || graphSearch || largeWaveRunning || heuristicLayoutRunning || sequentialLayoutRunning) return;
+    if (wave.results.contains(variant)) {
+        if (waveFingerprint(wave.source) != wave.fingerprint) {
+            emit operationFailed(tr("The input file changed or is missing. Run Place & Route again."));
+            return;
+        }
+        const auto result = wave.results.value(variant);
+        if (waveFingerprint(result.path) != result.fingerprint) {
+            emit operationFailed(tr("The saved layout changed or is missing. Run Place & Route again."));
+            return;
+        }
+        auto session = wave;
+        session.current = goal;
+        session.requestedDevice = device;
+        if (goal == "balance") session.areaSlack = areaSlack;
+        largeWaveRunning = true;
+        emit operationStarted(LayoutMethods::title(LayoutMethod::Large2DDWave), tr("Loading saved layout"));
+        showWaveResult(session);
+    } else if (goal == "area" || goal == "cross" || goal == "balance") {
+        runLarge2DDWave(wave.source, goal, areaSlack, device);
+    }
+}
+
+void VerilogHandler::showWaveResult(WaveSession session)
+{
+    // Mapping emits designEdited and savedname. Reattach the choices only after a
+    // successful load, so opening any other document cannot reuse this session.
+    const auto path = session.results.value(waveVariant(session.current, session.areaSlack, session.requestedDevice)).path;
+    if (session.results.size() > 1) {
+        // Restore the same logical netlist when switching routed candidates.
+        emit layoutInputReady(session.source, false);
+    }
+    const bool mapped = mainWindow->mapIfcnFile(path, false);
+    largeWaveRunning = false;
+    const auto method = LayoutMethods::title(LayoutMethod::Large2DDWave);
+    if (!mapped) {
+        emit operationFailed(tr("%1 cell mapping failed for %2.").arg(method, path));
+        return;
+    }
+    wave = std::move(session);
+    emit waveChoicesChanged();
+    emit operationFinished(tr("%1 layout loaded from %2").arg(method, QDir::toNativeSeparators(path)));
+}
+
+void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goal, int areaSlack, const QString &device)
 {
     const auto method = LayoutMethods::title(LayoutMethod::Large2DDWave);
     const QFileInfo source(filePath);
-    const auto stem = source.completeBaseName() + QStringLiteral("_large_2ddwave");
-    const QDir output(layoutOutputBase(source).filePath(stem));
+    const auto dirName = source.completeBaseName() + QStringLiteral("_large_2ddwave");
+    const auto stem = dirName + "_" + waveVariant(goal, areaSlack, device);
+    const QDir output(layoutOutputBase(source).filePath(dirName));
+    const auto fingerprint = waveFingerprint(filePath);
+    if (fingerprint.isEmpty() || (goal != "initial" && fingerprint != wave.fingerprint)) {
+        emit operationFailed(tr("The input file changed or is missing. Run Place & Route again."));
+        return;
+    }
+    const auto revision = designRevision;
     auto *process = new QProcess(this);
     if (!configureFixedClockProcess(*process)) {
         process->deleteLater();
@@ -820,14 +945,17 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath)
     }
     // The optimizer may run for minutes. Let the event loop service the
     // workspace and tray without polling or recursively processing events.
-    process->setArguments({"-u", "src/algorithm/main/large_2ddwave.py",
-                           "--benchmark", source.absoluteFilePath(),
-                           "--output-dir", output.absolutePath()});
-    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
+    QStringList args{"-u", "src/algorithm/main/large_2ddwave.py", "--benchmark", source.absoluteFilePath(),
+                     "--output-dir", output.absolutePath(), "--objective", goal};
+    if (goal == "balance") args << "--area-slack" << QString::number(areaSlack);
+    if (goal != "initial") args << "--device" << device;
+    process->setArguments(args);
+    connect(process, &QProcess::readyReadStandardOutput, this, [this, process, goal] {
         while (process->canReadLine()) {
             const auto line = process->readLine().trimmed();
             if (line == "IFCN_STAGE optimize")
-                emit operationProgress(tr("Optimizing track order and crossings"), -1, 0);
+                emit operationProgress(goal == "initial" ? tr("Building initial layout")
+                                                         : tr("Optimizing track order and crossings"), -1, 0);
             else if (line == "IFCN_STAGE validate")
                 emit operationProgress(tr("Checking routes and clock timing"), -1, 0);
             else if (line == "IFCN_STAGE map")
@@ -842,7 +970,7 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath)
                                  .arg(method, QDir::toNativeSeparators(process->program())));
     });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process, output, stem, method](int code, QProcess::ExitStatus status) {
+            [this, process, output, stem, method, goal, areaSlack, device, source, fingerprint, revision](int code, QProcess::ExitStatus status) {
         process->deleteLater();
         if (status != QProcess::NormalExit || code != 0) {
             largeWaveRunning = false;
@@ -857,21 +985,66 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath)
         if (report.open(QIODevice::ReadOnly))
             result = QJsonDocument::fromJson(report.readAll()).object();
         const auto path = output.filePath(stem + QStringLiteral(".ifcn"));
-        if (result.value("algorithm") != QStringLiteral("2ddwave_lgd_large")
+        const int area = result.value("area").toInt();
+        const auto actual = result.value("device").toString();
+        const int candidates = result.value("gpu_candidates").toInt(-1);
+        if (result.value("requested_device").toString() != device ||
+            (device != "auto" && actual != device) ||
+            !((actual == "cpu" && candidates == 0) || (actual == "gpu" && candidates > 0))) {
+            largeWaveRunning = false;
+            emit operationFailed(tr("Cannot verify the requested device in %1.").arg(report.fileName()));
+            return;
+        }
+        const int reference = result.value("reference_area").toInt();
+        const qint64 limit = qint64(reference) * (100 + areaSlack) / 100;
+        const bool invalidBudget = goal == "balance" &&
+            (result.value("area_slack_pct").toInt(-1) != areaSlack || reference <= 0 ||
+             result.value("area_cap").toInt() != limit || area > limit ||
+             (wave.referenceArea && reference != wave.referenceArea));
+        if (invalidBudget || result.value("algorithm") != QStringLiteral("2ddwave_lgd_large")
             || !result.value("layout_legal").toBool() || !result.value("input_sync_ok").toBool()
-            || result.value("repeat_crossings").toInt(-1) != 0
+            || result.value("objective").toString() != goal || result.value("checks").toArray().size() < 18
+            || result.value("area").toInt() <= 0 || result.value("crossings").toInt(-1) < 0
+            || QFileInfo(result.value("benchmark").toString()) != source
             || !QFileInfo(path).isFile() || QFileInfo(path) != QFileInfo(result.value("ifcn").toString())) {
             largeWaveRunning = false;
             emit operationFailed(tr("%1 found no legal layout. Check routing and clock conflicts in %2.")
                                  .arg(method, report.fileName()));
             return;
         }
-        const bool mapped = mainWindow->mapIfcnFile(path, false);
-        largeWaveRunning = false;
-        if (mapped)
-            emit operationFinished(tr("%1 layout loaded from %2").arg(method, QDir::toNativeSeparators(path)));
-        else
-            emit operationFailed(tr("%1 cell mapping failed for %2.").arg(method, path));
+        if (revision != designRevision || fingerprint != waveFingerprint(source.absoluteFilePath())) {
+            largeWaveRunning = false;
+            emit operationFailed(tr("The design changed. The new layout was saved to %1 without replacing the canvas.")
+                                     .arg(QDir::toNativeSeparators(path)));
+            return;
+        }
+        auto session = goal == "initial" ? WaveSession{} : wave;
+        session.source = source.absoluteFilePath();
+        session.fingerprint = fingerprint;
+        session.current = goal;
+        if (goal != "initial") session.requestedDevice = device;
+        if (goal == "balance") {
+            session.areaSlack = areaSlack;
+            session.referenceArea = reference;
+        } else if (goal == "area" && actual == "cpu") {
+            // Every backend uses the CPU area winner as its reference.
+            session.referenceArea = area;
+        }
+        QString note = result.value("device_note").toString();
+        if (actual == "gpu") {
+            QStringList details;
+            const auto name = result.value("gpu_name").toString();
+            if (!name.isEmpty()) details << name;
+            if (result.value("gpu_improved").isBool())
+                details << (result.value("gpu_improved").toBool()
+                    ? tr("GPU refinement improved the CPU result.")
+                    : tr("GPU refinement retained the CPU result."));
+            note = details.join(QLatin1Char('\n'));
+        }
+        session.results.insert(waveVariant(goal, areaSlack, device),
+                               {path, waveFingerprint(path), area, result.value("crossings").toInt(),
+                                actual, note, candidates});
+        showWaveResult(std::move(session));
     });
     largeWaveRunning = true;
     emit operationStarted(method, tr("Planning %1 on synchronized 2DDWave tracks").arg(source.fileName()));

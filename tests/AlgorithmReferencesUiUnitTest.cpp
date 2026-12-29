@@ -16,6 +16,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSet>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -69,40 +70,41 @@ QString copyText(QDialog *dialog, const QString &name)
     return QApplication::clipboard()->text().trimmed();
 }
 
-void checkReferences(QDialog *dialog)
+struct ExpectedPaper {
+    int id;
+    QString caption;
+    QString doi;
+};
+
+QSet<QString> checkTrack(QDialog *dialog, QWidget *page, const QList<ExpectedPaper> &papers)
 {
-    assert(dialog->windowTitle() == "Research Timeline");
-    const auto links = checkLinks(dialog);
-    for (const auto *label : dialog->findChildren<QLabel *>())
-        assert(!label->text().contains("2DDWave-LGD"));
-    for (const auto &url : links)
-        assert(!url.endsWith("/test_normal_graph_draw.py"));
-    const QStringList dois = {"10.1109/TCSI.2022.3197450", "10.1109/TCSI.2025.3599115", "10.1002/cta.70724",
-                              "10.1080/00207217.2026.2630811", "10.1049/el.2019.1861",
-                              "10.1109/TNANO.2003.820815", "10.1109/TCAD.2018.2789782", "10.1063/1.1421217",
-                              "10.1109/TCSII.2020.3039532"};
-    auto *jump = dialog->findChild<QComboBox *>("referenceNavigator");
-    const QStringList methods = {"2026 · Sequential circuits", "2026 · Cell-level mapping",
-        "2025 · iFCN", "2022 · Heuristic (GA+A*)", "2022 · SCERPA DB17", "2021 · Spars",
-        "2021 · Clocked SCERPA", "2019 · Simulation framework", "2019 · SCERPA",
-        "2019 · Simulation object model", "2018 · Energy analysis",
-        "2004 · QCA simulation", "2002 · Energy dissipation model"};
-    assert(jump && jump->count() == methods.size());
-    auto *timeline = dialog->findChild<QListView *>("referenceTimeline");
-    auto *reader = dialog->findChild<QScrollArea *>();
-    assert(timeline && reader && timeline->model() == jump->model());
-    assert(timeline->accessibleName() == dialog->windowTitle());
-    const auto headings = dialog->findChildren<QLabel *>("method");
-    assert(headings.size() == methods.size());
-    for (int i = 0; i < methods.size(); ++i) {
-        assert(jump->itemText(i) == methods[i]);
-        assert(headings[i]->text() == jump->itemText(i));
-        if (i) assert(headings[i]->y() > headings[i-1]->y());
-    }
     dialog->resize(1020, 660);
     QApplication::processEvents();
+    auto *jump = page->findChild<QComboBox *>("referenceNavigator");
+    auto *timeline = page->findChild<QListView *>("referenceTimeline");
+    auto *reader = page->findChild<QScrollArea *>();
+    assert(jump && jump->count() == papers.size());
+    assert(timeline && reader && timeline->model() == jump->model());
+    assert(!timeline->accessibleName().isEmpty());
     assert(timeline->isVisible() && !jump->isVisible());
     assert(timeline->currentIndex().row() == 0 && reader->verticalScrollBar()->value() == 0);
+    const auto headings = page->findChildren<QLabel *>("method");
+    const auto titles = page->findChildren<QLabel *>("paperTitle");
+    const auto references = page->findChildren<QLabel *>("bibliography");
+    const auto keywords = page->findChildren<QLabel *>("keywords");
+    assert(headings.size() == papers.size() && titles.size() == papers.size());
+    assert(references.size() == papers.size() && !page->findChild<QLabel *>("authors"));
+    assert(keywords.size() == papers.size() && !page->findChild<QLabel *>("contribution"));
+    const auto headingY = [&](int row) { return headings[row]->mapTo(reader->widget(), QPoint()).y(); };
+    for (int i = 0; i < papers.size(); ++i) {
+        assert(jump->itemText(i) == papers[i].caption);
+        assert(headings[i]->text() == papers[i].caption);
+        if (i) assert(headingY(i) > headingY(i - 1));
+        for (auto *label : {titles[i], references[i], keywords[i]})
+            assert(label->isVisible() && !label->text().trimmed().isEmpty());
+        assert(references[i]->textFormat() == Qt::PlainText);
+        assert(!keywords[i]->text().contains('\n') && keywords[i]->text().count(" · ") <= 1);
+    }
     const auto checkAnchor = [&](int row) {
         QApplication::processEvents();
         assert(timeline->currentIndex().row() == row && jump->currentIndex() == row);
@@ -114,69 +116,105 @@ void checkReferences(QDialog *dialog)
     timeline->setCurrentIndex(timeline->model()->index(2, 0));
     checkAnchor(2);
     assert(timeline->visualRect(timeline->model()->index(0, 0)) == firstRow);
-    reader->verticalScrollBar()->setValue(headings[6]->y() - reader->widget()->layout()->contentsMargins().top());
-    checkAnchor(6);
+    if (papers.size() > 4) {
+        reader->verticalScrollBar()->setValue(headingY(4) - reader->widget()->layout()->contentsMargins().top());
+        checkAnchor(4);
+    }
     dialog->resize(425, 530);
-    checkAnchor(6);
+    checkAnchor(papers.size() > 4 ? 4 : 2);
     assert(!timeline->isVisible() && jump->isVisible());
-    const int penultimate = methods.size() - 2;
+    const int penultimate = papers.size() - 2;
     jump->setCurrentIndex(penultimate);
     jump->activated(penultimate);
     checkAnchor(penultimate);
-    dialog->resize(1020, 660);
+    // Leave enough content to scroll even in the three-paper molecular track.
+    dialog->resize(1020, 460);
     checkAnchor(penultimate);
+    assert(reader->verticalScrollBar()->maximum() > 0);
     reader->verticalScrollBar()->setValue(0);
     checkAnchor(0);
     reader->verticalScrollBar()->setValue(reader->verticalScrollBar()->maximum());
-    checkAnchor(methods.size() - 1);
-    reader->verticalScrollBar()->setValue(0);
-    checkAnchor(0);
-    assert(dialog->findChildren<QLabel *>("keywords").size() == methods.size());
-    const auto contributions = dialog->findChildren<QLabel *>("contribution");
-    const auto authors = dialog->findChildren<QLabel *>("authors");
-    assert(contributions.size() == methods.size());
-    assert(authors.size() == methods.size());
-    assert(authors[0]->text().startsWith("Yangshuai Li, Hao Xiao"));
-    assert(authors[1]->text().startsWith("Xiansheng Tong, Yangshuai Li"));
-    assert(authors[0]->y() > headings[0]->y() && authors[0]->y() < contributions[0]->y());
-    for (const auto *label : dialog->findChildren<QLabel *>())
-        assert(!label->text().contains("TCAS-I") && !label->text().contains("IJCTA"));
-    for (int i = 0; i < dois.size(); ++i) {
-        assert(links.contains("https://doi.org/" + dois[i]));
-        const auto citation = copyText(dialog, QString("copyCitation%1").arg(i));
-        assert(citation.contains(dois[i]) && !citation.startsWith('@'));
-        const auto bib = copyText(dialog, QString("copyBibTeX%1").arg(i));
+    checkAnchor(papers.size() - 1);
+
+    const auto links = checkLinks(dialog);
+    for (int row = 0; row < papers.size(); ++row) {
+        const auto &paper = papers[row];
+        const auto citation = copyText(dialog, QString("copyCitation%1").arg(paper.id));
+        const auto bib = copyText(dialog, QString("copyBibTeX%1").arg(paper.id));
+        const auto fields = references[row]->text().split(" · ");
+        assert(fields.size() == 2 && !fields[0].isEmpty() && !fields[1].isEmpty());
+        assert(citation.startsWith(QString("%1, “%2,” %3. ").arg(fields[0], titles[row]->text(), fields[1])));
         assert(bib.startsWith("@article{", Qt::CaseInsensitive) && bib.endsWith('}'));
-        assert(bib.contains(dois[i]) && bib.contains("title") && bib.contains("journal"));
-        if (i == 1) {
+        assert(bib.contains(titles[row]->text()) && bib.contains("journal") && bib.contains("author"));
+        if (paper.doi.isEmpty()) {
+            assert(bib.contains("url = {https://mc.spacejournal.cn/") && !bib.contains("doi ="));
+            assert(citation.startsWith("Zhen-jie Xiao") && citation.contains("https://mc.spacejournal.cn/"));
+        } else {
+            assert(links.contains("https://doi.org/" + paper.doi));
+            assert(citation.contains(paper.doi) && bib.contains(paper.doi));
+        }
+        if (paper.id == 1) {
             assert(citation.contains("vol. 73, no. 2, pp. 1196–1208, Feb. 2026"));
             assert(bib.contains("year = {2026}") && bib.contains("volume = {73}"));
             assert(bib.contains("number = {2}") && bib.contains("pages = {1196--1208}"));
             assert(!bib.contains("early access", Qt::CaseInsensitive));
         }
-        if (i == 3) assert(citation.startsWith("Xiansheng Tong") && bib.contains("1492--1517"));
-        if (i == 4) assert(citation.startsWith("Fei Peng") && bib.contains("1286--1288"));
-        if (i == 6) assert(bib.contains("Sill Torres, Frank"));
-        if (i == 7) assert(citation.startsWith("John Timler and Craig S. Lent"));
-        if (i == 8) assert(citation.contains("Spars") && bib.contains("1233--1237"));
+        if (paper.id == 2) assert(fields[0].startsWith("Yangshuai Li, Hao Xiao"));
+        if (paper.id == 3) assert(fields[0].startsWith("Xiansheng Tong, Yangshuai Li") && bib.contains("1492--1517"));
+        if (paper.id == 4) assert(citation.startsWith("Fei Peng") && bib.contains("1286--1288"));
+        if (paper.id == 6) assert(bib.contains("Sill Torres, Frank"));
+        if (paper.id == 7) assert(citation.startsWith("John Timler and Craig S. Lent"));
+        if (paper.id == 8) assert(citation.contains("Spars") && bib.contains("1233--1237"));
+        if (paper.id == 10 || paper.id == 11) {
+            assert(bib.contains(paper.id == 10 ? "2749--2760" : "558--567"));
+            assert(citation.startsWith("Yuri Ardesi") && citation.contains("SCERPA"));
+        }
+        if (paper.id == 12) assert(citation.contains("Art. no. 276"));
     }
-    assert(links.contains("https://github.com/vlsi-nanocomputing/SCERPA"));
-    for (int n : {10, 11}) {
-        const QString doi = n == 10 ? "10.1109/TCAD.2019.2960360" : "10.1109/TVLSI.2020.3045198";
-        assert(links.contains("https://doi.org/" + doi));
-        const auto bib = copyText(dialog, QString("copyBibTeX%1").arg(n));
-        assert(bib.contains(doi) && bib.contains(n == 10 ? "2749--2760" : "558--567"));
-        const auto citation = copyText(dialog, QString("copyCitation%1").arg(n));
-        assert(citation.startsWith("Yuri Ardesi") && citation.contains("SCERPA") && citation.contains(doi));
+    return links;
+}
+
+void checkReferences(QDialog *dialog)
+{
+    assert(dialog->windowTitle() == "Research Timeline");
+    auto *tracks = dialog->findChild<QTabWidget *>("referenceTracks");
+    assert(tracks && tracks->count() == 2 && tracks->currentIndex() == 0);
+    assert(tracks->tabText(0) == "QCA" && tracks->tabText(1) == "Molecular FCN");
+    auto links = checkTrack(dialog, tracks->currentWidget(), {
+        {2, "2026 · Sequential circuits", "10.1002/cta.70724"},
+        {3, "2026 · Cell-level mapping", "10.1080/00207217.2026.2630811"},
+        {1, "2025 · iFCN", "10.1109/TCSI.2025.3599115"},
+        {0, "2022 · Heuristic (GA+A*)", "10.1109/TCSI.2022.3197450"},
+        {8, "2021 · Spars", "10.1109/TCSII.2020.3039532"},
+        {9, "2019 · Simulation framework", {}},
+        {4, "2019 · Simulation object model", "10.1049/el.2019.1861"},
+        {6, "2018 · Energy analysis", "10.1109/TCAD.2018.2789782"},
+        {5, "2004 · QCA simulation", "10.1109/TNANO.2003.820815"},
+        {7, "2002 · Energy dissipation model", "10.1063/1.1421217"},
+    });
+    assert(!links.contains("https://github.com/vlsi-nanocomputing/SCERPA"));
+    tracks->setCurrentIndex(1);
+    const auto molecular = checkTrack(dialog, tracks->currentWidget(), {
+        {12, "2022 · SCERPA DB17", "10.3390/electronics11020276"},
+        {11, "2021 · Clocked SCERPA", "10.1109/TVLSI.2020.3045198"},
+        {10, "2019 · SCERPA", "10.1109/TCAD.2019.2960360"},
+    });
+    assert(molecular.contains("https://github.com/vlsi-nanocomputing/SCERPA"));
+    links.unite(molecular);
+    // Each timeline keeps its own position after visiting the other technology.
+    for (int index : {0, 1}) {
+        tracks->setCurrentIndex(index);
+        QApplication::processEvents();
+        auto *jump = tracks->currentWidget()->findChild<QComboBox *>("referenceNavigator");
+        assert(jump->currentIndex() == jump->count() - 1);
     }
-    assert(links.contains("https://doi.org/10.3390/electronics11020276"));
-    assert(copyText(dialog, "copyBibTeX12").contains("10.3390/electronics11020276"));
-    assert(copyText(dialog, "copyCitation12").contains("Art. no. 276"));
-    const auto article = copyText(dialog, "copyBibTeX9");
-    assert(article.contains("url = {https://mc.spacejournal.cn/") && !article.contains("doi ="));
-    assert(copyText(dialog, "copyCitation9").startsWith("Zhen-jie Xiao"));
-    for (const auto *label : dialog->findChildren<QLabel *>())
+    for (const auto *label : dialog->findChildren<QLabel *>()) {
+        assert(!label->text().contains("2DDWave-LGD"));
+        assert(!label->text().contains("TCAS-I") && !label->text().contains("IJCTA"));
         assert(!label->text().contains("early access", Qt::CaseInsensitive));
+    }
+    for (const auto &url : links)
+        assert(!url.endsWith("/test_normal_graph_draw.py"));
     const QString repo = "https://github.com/li-yangshuai/iFCN";
     assert(links.contains(repo));
     for (const QString file : {"genetic.cpp", "astar.cpp", "irregularLayout.cpp", "GateLevelMapping.cpp",
@@ -188,6 +226,23 @@ void checkReferences(QDialog *dialog)
             if (url.startsWith(repo + "/blob/") && url.endsWith("/" + file)) found = true;
         assert(found);
     }
+}
+
+void checkMolecularDefault(QWidget *page)
+{
+    auto *action = page->findChild<QAction *>("algorithmReferences");
+    assert(action && action->isEnabled());
+    bool opened = false;
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        assert(dialog && dialog->objectName() == "algorithmReferencesDialog");
+        auto *tracks = dialog->findChild<QTabWidget *>("referenceTracks");
+        assert(tracks && tracks->currentIndex() == 1);
+        opened = true;
+        dialog->reject();
+    });
+    action->trigger();
+    assert(opened);
 }
 
 void checkContactUs(QAction *action)
@@ -253,7 +308,8 @@ int main(int argc, char **argv)
     TabbedMainWindow window(TabbedMainWindow::InitialPage::FCN);
     window.show();
     QApplication::processEvents();
-    auto *editor = qobject_cast<QStackedWidget *>(window.centralWidget())->currentWidget();
+    auto *pages = qobject_cast<QStackedWidget *>(window.centralWidget());
+    auto *editor = pages->currentWidget();
     auto *help = editor->findChild<QMenu *>("helpMenu");
     auto *action = editor->findChild<QAction *>("algorithmReferences");
     assert(help && help->title().remove('&') == "Help");
@@ -274,6 +330,10 @@ int main(int argc, char **argv)
     assert(contact && help->actions().contains(contact) && contact->text() == "Contact Us…");
     assert(contact->isVisible() && contact->isEnabled());
     checkContactUs(contact);
+    window.openMolecularTab();
+    checkMolecularDefault(pages->currentWidget());
+    window.openArray32Tab();
+    checkMolecularDefault(pages->currentWidget());
 }
 
 #include "AlgorithmReferencesUiUnitTest.moc"

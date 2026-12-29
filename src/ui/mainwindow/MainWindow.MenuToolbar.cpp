@@ -149,6 +149,7 @@ void MainWindow::createActions()
 
     /******** "全屏截图"动作 *********/
     captureFullScreen = new QAction(QIcon(QDir::toNativeSeparators(":/camera.png")), tr("Save Workspace Screenshot…"), this);
+    captureFullScreen->setObjectName(QStringLiteral("saveWorkspaceScreenshot"));
     captureFullScreen->setStatusTip(tr("Save an image of the current design workspace"));
     captureFullScreen->setShortcut(tr("Ctrl+P"));
     connect(captureFullScreen, &QAction::triggered, this, &MainWindow::slotCaptureFullWindow);
@@ -312,7 +313,10 @@ void MainWindow::createActions()
     for (int phase = 0; phase < 4; ++phase)
         clockComboBox->addItem(qca_palette::phaseSwatch(phase), tr("Phase %1").arg(phase), phase);
     clockComboBox->addItem(qca_palette::phaseSwatch(-1), tr("Unassigned"), -1);
-    connect(clockComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT( slotClockIndexChanged(int) ));
+    connect(clockComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, &MainWindow::slotClockIndexChanged);
+    // Re-selecting the displayed phase must also apply it to a new selection.
+    // The slot records history only when a cell actually changes phase.
+    connect(clockComboBox, qOverload<int>(&QComboBox::activated), this, &MainWindow::slotClockIndexChanged);
 
     //view mode
     selectModeButton = new QToolButton;
@@ -421,6 +425,12 @@ void MainWindow::createMenus()
     newMenu->addAction(tr("MolFCN · 2×2 Switch"), this, [openMolecular] {
         openMolecular(":/molecular/examples/switch_2x2.qll");
     })->setObjectName("newMolecularSwitch");
+    newMenu->addAction(tr("MolFCN · 32-lane FPGA"), this, [this] {
+        auto *host = tabHost ? tabHost : new TabbedMainWindow;
+        if (!tabHost) host->setAttribute(Qt::WA_DeleteOnClose);
+        host->openArray32Tab();
+        if (!tabHost) host->show();
+    })->setObjectName("newArray32");
     fileMenu->addAction(openAction);
     fileMenu->addAction(saveAction);
     fileMenu->addAction(saveAsAction);

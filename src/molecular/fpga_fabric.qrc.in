@@ -1,0 +1,4 @@
+<RCC>
+    <qresource prefix="/molecular/fpga_fabric">
+@fabric_resources@    </qresource>
+</RCC>

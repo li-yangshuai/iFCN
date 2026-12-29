@@ -1,0 +1,228 @@
+﻿source,suite,kind,case,source_sha256,parsed_nodes,standard,extended,cut_gpu,sequential,result,reason,paired_goals
+benchmarks/EPFL/adder.v,EPFL,comb,EPFL/adder,e017057dc56f656a9d356efb7381994a151d105182731c22fd634fcf0fa8c95c,2676,pass,,,,standard,,3
+benchmarks/EPFL/arbiter.v,EPFL,comb,EPFL/arbiter,4ec40412e961fc486fa33f88d720d6b650ce5870a500487a14748fa77ab812bc,34561,node_limit,node_limit,,,node_limit,34561 nodes > 16000,0
+benchmarks/EPFL/bar.v,EPFL,comb,EPFL/bar,02500cb521408c86b6adef8278cc7c96496a85be7dfb4ed39443bac909db6a5b,8201,pass,,,,standard,,3
+benchmarks/EPFL/cavlc.v,EPFL,comb,EPFL/cavlc,e0c97653bfef57bebb42056a3ef0a84aa3ad70bc72d74704ac72891dbe2b4efe,1908,pass,,,,standard,,3
+benchmarks/EPFL/ctrl.v,EPFL,comb,EPFL/ctrl,8d15ab431bee2359a8c39ffa9190dbf5f5715ebff79b9f6dbc4539aa69a6cb3c,462,pass,,,,standard,,3
+benchmarks/EPFL/dec.v,EPFL,comb,EPFL/dec,8e21998203b6f8ea7b8d52a6c22be00fbdbdefbd1919a54686439035177640d8,856,pass,,,,standard,,3
+benchmarks/EPFL/div.v,EPFL,comb,EPFL/div,92f97106a0df10ee0ec7fccb17640bfffed33d4751e942ec1f585370e7c900d7,134413,node_limit,node_limit,,,node_limit,134413 nodes > 16000,0
+benchmarks/EPFL/hyp.v,EPFL,comb,EPFL/hyp,c57ac9f18e444d981d58828e895cc20a9fe5cb3ca9fa48b8e92873c5bea81954,580667,node_limit,node_limit,,,node_limit,580667 nodes > 16000,0
+benchmarks/EPFL/i2c.v,EPFL,comb,EPFL/i2c,2044459643110276c8562dca739221abc2d8de8214443ad51e3b252ecede9ca0,3426,pass,,,,standard,,3
+benchmarks/EPFL/int2float.v,EPFL,comb,EPFL/int2float,403836d863bb6c1038fc7f72dbdccc31ffd1a4a3bbbe3cf48ac952aad980bff7,683,pass,,,,standard,,3
+benchmarks/EPFL/log2.v,EPFL,comb,EPFL/log2,e182984d5c1431a5c6dbfe0d332616bee08b0e3a257d2c10838b2428cb4ca7fb,79946,node_limit,node_limit,,,node_limit,79946 nodes > 16000,0
+benchmarks/EPFL/max.v,EPFL,comb,EPFL/max,55c1d916c6efd1e659425fe6e4ea46b044886b7035e4c18192829cafc1525de5,7514,pass,,,,standard,,3
+benchmarks/EPFL/mem_ctrl.v,EPFL,comb,EPFL/mem_ctrl,4c54dec9cc97abe1c25a488a4ad1ddcc424f8825a02cdf59c063a5dd984e749b,124475,node_limit,node_limit,,,node_limit,124475 nodes > 16000,0
+benchmarks/EPFL/multiplier.v,EPFL,comb,EPFL/multiplier,148b1c7c57205e00f111d4ef513bb0c202d013275968de78f603d0e2d046bce5,70145,node_limit,node_limit,,,node_limit,70145 nodes > 16000,0
+benchmarks/EPFL/priority.v,EPFL,comb,EPFL/priority,5896ae66d600c33613a0b46e7aad405e7c251180e4fbfad2b3a28ddb28029ecc,2518,pass,,,,standard,,3
+benchmarks/EPFL/router.v,EPFL,comb,EPFL/router,93d413a3707588db113f31aa9d2ce67e5879f256e78c26448bc75d9643de0746,627,pass,,,,standard,,3
+benchmarks/EPFL/sin.v,EPFL,comb,EPFL/sin,d8a2a14f4fe727e8eb748df2d96204571b546f561590e48af2f730c38c9a1203,13328,node_limit,pass,,,extended,,3
+benchmarks/EPFL/sqrt.v,EPFL,comb,EPFL/sqrt,96d43cf4e82a41a528ba6fa8e1a8e883d1f9820b12a870e688fd2e3b13419cf7,57323,node_limit,node_limit,,,node_limit,57323 nodes > 16000,0
+benchmarks/EPFL/square.v,EPFL,comb,EPFL/square,a9b8ab1d4bb56a3df9c1426ac8034737c76b149a35816c3782049d356317835c,48471,node_limit,node_limit,,,node_limit,48471 nodes > 16000,0
+benchmarks/EPFL/voter.v,EPFL,comb,EPFL/voter,229b1f2de53a52e75b7bd131ead79fa79be664673466bbbaaddd4f889618cb3e,33468,node_limit,node_limit,,,node_limit,33468 nodes > 16000,0
+benchmarks/ISCAS85/c1355.v,ISCAS85,comb,ISCAS85/c1355,1b1654b514fb644030fe7b43bfbc9bd9d5d99d17195d423ce2021cdb314402d5,1159,pass,,,,standard,,3
+benchmarks/ISCAS85/c17.v,ISCAS85,comb,ISCAS85/c17,7e7c981eb5921b5c68040235ccfe434909840153e0e724981ebae80b2ea94fa0,13,pass,,,,standard,,3
+benchmarks/ISCAS85/c1908.v,ISCAS85,comb,ISCAS85/c1908,a972166370031da3dd3ecb0a4a246d5bb99e365af017ae1f37d9a0fc13a8e61a,1025,pass,,,,standard,,3
+benchmarks/ISCAS85/c2670.v,ISCAS85,comb,ISCAS85/c2670,4aa066ef3837fee2a61a9808705e2f0136287ceaa5362cc77e19000de3be4f5c,1924,pass,,,,standard,,3
+benchmarks/ISCAS85/c3540.v,ISCAS85,comb,ISCAS85/c3540,29f6a37bb0b104c78d9e951065f90e3598a4678cfaec97d84ad4464f31ea7116,2654,pass,,,,standard,,3
+benchmarks/ISCAS85/c432.v,ISCAS85,comb,ISCAS85/c432,cad0998827da5a854ed543f06946f29f732a9ab17bfef74e10b939ca61d098b9,506,pass,,,,standard,,3
+benchmarks/ISCAS85/c499.v,ISCAS85,comb,ISCAS85/c499,1f752c889b9449b4888652c8ce148a0ba52843ca47647a400371fa96fe4e9402,1047,pass,,,,standard,,3
+benchmarks/ISCAS85/c5315.v,ISCAS85,comb,ISCAS85/c5315,8ebf18cd8d5e0bf9d67cd4b433322d866d58b49aa37ff7912892295d65879281,4542,pass,,,,standard,,3
+benchmarks/ISCAS85/c6288.v,ISCAS85,comb,ISCAS85/c6288,732b2f074dfa5eae2fc1bef8796d12c54ba152061843e767406a1f25d22cc029,5585,pass,,,,standard,,3
+benchmarks/ISCAS85/c7552.v,ISCAS85,comb,ISCAS85/c7552,ea8636af1043a02294fe31f773330907052724a0917ae23697bd278175bb4cd5,5559,pass,,,,standard,,3
+benchmarks/ISCAS85/c880.v,ISCAS85,comb,ISCAS85/c880,44f6f70ef667cb3ffee454d470e61c489b9a7e81534a2ef945deac6231ec629a,830,pass,,,,standard,,3
+benchmarks/IWLS93/5xp1.v,IWLS93,comb,IWLS93/5xp1,d795be3bd70ef45c6f4420ef4da3611b1ca186648b241e8ee663937f671098a0,484,pass,,,,standard,,3
+benchmarks/IWLS93/9sym.v,IWLS93,comb,IWLS93/9sym,4ea54f03c827d1a4ab2de7e4ac8f8f7d3c3178238d4a3db03bc4894e55956814,753,pass,,,,standard,,3
+benchmarks/IWLS93/9symml.v,IWLS93,comb,IWLS93/9symml,853141fbf08e9ada7d518fce82a3fdd577b6535709f4e6dd394e52f2b2f97e81,551,pass,,,,standard,,3
+benchmarks/IWLS93/C1355.v,IWLS93,comb,IWLS93/C1355,cf5c9a118d6e7f9061beb11d85ed3edf799a0d9ba4d42153c76bfdd1357d3be4,1175,pass,,,,standard,,3
+benchmarks/IWLS93/C17.v,IWLS93,comb,IWLS93/C17,4f5f6228cec73d1810da47ac3efe9c538f294c1c849516727b5f9b5c6e8e3bb9,13,pass,,,,standard,,3
+benchmarks/IWLS93/C1908.v,IWLS93,comb,IWLS93/C1908,9e06fd4ca121512d3a361ba1ebffc5128b6cd3606789c6f6224d2201db762b41,1019,pass,,,,standard,,3
+benchmarks/IWLS93/C2670.v,IWLS93,comb,IWLS93/C2670,a67588f859b2bb400de5ab1da6c4dd92a8ff610a17c376d5b26b322a4664b728,1781,pass,,,,standard,,3
+benchmarks/IWLS93/C3540.v,IWLS93,comb,IWLS93/C3540,fcc36a4cea4c3cf7df5c5364e99835f3c0df5dd15dff398d8fe2059b6a686175,2667,pass,,,,standard,,3
+benchmarks/IWLS93/C432.v,IWLS93,comb,IWLS93/C432,363fb27b3dd6cc49b2f9ff6ef30b2511af7f07105c83b37137402ac6bbe70c46,515,pass,,,,standard,,3
+benchmarks/IWLS93/C499.v,IWLS93,comb,IWLS93/C499,f27dad209f50e55937757e1e340f77175fe42e66870d1b0e095b675702c00322,1063,pass,,,,standard,,3
+benchmarks/IWLS93/C5315.v,IWLS93,comb,IWLS93/C5315,3232ebc3d6139ea570d841d2b26e7834bf7cd0b4de1b6fd75c3338f3904fc6a4,4201,pass,,,,standard,,3
+benchmarks/IWLS93/C6288.v,IWLS93,comb,IWLS93/C6288,2105e70c31ab440ed58da1fba808ee0d4774a6d309cce3a8639649ddacf5709d,5585,pass,,,,standard,,3
+benchmarks/IWLS93/C7552.v,IWLS93,comb,IWLS93/C7552,04bc00af26a61bb8e61c8374d12bfda38260c61b6b6fe3b2602686e5f645eb76,5764,pass,,,,standard,,3
+benchmarks/IWLS93/C880.v,IWLS93,comb,IWLS93/C880,a7cc9440d07fbe5db24d2798ecb234e29d28510e4a519ca3246a6fac2f09e5c3,841,pass,,,,standard,,3
+benchmarks/IWLS93/alu2.v,IWLS93,comb,IWLS93/alu2,b804762ceadc53725b0043db9c04fe6590b214429243c9ceec9e37c8821974b9,1413,pass,,,,standard,,3
+benchmarks/IWLS93/alu4.v,IWLS93,comb,IWLS93/alu4,6b8b7c1fde30a7559499fd248066fcbecbb9ce3c0bb8fc394efaf70c4fb3e820,8077,pass,,,,standard,,3
+benchmarks/IWLS93/apex1.v,IWLS93,comb,IWLS93/apex1,651e6c251a40acbe927dbdceca63d4f128fcc8019792170f85b72c96e0fd09ee,3261,pass,,,,standard,,3
+benchmarks/IWLS93/apex2.v,IWLS93,comb,IWLS93/apex2,fe3ee14a3b7cf0406b8852e8418432c15daacd345b6b910f8f9050dfe5da12db,10031,node_limit,pass,,,extended,,3
+benchmarks/IWLS93/apex3.v,IWLS93,comb,IWLS93/apex3,bd6ffe0368db06681d97278bd58de3ed6cfa767c935e420e14c3bfa40de52c60,3317,pass,,,,standard,,3
+benchmarks/IWLS93/apex4.v,IWLS93,comb,IWLS93/apex4,c5cdc74659087180e0e485054d69686e95b3883a24aa686ba3af87036c3b6f0f,4832,pass,,,,standard,,3
+benchmarks/IWLS93/apex5.v,IWLS93,comb,IWLS93/apex5,8eff4efcb73950355f5f39c0f542fced4be5136884e9f1a41f5837b48215330b,8215,pass,,,,standard,,3
+benchmarks/IWLS93/apex6.v,IWLS93,comb,IWLS93/apex6,b190141897e82dfa60b289e7be8a395c8f8783c074d51ece46a8bc7893a4804b,1565,pass,,,,standard,,3
+benchmarks/IWLS93/apex7.v,IWLS93,comb,IWLS93/apex7,b60bdb8de2bb04e1163be78707f81578dbb7642b13fe66a5c7365a850a51daf6,629,pass,,,,standard,,3
+benchmarks/IWLS93/b1.v,IWLS93,comb,IWLS93/b1,fa4be5fdf1fb2723fd99653eaedf91db6a013caf61f1005cb07d3a226f3694f6,39,pass,,,,standard,,3
+benchmarks/IWLS93/b12.v,IWLS93,comb,IWLS93/b12,c3d463a742abc1cdb609cf518cdc76a92561994a7aba5eff40ef13557a345726,2381,pass,,,,standard,,3
+benchmarks/IWLS93/b9.v,IWLS93,comb,IWLS93/b9,c0c6fe18004f6cb38a861c478dc7135b74a5cb73a88260c8c06cdcfc9cb264df,307,pass,,,,standard,,3
+benchmarks/IWLS93/c8.v,IWLS93,comb,IWLS93/c8,6551396c8350686e4af1c768b5dede16d0c9b908da252df4b76ba2d81e013a7b,639,pass,,,,standard,,3
+benchmarks/IWLS93/cc.v,IWLS93,comb,IWLS93/cc,831eaac7527583d575def62e33c04b683a266c1d897988a9667f5f8ac55fd5cb,162,pass,,,,standard,,3
+benchmarks/IWLS93/cht.v,IWLS93,comb,IWLS93/cht,78e72f0c988f208911252e172c5fb84a0d5a9c412ee4e1931df902ef5e5413da,742,pass,,,,standard,,3
+benchmarks/IWLS93/clip.v,IWLS93,comb,IWLS93/clip,10ad3595f91b1a282c19d545524f140c0c8f35320cd87d23fc32e47501eb72e8,1225,pass,,,,standard,,3
+benchmarks/IWLS93/cm138a.v,IWLS93,comb,IWLS93/cm138a,4791ad9475f40fd1ea0253559019ab39def5a601246f13322c8555353f56098b,40,pass,,,,standard,,3
+benchmarks/IWLS93/cm150a.v,IWLS93,comb,IWLS93/cm150a,682b6bf9947c11805a1f93f36fff09af01d7aea3bdce919cf7599f32f760e06e,195,pass,,,,standard,,3
+benchmarks/IWLS93/cm151a.v,IWLS93,comb,IWLS93/cm151a,c5d5246e7b3f1ce65bff148cf84815054339fee9da9461f8093d9f8a1a8939b0,94,pass,,,,standard,,3
+benchmarks/IWLS93/cm152a.v,IWLS93,comb,IWLS93/cm152a,6cd71ee534f1279ec685478c1c9cd8ea26ff6cf515886352a9b9abc59e981f1b,70,pass,,,,standard,,3
+benchmarks/IWLS93/cm162a.v,IWLS93,comb,IWLS93/cm162a,965f7550cfd6ec62d6340aa8ef95b059cedfa4f8247499e99ac3309a46a87328,136,pass,,,,standard,,3
+benchmarks/IWLS93/cm163a.v,IWLS93,comb,IWLS93/cm163a,eec44d6e87acf6c314c48334155a00fc3ea6cb04b2c1c656a94931454615f67a,132,pass,,,,standard,,3
+benchmarks/IWLS93/cm42a.v,IWLS93,comb,IWLS93/cm42a,93181165d2da811cbe508cc0c1b8c46827a5b7b9bf0ebfb41b8de286ae8611d4,44,pass,,,,standard,,3
+benchmarks/IWLS93/cm82a.v,IWLS93,comb,IWLS93/cm82a,5591748383fac723502d34f855ea768c7dd13ea2f8285523b88a2b4d388bc316,57,pass,,,,standard,,3
+benchmarks/IWLS93/cm85a.v,IWLS93,comb,IWLS93/cm85a,c95f2a179a16339a0e69a605f7c090de536829ed8ea553eb2cc580d09c86d1d7,104,pass,,,,standard,,3
+benchmarks/IWLS93/cmb.v,IWLS93,comb,IWLS93/cmb,2c8524fb8f7d0b29719eb7ca402882e4e5f6a0903f3336bcc56237929802f628,112,pass,,,,standard,,3
+benchmarks/IWLS93/comp.v,IWLS93,comb,IWLS93/comp,edfaae3e4ab54f87bd95ccae4bb301484311d2c5b2b1ab42814858b77f3b2385,317,pass,,,,standard,,3
+benchmarks/IWLS93/con1.v,IWLS93,comb,IWLS93/con1,6a432402dafa91fbe0295617cc57032d015292b7bc4a1d4987dc759ae294fd8b,51,pass,,,,standard,,3
+benchmarks/IWLS93/cordic.v,IWLS93,comb,IWLS93/cordic,2d9afb5586b251b85cbd83c261ef13f39410609fbda42f165ddf9edccdf5c619,6736,pass,,,,standard,,3
+benchmarks/IWLS93/count.v,IWLS93,comb,IWLS93/count,b03ab8eb7e3288efa32c374d785b945a0f41167465b98c6ebdb50fc06560dd72,363,pass,,,,standard,,3
+benchmarks/IWLS93/cps.v,IWLS93,comb,IWLS93/cps,0f829d3c9f86615e454fbd824e5702c6536dbdcb3578e44b188dfabdb5c3f8de,3683,pass,,,,standard,,3
+benchmarks/IWLS93/cu.v,IWLS93,comb,IWLS93/cu,422cdeb8b3cd933404e1913f8f438d243ad58e1468c4246d58a6688199843ab4,149,pass,,,,standard,,3
+benchmarks/IWLS93/dalu.v,IWLS93,comb,IWLS93/dalu,71bf195bc0d93864da02286867998ee2c5edd2cdeebcc9279f4e5230381712a6,4353,pass,,,,standard,,3
+benchmarks/IWLS93/decod.v,IWLS93,comb,IWLS93/decod,1e56ff18c05c4ade4e7e0cca1f1505e85866a6fe6d1806deb07c7ceea96caa6f,72,pass,,,,standard,,3
+benchmarks/IWLS93/des.v,IWLS93,comb,IWLS93/des,deb1cbc5c9f911ba380eaa436c0ebaa25f5344d211492ba4a2b09d960e6616fe,10723,node_limit,pass,,,extended,,3
+benchmarks/IWLS93/duke2.v,IWLS93,comb,IWLS93/duke2,1cb0df86d167c5d725553f1fbb92c6d805e978deefbbe4cd9693ea00f32121b1,1155,pass,,,,standard,,3
+benchmarks/IWLS93/e64.v,IWLS93,comb,IWLS93/e64,93d9ccadd2341172d2f9b64eb5a5e4151cf2450fc60161a78e3775ffa84ad8b8,1547,pass,,,,standard,,3
+benchmarks/IWLS93/ex4p.v,IWLS93,comb,IWLS93/ex4p,9388a54ddc8f7cf75664a2e8e1f5dc207f0812f66f456111581544cfb88a85c6,4626,pass,,,,standard,,3
+benchmarks/IWLS93/ex5p.v,IWLS93,comb,IWLS93/ex5p,386569f794e34247889d97301a645f90ee1104a0ec1b65f0d1623f1f154e564b,4876,pass,,,,standard,,3
+benchmarks/IWLS93/example2.v,IWLS93,comb,IWLS93/example2,7480739378583a9bd124b5d593653a7f195cac35f1572b83398a3bc7609e75c9,773,pass,,,,standard,,3
+benchmarks/IWLS93/f51m.v,IWLS93,comb,IWLS93/f51m,0fb33272cc61ffa0873987897f000e837e949d911ca3f3c59f344e362ee6d28b,582,pass,,,,standard,,3
+benchmarks/IWLS93/frg1.v,IWLS93,comb,IWLS93/frg1,21a6eda9da17666e2c62c25e73ab7c0af1a71e8f23d06f933cb6f692a0e3afe7,1442,pass,,,,standard,,3
+benchmarks/IWLS93/frg2.v,IWLS93,comb,IWLS93/frg2,96d85fbe11de042301239ecd158e699d7a0d822b428c38610c2841dd1fe06bb3,4362,pass,,,,standard,,3
+benchmarks/IWLS93/i1.v,IWLS93,comb,IWLS93/i1,1fdae541601ab6ec22fd921c6f7f1c4b0cc561988082758b0fe635a64bd22cc7,93,pass,,,,standard,,3
+benchmarks/IWLS93/i10.v,IWLS93,comb,IWLS93/i10,d1a256867c68d0f88486f6a725a75da3cdf25a785500809d1d21f86ef44ea44b,5598,pass,,,,standard,,3
+benchmarks/IWLS93/i2.v,IWLS93,comb,IWLS93/i2,26d9a6cdcd19e07122b52de8ef47133169a3a6c68165b198c860c661d16ec657,678,pass,,,,standard,,3
+benchmarks/IWLS93/i3.v,IWLS93,comb,IWLS93/i3,993f6e61d98e2402d36064538a640e7ac752de945270d4926f839d93ff048d97,450,pass,,,,standard,,3
+benchmarks/IWLS93/i4.v,IWLS93,comb,IWLS93/i4,3ab3ffe675870f2390bc7394fbd9bfeec5fb54538cb95479816e408708058310,554,pass,,,,standard,,3
+benchmarks/IWLS93/i5.v,IWLS93,comb,IWLS93/i5,5fe2214ff80cbe5f6778513ff486704639e1b07e41da46d032574192803447a2,810,pass,,,,standard,,3
+benchmarks/IWLS93/i6.v,IWLS93,comb,IWLS93/i6,34c2401b3e69fabe4587778f78d0856ab1c6ab5dfe897da6b63921ba9db39040,1117,pass,,,,standard,,3
+benchmarks/IWLS93/i7.v,IWLS93,comb,IWLS93/i7,d1a407a0f71802ecf5d21c6ae5e9b1f0376c25f8d82d1f2b03be806e140c2be6,1483,pass,,,,standard,,3
+benchmarks/IWLS93/i8.v,IWLS93,comb,IWLS93/i8,89f5dd7e098e28a927b35d65b622380761b60c4b26a499b123acbb875243ffb4,5130,pass,,,,standard,,3
+benchmarks/IWLS93/i9.v,IWLS93,comb,IWLS93/i9,805c6f898c06bdb29b223aaf4d86cad467ee3e4b02e85006e139686bcd649c3f,1596,pass,,,,standard,,3
+benchmarks/IWLS93/k2.v,IWLS93,comb,IWLS93/k2,78a5cb0a695ba513256ee9356af62b33c2a7b7155b06b1ef77320422315318de,4680,pass,,,,standard,,3
+benchmarks/IWLS93/lal.v,IWLS93,comb,IWLS93/lal,4009b4ee1d6e2939cae084e618253417eb28e898269ae29bdd97085f63bf96d0,367,pass,,,,standard,,3
+benchmarks/IWLS93/ldd.v,IWLS93,comb,IWLS93/ldd,53bbbcfb790802c72551eceb0097a0ba8ea71e579593a34879257a77ee7b2945,252,pass,,,,standard,,3
+benchmarks/IWLS93/majority.v,IWLS93,comb,IWLS93/majority,36985328716b4d1a3666bc8e0cbcfa0120661a5fe13eeae45491d1554e6f15f2,41,pass,,,,standard,,3
+benchmarks/IWLS93/misex1.v,IWLS93,comb,IWLS93/misex1,549be884515560b3046c91534b5e87768a86b9c9da3e21c18cd9619212bd26a3,136,pass,,,,standard,,3
+benchmarks/IWLS93/misex2.v,IWLS93,comb,IWLS93/misex2,49e9d0e266eea8f2aedd2eedf270ae986949761d9f183c0d31d9547f271d884b,255,pass,,,,standard,,3
+benchmarks/IWLS93/my_adder.v,IWLS93,comb,IWLS93/my_adder,b2a52a64772230651860f5ba9a89ef7b7ba9427347c1cf0f051a9e445d7484ad,576,pass,,,,standard,,3
+benchmarks/IWLS93/o64.v,IWLS93,comb,IWLS93/o64,5ae8187d2fad551f3858d464c6cc9899586e1c7b947350d0507e9414684481fc,326,pass,,,,standard,,3
+benchmarks/IWLS93/pair.v,IWLS93,comb,IWLS93/pair,233d0972b041aa4b6b3670f11bba13a18bcd074e2380e6e027c531d2afc08572,4363,pass,,,,standard,,3
+benchmarks/IWLS93/parity.v,IWLS93,comb,IWLS93/parity,6d6b56ebed6a42c494d0d4a4a99be5317710f3b31595875e992183cd0e765df3,133,pass,,,,standard,,3
+benchmarks/IWLS93/pcle.v,IWLS93,comb,IWLS93/pcle,88ed60f4c87bbc887ac85ec47a7302fcc2a1f5d7096242030817d2a7b525a1b4,160,pass,,,,standard,,3
+benchmarks/IWLS93/pcler8.v,IWLS93,comb,IWLS93/pcler8,025cdddc203095901ad4d53fd1af59d9b6984c3fdb251321b23994ea612e36e3,215,pass,,,,standard,,3
+benchmarks/IWLS93/pm1.v,IWLS93,comb,IWLS93/pm1,19fc8de4556c22bafe19864a7e8e12d2a5a8d81181900d5c7d4e4e7445cd99c7,155,pass,,,,standard,,3
+benchmarks/IWLS93/rd53.v,IWLS93,comb,IWLS93/rd53,8df7985bd46d778e1c14c46d8cc00c3493215afdaf9677f4384d28333c41fbc2,222,pass,,,,standard,,3
+benchmarks/IWLS93/rd73.v,IWLS93,comb,IWLS93/rd73,9a5afcd1e771060d7c2e993b1d7d2a9aec521ac6ac5a193e07021804517bb509,899,pass,,,,standard,,3
+benchmarks/IWLS93/rd84.v,IWLS93,comb,IWLS93/rd84,d0dc2f727bdee5ea41c0edfa2adbd8428505a4e040eff74fe5bf0cac56773edf,1545,pass,,,,standard,,3
+benchmarks/IWLS93/rot.v,IWLS93,comb,IWLS93/rot,8091b44f086d6b59acb671eb903f1393da48e202d05c21bdafc0e9de1fab7632,2619,pass,,,,standard,,3
+benchmarks/IWLS93/sao2.v,IWLS93,comb,IWLS93/sao2,23ca47ff558a4bb43c687fdeb334dd2bba0182fee82e354c2dbd15066c4d5f38,569,pass,,,,standard,,3
+benchmarks/IWLS93/sct.v,IWLS93,comb,IWLS93/sct,009cb73a2e44926fb0bf146e436dce86a786b8febba4966fc69c531f1670e5e4,362,pass,,,,standard,,3
+benchmarks/IWLS93/seq.v,IWLS93,comb,IWLS93/seq,178e5224f2e2c35a278da79663f7be645445e13a358f054a5bd72834dd0fc399,9154,node_limit,pass,,,extended,,3
+benchmarks/IWLS93/sqrt8.v,IWLS93,comb,IWLS93/sqrt8,529df9939ab52849e49e46f3ac905cdcded13971301fd7bba8d896c60d640e58,236,pass,,,,standard,,3
+benchmarks/IWLS93/sqrt8ml.v,IWLS93,comb,IWLS93/sqrt8ml,c2e0fa9f65b6465e5153c4e4eddf66f11f16bc0fed35fe1fb2c979c56f35d391,490,pass,,,,standard,,3
+benchmarks/IWLS93/squar5.v,IWLS93,comb,IWLS93/squar5,48310e1f91c5143b5f78da539a219a58b0755a3f11df112a142017102449ac2d,262,pass,,,,standard,,3
+benchmarks/IWLS93/t481.v,IWLS93,comb,IWLS93/t481,b5093c00fbae1e3424202f3b03aa6167222ff39b8181e1ad467d4b05f766074d,3238,pass,,,,standard,,3
+benchmarks/IWLS93/table3.v,IWLS93,comb,IWLS93/table3,14f3cd6ece71cc32a335d66e65079bdb85db0d106db3b2be40bcec2e23685572,2269,pass,,,,standard,,3
+benchmarks/IWLS93/table5.v,IWLS93,comb,IWLS93/table5,021acc9dd6894d03ead2932f77a9b2acd4eda4436c881ba76bf495aa275afce6,2192,pass,,,,standard,,3
+benchmarks/IWLS93/tcon.v,IWLS93,comb,IWLS93/tcon,2804d623ad216e6649b1ad983060da11c9dc570caea707eb46a721e74dee7663,111,pass,,,,standard,,3
+benchmarks/IWLS93/term1.v,IWLS93,comb,IWLS93/term1,ab6003c88964c43c1dd2cca8e58fb1ac25d5a9607606e1c96962cfc95ecb92f7,1627,pass,,,,standard,,3
+benchmarks/IWLS93/too_large.v,IWLS93,comb,IWLS93/too_large,dd122118e2909ebf80fea18b042541770091b569955564b55ab40288f5e54f67,21646,node_limit,node_limit,,,node_limit,21646 nodes > 16000,0
+benchmarks/IWLS93/ttt2.v,IWLS93,comb,IWLS93/ttt2,86cdf204eee4cfc7de84b32a6bfb76e4cfb861088b36f11cd13861f1084ac74c,1216,pass,,,,standard,,3
+benchmarks/IWLS93/unreg.v,IWLS93,comb,IWLS93/unreg,3ae02fb60e46d9084257d7561304cb2c82cc685bb4230fec0ccb5721d0b39769,288,pass,,,,standard,,3
+benchmarks/IWLS93/vda.v,IWLS93,comb,IWLS93/vda,7724ebfeca0cebc1ea8abd599bb1c20f0f5a3a2e652e1f72c07c79485c6b9a65,2121,pass,,,,standard,,3
+benchmarks/IWLS93/vg2.v,IWLS93,comb,IWLS93/vg2,1e751b0f56524a5dade84eefbeda4ee8ed42dd11e58faa7c8b9e300a016affb3,1279,pass,,,,standard,,3
+benchmarks/IWLS93/x1.v,IWLS93,comb,IWLS93/x1,8a5a5029097089a88381f23674237d618dc83e29600904dcd4c7717e0104a68d,3468,pass,,,,standard,,3
+benchmarks/IWLS93/x2.v,IWLS93,comb,IWLS93/x2,a477bd47637f706abd2db3c1ab208713bcace949d2db1a3601982bd194b73fca,131,pass,,,,standard,,3
+benchmarks/IWLS93/x3.v,IWLS93,comb,IWLS93/x3,a7acba546bf6b8c5dfad66876b45db8bf955638e656209d4826338f8cd6f0da5,3245,pass,,,,standard,,3
+benchmarks/IWLS93/x4.v,IWLS93,comb,IWLS93/x4,f13e2af6d0cde6d2406b1ce42e6c2dc5385d28d86b1cd4cab56a7c8fe564f61c,1799,pass,,,,standard,,3
+benchmarks/IWLS93/xor5.v,IWLS93,comb,IWLS93/xor5,c420b76c4525889c0e770411f43bbba64342e821594f81c5e22e353ba6c74669,108,pass,,,,standard,,3
+benchmarks/IWLS93/z4ml.v,IWLS93,comb,IWLS93/z4ml,2eca18c4d1726715a20216e58c09ef6a0fcfb4898b827fbe7510ee36c825a003,498,pass,,,,standard,,3
+benchmarks/MAJ/1bitAdderAOIG.v,MAJ,comb,MAJ/1bitAdderAOIG,a6d4f3c6597e11f51d2b03232e2c33ff473ecaf71f76500cd60b37cdc1aaf73d,22,pass,,,,standard,,3
+benchmarks/MAJ/1bitAdderMaj.v,MAJ,comb,MAJ/1bitAdderMaj,8f995112d35bcad1c01fe60e170337739452139dc75984b67ea44493a644fd17,9,pass,,,,standard,,3
+benchmarks/MAJ/RCA2.v,MAJ,comb,MAJ/RCA2,e1f17beefdf044a3e871e22fe5c7d69c53c062b89159ea02691afce2a0ce7a1c,55,pass,,,,standard,,3
+benchmarks/MAJ/clpl.v,MAJ,comb,MAJ/clpl,413a6667f25ac44437f4e8417a2613f7f982fbdc048c234a610e8e2789280f10,50,pass,,,,standard,,3
+benchmarks/MAJ/mux41.v,MAJ,comb,MAJ/mux41,2da05a54681583edbf4ed79a2d782b1feaa92e48256afaeb9a1af1ae356f4363,43,pass,,,,standard,,3
+benchmarks/MAJ/newtag.v,MAJ,comb,MAJ/newtag,613a90023cfe8bb4e1f0e25170a12def7f3e5ec9bd1cae4035d085e9ad37ddea,27,pass,,,,standard,,3
+benchmarks/MAJ/par_check.v,MAJ,comb,MAJ/par_check,e1b4dac91a022b87540a04d1297b1f5decea86b55ea0e44fbabc46b8ede18bb1,27,pass,,,,standard,,3
+benchmarks/MAJ/par_gen.v,MAJ,comb,MAJ/par_gen,c89d153622f389fe370e43f7a0bc68ade61cb2ad7d5b4faa5925d1931e71ac01,23,pass,,,,standard,,3
+benchmarks/MAJ/t.v,MAJ,comb,MAJ/t,08ec0c9ef76813cd5805a7a04ca9196453f8d72795f92319cd9f132d63274c53,19,pass,,,,standard,,3
+benchmarks/MAJ/xnor2.v,MAJ,comb,MAJ/xnor2,a9fd924a6073e23a803fe64c98e77618ec36250e9101d4185f8d632e25307ecb,13,pass,,,,standard,,3
+benchmarks/MAJ/xor2.v,MAJ,comb,MAJ/xor2,9e9945ea2d76036ecd3f60c9103b50e16e06ac85785348da517f2c18b694b15e,13,pass,,,,standard,,3
+benchmarks/MAJ/xor5R.v,MAJ,comb,MAJ/xor5R,5d1e7605d525f22691e8b0227757f8ca91a1c5fc15a58a30a463e3e8a9a48eb1,45,pass,,,,standard,,3
+benchmarks/SEQUENTIAL/counter2_sync/counter2_sync.sv,SEQUENTIAL,rtl,cut/counter2_sync,71a3bcdec4c6ec57feac425c3062612979b481472a42a7a9f3c1cc690658882a,21,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve LIMIT: DFS node budget exhausted before proof (dfs_nodes=250000, decisions=249999, conflicts=124960, ii_tried=4)",3
+benchmarks/SEQUENTIAL/counter2_sync/counter2_sync_tb.sv,SEQUENTIAL,testbench,SEQUENTIAL/counter2_sync/counter2_sync_tb,625077f05ba5f2d5bd104809c499d13695deccc09aa79acdba9bf80f296fe506,,,,,elaboration_pass,elaboration_pass,"Static testbench elaboration only, no waveform",0
+benchmarks/SEQUENTIAL/papers/bhowmik2022_use_sequential/d_latch_active_high_1b/d_latch_active_high_1b.v,SEQUENTIAL,latch,SEQUENTIAL/papers/bhowmik2022_use_sequential/d_latch_active_high_1b/d_latch_active_high_1b,5b0e888e866987aa77be4e54a8e4c312abf38a73cf31a4918a21a972b30f11ae,,,,,expected_latch_rejection,expected_latch_rejection,yosys_json_to_seqir: error: unsupported Yosys cell '$auto$ff.cc:266:slice$93' of type '$_DLATCH_P_',0
+benchmarks/SEQUENTIAL/papers/bhowmik2022_use_sequential/d_latch_sampled_state_equation_1b/d_latch_sampled_state_equation_1b.v,SEQUENTIAL,rtl,cut/d_latch_sampled_state_equation_1b,ea8f776f1321ca91b9227e8af920438eaffe6875717d15b3082ef6af79b4f448,7,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/papers/bhowmik2022_use_sequential/sr_nand_latch_active_low_1b/sr_nand_latch_active_low_1b.v,SEQUENTIAL,latch,SEQUENTIAL/papers/bhowmik2022_use_sequential/sr_nand_latch_active_low_1b/sr_nand_latch_active_low_1b,508815b2f45eb416b979b410d07daa4c3f98727156d08af3224f211c6ed55bb7,,,,,expected_latch_rejection,expected_latch_rejection,yosys_json_to_seqir: error: unsupported Yosys cell '$auto$ff.cc:266:slice$128' of type '$_DLATCH_N_',0
+benchmarks/SEQUENTIAL/papers/bhowmik2022_use_sequential/sr_nand_latch_sampled_topology_2b/sr_nand_latch_sampled_topology_2b.sv,SEQUENTIAL,rtl,cut/sr_nand_latch_sampled_topology_2b,77ea7beedb7dc811b0f6d7fcade22340366a14c32e162dbb995234c5177484b2,8,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/papers/bhowmik2022_use_sequential/sr_nand_latch_sampled_valid_domain_1b/sr_nand_latch_sampled_valid_domain_1b.v,SEQUENTIAL,rtl,cut/sr_nand_latch_sampled_valid_domain_1b,60352401e8ccaede2f47c82c46e68852e7642c69465f1c2c8dc1800514b72d27,6,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/papers/deng2022_general_clocking/sr_majority_latch_1b/sr_majority_latch_1b.v,SEQUENTIAL,latch,SEQUENTIAL/papers/deng2022_general_clocking/sr_majority_latch_1b/sr_majority_latch_1b,ba779a230c7e6ae981dfe299e620d5a67140274a0b8e08a583933dddd3531ef8,,,,,expected_latch_rejection,expected_latch_rejection,yosys_json_to_seqir: error: unsupported Yosys cell '$auto$ff.cc:266:slice$128' of type '$_DLATCH_N_',0
+benchmarks/SEQUENTIAL/papers/deng2022_general_clocking/sr_majority_latch_sampled_1b/sr_majority_latch_sampled_1b.v,SEQUENTIAL,rtl,cut/sr_majority_latch_sampled_1b,64a0d5d60932be6bdf62705e13639ad94e856fbee65a87378f171aaf3cd64f56,9,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/rtl_v/counter2_sync.v,SEQUENTIAL,rtl,cut/rtl_v_counter2_sync,599989fe392a6de712eb758e50f9435ac04f48496f7549d139ee6e25d0fb29b9,21,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/rtl_v/dff_reset_n_sampled.v,SEQUENTIAL,rtl,cut/dff_reset_n_sampled,ff56767d42af18dab008621898a45b6027de72f9fcb3706b595f89c986caee2d,9,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/rtl_v/dff_sync.v,SEQUENTIAL,rtl,cut/dff_sync,6729a5c144e0f5ed2e776fc8dd79d5250500952b332c62c25b39bd6abfc63e9e,5,,,pass,cut_layout_only,derived,"Abstract state macro only, cyclic Q pseudo input has no fanout to replace: q0",3
+benchmarks/SEQUENTIAL/rtl_v/enable_hold_ff.v,SEQUENTIAL,rtl,cut/enable_hold_ff,6d1557a46c0a47c8c43e589cb2ff127925fb632cfdd945d86e37a6dd293d2c1f,10,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/rtl_v/enable_hold_ff_cut.v,SEQUENTIAL,cut_fixture,SEQUENTIAL/rtl_v/enable_hold_ff_cut,ff5ddd29a0c65fa37c76be741e9d15a79474c9e03cf2d63b44094ed41c54ebb7,10,,,pass,cyclic_layout,cut_fixture,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/rtl_v/johnson2_sync.v,SEQUENTIAL,rtl,cut/johnson2_sync,4eda01cbd1d477824ae4b5193b0d913aae855716a08070713e532525060a4b90,7,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/rtl_v/johnson4_free_running.v,SEQUENTIAL,rtl,cut/johnson4_free_running,d3a879f9ee68e7233f2b541017858a97121f19977635824bf7c5f097e4bd8951,8,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/rtl_v/lfsr4.v,SEQUENTIAL,rtl,cut/lfsr4,75c80aecd83d49d640aed9abae59a46507567ebff7161b07433066d083d04531,39,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic cyclic placement/routing failed; placements=28 fully_routed=0 mapping_valid=0 feedback_seeds=0",3
+benchmarks/SEQUENTIAL/rtl_v/reconvergent_feedback_ff.v,SEQUENTIAL,rtl,cut/reconvergent_feedback_ff,dcbdb21d56e227c789fbad24a006f31ef5538ecba686f123caaec6749f4ef286,14,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve LIMIT: DFS node budget exhausted before proof (dfs_nodes=250000, decisions=249999, conflicts=124976, ii_tried=2)",3
+benchmarks/SEQUENTIAL/rtl_v/shift_register3_sampled.v,SEQUENTIAL,rtl,cut/shift_register3_sampled,fdf8ddc37c210df91c6c439650bf226cb25c787bb15af6dec2db3934a0f4ce7c,19,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve LIMIT: DFS node budget exhausted before proof (dfs_nodes=250000, decisions=249999, conflicts=124969, ii_tried=3)",3
+benchmarks/SEQUENTIAL/rtl_v/shift_register4.v,SEQUENTIAL,rtl,cut/shift_register4,5072f3123e91f76ab8e073d6f38fafc9278ae74174935079464ecdb05f492659,34,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic cyclic placement/routing failed; placements=28 fully_routed=0 mapping_valid=0 feedback_seeds=0",3
+benchmarks/SEQUENTIAL/rtl_v/tff_sampled.v,SEQUENTIAL,rtl,cut/tff_sampled,7f925abf9b2ab971df60386fc4c4a4fc291470c399940d99c0199775ac1baf7e,10,,,pass,cyclic_layout,derived,"Physical feedback geometry on retry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/rtl_v/toggle_ff.v,SEQUENTIAL,rtl,cut/toggle_ff,4f80e37f0b99e4205db6e3819d9794a3950ef7af7aa745facee754991d119b66,4,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/rtl_v/toggle_ff_cut.v,SEQUENTIAL,cut_fixture,SEQUENTIAL/rtl_v/toggle_ff_cut,33a86cd844dc7d9edeb947bb6867e7a7a59c62a35d03f82d5526e1dc63f41cd4,2,,,pass,cyclic_layout,cut_fixture,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/scaling/johnson16_revision.v,SEQUENTIAL,rtl,cut/johnson16_revision,a78e8577577cf577bde74da41d728afd78f63a6b7d602ea0eaf9e1dddd5d8e71,32,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/scaling/johnson2_revision.v,SEQUENTIAL,rtl,cut/johnson2_revision,dc149def1d1063278dd6850d8427e13e45363b91801673c169f2fa478b7896ce,4,,,pass,cyclic_layout,derived,"Physical feedback geometry on retry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/scaling/johnson4_revision.v,SEQUENTIAL,rtl,cut/johnson4_revision,68995e356a8fda67c4d9f0341e5c8cd2ff5a1d0e39f92510426818b0edc26a33,8,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/scaling/johnson6_revision.v,SEQUENTIAL,rtl,cut/johnson6_revision,1878a0fdcda7d039defe752bfa3a21b686e11da6c79f9a0e8c68fddd4aaf2623,12,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/scaling/johnson8_revision.v,SEQUENTIAL,rtl,cut/johnson8_revision,2b690187a995b47797248717ec2da8eb3f441b10d6b386eb3c73f2201fe42417,16,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/scaling/ring16_revision.v,SEQUENTIAL,rtl,cut/ring16_revision,aed3bcdd7a21b39fe10a80d5a0fe1aab7d49a86aa846a7b8074f78a3c0bc2a53,32,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/scaling/ring2_revision.v,SEQUENTIAL,rtl,cut/ring2_revision,5895216e31d1c32d294d046e77a2a16180667d633fa3eeb0570ff00b8cc38305,4,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/scaling/ring4_revision.v,SEQUENTIAL,rtl,cut/ring4_revision,97e37a39295e6b69cd17d3daa57a81c3ae2013d078ea75e9e1d729c8af8bcb16,8,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/scaling/ring8_revision.v,SEQUENTIAL,rtl,cut/ring8_revision,f57f4dae6fbc053177383e33fe95e55ed04217d4777805f20c4186cfd190adb1,16,,,pass,no_layout,derived,"cut phase-blind placement/routing failed, cyclic global cyclic phase/epoch solve UNSAT: all II candidates were exhaustively proven infeasible (dfs_nodes=0, decisions=0, conflicts=11, ii_tried=11)",3
+benchmarks/SEQUENTIAL/scaling/togglebank16_revision.v,SEQUENTIAL,rtl,cut/togglebank16_revision,0c1743a4173769197c0922ebd1c18147660472a23d0fb74a88f13b8d2258fae6,32,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/scaling/togglebank2_revision.v,SEQUENTIAL,rtl,cut/togglebank2_revision,9b359bd5d1856e0a8c61367df00121c0c773cf79f72d023f18f7c9947024a737,4,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/scaling/togglebank4_revision.v,SEQUENTIAL,rtl,cut/togglebank4_revision,99fa2e4734d0e45b12bcad4d89f7e5f551b3823978a8ebc8280b619c9e80eef7,8,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/scaling/togglebank8_revision.v,SEQUENTIAL,rtl,cut/togglebank8_revision,d08d2ff4d7a09e0e73835eaee354f870db999e8ad4b70edec9129b790119ff1b,16,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/SEQUENTIAL/toggle1_random_clock/toggle1.sv,SEQUENTIAL,rtl,cut/toggle1,4440c0f371e012ae7c9b520175341b6cca7d6c51251d712a68ec8df63d1025bd,2,,,pass,cyclic_layout,derived,"Physical feedback geometry with tile phase DRC, state uncharacterized",3
+benchmarks/TOY/1bitAdderAOIG.v,TOY,comb,TOY/1bitAdderAOIG,cbc0b3bc38b5e5545d785db580560b14c14bdbf90559297b29b8c97a1656a3ce,15,pass,,,,standard,,3
+benchmarks/TOY/1bitAdderMaj.v,TOY,comb,TOY/1bitAdderMaj,8ef091e5b42ceabe3f68ba45a1c63388f1aacb4c84c9fb83711414ace2ccfb0f,22,pass,,,,standard,,3
+benchmarks/TOY/FA.v,TOY,comb,TOY/FA,65f3893eb6eb6e77104233b18178c5541d05ee2a81d795db4e51c0cc751b4e7b,19,pass,,,,standard,,3
+benchmarks/TOY/FS.v,TOY,comb,TOY/FS,09c30eb5d8d31fd4fb4963ea365d54d55fcfcb8e6936f614a4dfc47130490282,21,pass,,,,standard,,3
+benchmarks/TOY/HA.v,TOY,comb,TOY/HA,d676aa941ed1323c2876d78aff728fd83c0d4915388bbe80cab09f92367511ee,9,pass,,,,standard,,3
+benchmarks/TOY/HA_AOIG.v,TOY,comb,TOY/HA_AOIG,09595123b8e9a9d6638f925c0ca8a23923f2451069ac139a08a76b32b4b360bf,10,pass,,,,standard,,3
+benchmarks/TOY/HS.v,TOY,comb,TOY/HS,06cfe3261df7b51e085fa3023bfb7f295e67ed9161657de910bb0f2bdea03c21,10,pass,,,,standard,,3
+benchmarks/TOY/RCA2.v,TOY,comb,TOY/RCA2,6bb7bb0f8df4d153052a87050e75049a3fbfb80ee2fa4bb27e3c0e06dae7dc51,38,pass,,,,standard,,3
+benchmarks/TOY/b1_r2.v,TOY,comb,TOY/b1_r2,e3a30eca140d42e477c7a20e5827cbcf331eabf1c02acf00f49e33b7dcc9fe6c,20,pass,,,,standard,,3
+benchmarks/TOY/clpl.v,TOY,comb,TOY/clpl,de7d65ca4373d2ed5089fa702ac40349d963ebdd3eb78e0d8c74013d284f5f62,21,pass,,,,standard,,3
+benchmarks/TOY/mux21.v,TOY,comb,TOY/mux21,0e439672e33b02fc619a7288e9b711e416a1566b7ac410d5cbf7b9e52fbad8c2,7,pass,,,,standard,,3
+benchmarks/TOY/mux41.v,TOY,comb,TOY/mux41,b8743fb320684d98b30060ee5a5b70ab5099ec814906e78680ca71c36f014959,18,pass,,,,standard,,3
+benchmarks/TOY/newtag.v,TOY,comb,TOY/newtag,a14bc5854351fe03b12f3e0975cb426e6a843ac263bf47073df2f89fe749c754,23,pass,,,,standard,,3
+benchmarks/TOY/paper_2ddwave_carry_demo.v,TOY,comb,TOY/paper_2ddwave_carry_demo,6ca095f8078db5c78fe54863b447481defad26aad1b8d9f061f0d0d2d0a3c8d3,10,pass,,,,standard,,3
+benchmarks/TOY/paper_2ddwave_crossing_demo.v,TOY,comb,TOY/paper_2ddwave_crossing_demo,d471dfe2cfa54e7db65277d0e1a4f0b5f0a5f9e4d0db19ae1a81f431fc669e18,7,pass,,,,standard,,3
+benchmarks/TOY/paper_2ddwave_xor_demo.v,TOY,comb,TOY/paper_2ddwave_xor_demo,bcb7240baad4c23bfb91d93824e44ff1417d65cabe9e51bb30827a03690eeec6,6,pass,,,,standard,,3
+benchmarks/TOY/par_check.v,TOY,comb,TOY/par_check,7d7e761c65310c266ccaa41806fdb781e68d9ed6e962cd92c35efd0a05aa252c,20,pass,,,,standard,,3
+benchmarks/TOY/par_gen.v,TOY,comb,TOY/par_gen,9b345754736a4fff843aee1499631f401cd5fe39214c7e649343a880eb028762,14,pass,,,,standard,,3
+benchmarks/TOY/random_clock_cell_demo.v,TOY,comb,TOY/random_clock_cell_demo,731d5a76e6cab60ab53b9f21cc220546326f89451beb6146c997f461b8a95f28,17,pass,,,,standard,,3
+benchmarks/TOY/t.v,TOY,comb,TOY/t,65580cb4a769d403f1955b0e20dd0992cbabe70951d7e5b3c2965cfc34bde2f9,15,pass,,,,standard,,3
+benchmarks/TOY/xnor2.v,TOY,comb,TOY/xnor2,a3d96c67b447e43a703871aff932b89d9f08699b5b7e50d4360b9cf64c085464,8,pass,,,,standard,,3
+benchmarks/TOY/xor2.v,TOY,comb,TOY/xor2,a609d8a0cfc61fb3d9e0c5c545009994ee3ec795a533ac3786d8a523d3ed80bf,6,pass,,,,standard,,3
+benchmarks/TOY/xor2_demo.v,TOY,comb,TOY/xor2_demo,32b26243fc74b77e30b9c28ff515ed13cdd62c1035fab1066f32671606f5da9e,6,pass,,,,standard,,3
+benchmarks/TOY/xor5R.v,TOY,comb,TOY/xor5R,8139d222736c073dccf0a16e6f711dc05e3a3912e283f8a21c082a068b15661f,41,pass,,,,standard,,3
+benchmarks/TOY/xor5_r1.v,TOY,comb,TOY/xor5_r1,6936c26b40e9e6b70589806ec719304429210a2a1896cf53012d2fedd250240a,34,pass,,,,standard,,3
+benchmarks/fontes18/1bitAdderAOIG.v,fontes18,comb,fontes18/1bitAdderAOIG,2f5cd0beda7a53ebe2995590ca82d193e61489ecb831cb26472322b716c79eaa,21,pass,,,,standard,,3
+benchmarks/fontes18/1bitAdderMaj.v,fontes18,comb,fontes18/1bitAdderMaj,4d34b05332c5622ed984e3bf98177a8895d8ea7254ef7077562c1f00ed9c769c,33,pass,,,,standard,,3
+benchmarks/fontes18/2bitAdderMaj.v,fontes18,comb,fontes18/2bitAdderMaj,9b19284828d17d66371ef94d2e502127ec44613b2f47392cf8b59ed867787eab,51,pass,,,,standard,,3
+benchmarks/fontes18/b1_r2.v,fontes18,comb,fontes18/b1_r2,fd911c05c526bfe43b56317db42398864dfe9a6ce2a470926fffd6e9882ebd02,20,pass,,,,standard,,3
+benchmarks/fontes18/c17.v,fontes18,comb,fontes18/c17,be3beb66a39e3407e0128d808ee260f6e85d753be80d61b2f87b9d921201e4fd,13,pass,,,,standard,,3
+benchmarks/fontes18/clpl.v,fontes18,comb,fontes18/clpl,7bf21a23cbe76d0ffd98a74617f29a6ffb679af7725a0100becf58f132786eee,21,pass,,,,standard,,3
+benchmarks/fontes18/cm82a_5.v,fontes18,comb,fontes18/cm82a_5,1f0a0b0c72029cfaa88129b70f37ee7d9a9fefa18eebb1af0e6033cf17d28d09,52,pass,,,,standard,,3
+benchmarks/fontes18/majority.v,fontes18,comb,fontes18/majority,e1811248d74191cfa1b456703f118efca16d5a3f0bdcc05d6cf58db3c93afbab,23,pass,,,,standard,,3
+benchmarks/fontes18/majority_5_r1.v,fontes18,comb,fontes18/majority_5_r1,e020a6f13642b91a64d0de1b9c983f6ae9455013dafaa9940816cf7302b89890,23,pass,,,,standard,,3
+benchmarks/fontes18/newtag.v,fontes18,comb,fontes18/newtag,ce36cf416bbafefb2717219a7a53c4028ce3cba6f0160f3d8645a267df979351,25,pass,,,,standard,,3
+benchmarks/fontes18/parity.v,fontes18,comb,fontes18/parity,cb705deaad043164ef827221c6955adf2fb95e0ea1d8ae365376140f559cdbf5,133,pass,,,,standard,,3
+benchmarks/fontes18/t.v,fontes18,comb,fontes18/t,ce05fc98246b110da663f306efcccbd121c42a551c23dfe95b7c86c9a73603dd,15,pass,,,,standard,,3
+benchmarks/fontes18/t_5.v,fontes18,comb,fontes18/t_5,1b12fd2082ced4d6a5621fb5dd3ccb6038fc4cd3091d96121d657339241f6445,15,pass,,,,standard,,3
+benchmarks/fontes18/xor.v,fontes18,comb,fontes18/xor,6f8bd5a09d6eaf173dda6b84ad6d0f4a43fcb7eba135d090a8fdf6185694090d,7,pass,,,,standard,,3
+benchmarks/fontes18/xor5Maj.v,fontes18,comb,fontes18/xor5Maj,284cbdafaff1e02beb19d65635b20c1b74ff11ed276151223d56e11fecf46a46,74,pass,,,,standard,,3
+benchmarks/fontes18/xor5_r1.v,fontes18,comb,fontes18/xor5_r1,29bea8db1d371ea1c5d17c517fe97958c7ef7510a7d351a688056dce5c1e1216,34,pass,,,,standard,,3

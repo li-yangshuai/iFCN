@@ -159,6 +159,28 @@ void templates(const QString &path)
     qInfo() << "Passed 56 SIM(7) templates, 184 vectors, and 140 two-lane AND steps.";
 }
 
+void slowMux(const QString &path)
+{
+    // This routed mux still has a 5.54 uV residual at iteration 4000
+    // of step 5. Keep the original tolerance and a single input frame.
+    const auto design = assemble({{{0, 0}, "1_Lwire_dxdw"},
+                                  {{10, 0}, "0_AND_up"},
+                                  {{10, 10}, "1_T_dxdw"},
+                                  {{20, 0}, "bus_horizontal_dx"},
+                                  {{20, 10}, "inv_horizontal_dx"},
+                                  {{30, 0}, "0_OR_up"},
+                                  {{30, 10}, "1_AND_dw"},
+                                  {{30, 20}, "bus_vertical_up"},
+                                  {{30, 30}, "bus_vertical_up"}});
+    auto config = vectors(design, path);
+    config.words = QStringList{"000"};
+    const auto result = simulate(design, config);
+    const auto trace = result.outputs.value("Y");
+    require(result.maxResidual > 0. && result.maxResidual < 5e-6 &&
+                trace.first.size() == 140 && trace.second.size() == 140 && trace.bits == "0",
+            "Slow DB17 mux did not converge to the expected output.");
+}
+
 void extraCases(const QString &path)
 {
     auto d = assemble({{{0, 0}, "0_AND_dw"}});
@@ -225,10 +247,14 @@ int main(int argc, char **argv)
         validation();
         QString path = app.arguments().value(1, qEnvironmentVariable("IFCN_SCERPA_ROOT"));
         if (path.isEmpty()) {
-            qInfo() << "Validation passed. DB17 numerical cases skipped. Set IFCN_SCERPA_ROOT to run them.";
-            return 0;
+            path = QFileInfo(QString::fromUtf8(__FILE__)).dir().absoluteFilePath("../../molfcn/SCERPA");
+            if (!QDir(path).exists("Database/17.ideal_zwitterionic")) {
+                qInfo() << "Validation passed. DB17 numerical cases skipped. Set IFCN_SCERPA_ROOT to run them.";
+                return 0;
+            }
         }
         templates(path);
+        slowMux(path);
         extraCases(path);
         qInfo() << "Passed DB17 cancellation, probe, cascade, input-order, delay and file checks.";
         return 0;

@@ -1,6 +1,7 @@
 #include "ui/mainwindow/TabbedMainWindow.h"
 #include "ui/mainwindow/WindowMenuBar.h"
 #include "ui/molecular/MolecularEditor.h"
+#include "ui/molecular/Array32Editor.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/DesignFile.h"
 #include "ui/mainwindow/DesignHome.h"
@@ -154,6 +155,8 @@ TabbedMainWindow::TabbedMainWindow(InitialPage page, QWidget *parent)
             documentTabs->setCurrentIndex(tabIndex(editor));
             if (qobject_cast<DesignHome *>(editor))
                 setWindowTitle(tr("iFCN — FCN and MolFCN"));
+            else if (qobject_cast<Array32Editor *>(editor))
+                setWindowTitle(tr("iFCN — MolFCN FPGA Designer"));
             else
                 setWindowTitle(qobject_cast<MolecularEditor *>(editor)
                                    ? tr("iFCN — MolFCN Layout Designer")
@@ -236,10 +239,14 @@ void TabbedMainWindow::updateWindowFont()
 {
     const int scale = UiScale::workspacePercent(size());
     const auto text = UiScale::workspaceFont(scale);
+    auto *editor = qobject_cast<QMainWindow *>(editors->currentWidget());
+    auto menuText = text;
+    if (qobject_cast<DesignHome *>(editor))
+        menuText.setPixelSize(text.pixelSize() - 1);
     const bool compact = scale != UiScale::percent() || width() < 900 || height() < 550;
     auto *logo = qobject_cast<QLabel *>(menuBar()->cornerWidget(Qt::TopLeftCorner));
     const int side = UiScale::px(compact ? 18 : 22, scale);
-    const int textHeight = QFontMetrics(text).height();
+    const int textHeight = QFontMetrics(menuText).height();
     const int height = qMax(textHeight + 4, UiScale::px(compact ? 22 : 28, scale));
     const QSize logoSlot(UiScale::px(compact ? 22 : 28, scale), height);
     if (logo && logo->size() != logoSlot) {
@@ -262,8 +269,8 @@ void TabbedMainWindow::updateWindowFont()
     if (font() != text) setFont(text);
     // Qt's stylesheet style can keep a widget's application font even when
     // its parent changes font. Size the two controls outside the editor too.
-    if (menuBar()->font() != text) menuBar()->setFont(text);
-    fitMenus(menuBar(), qobject_cast<QMainWindow *>(editors->currentWidget()), width(), horizontal);
+    if (menuBar()->font() != menuText) menuBar()->setFont(menuText);
+    fitMenus(menuBar(), editor, width(), horizontal);
     if (documentTabs->font() != text) documentTabs->setFont(text);
     alignDocumentTabs();
 }
@@ -456,7 +463,7 @@ void TabbedMainWindow::centerPopupWidget(QWidget *popup) const
     popup->move(topLeft);
 }
 
-MainWindow *TabbedMainWindow::addEditorTab(const QString &title)
+MainWindow *TabbedMainWindow::createEditor()
 {
     MainWindow *editor = new MainWindow(editors);
     // QMainWindow defaults to a top-level window even with a parent. The
@@ -465,6 +472,12 @@ MainWindow *TabbedMainWindow::addEditorTab(const QString &title)
     editor->disableStartupRestore();
     editor->setTabHost(this);
     editor->menuBar()->hide();
+    return editor;
+}
+
+MainWindow *TabbedMainWindow::addEditorTab(const QString &title, MainWindow *editor)
+{
+    if (!editor) editor = createEditor();
     addHomeAction(editor);
 
     const int idx = documentTabs->addTab(title.contains('&') ? QString(title).replace('&', "&&") : title);
@@ -475,6 +488,10 @@ MainWindow *TabbedMainWindow::addEditorTab(const QString &title)
 
     connect(editor, &MainWindow::savedname, this, [this, editor](const QString &fileName) {
         updateTabTitle(editor, fileName);
+    });
+    UiScale::onLanguageChanged(editor, [this, editor] {
+        if (editor->currentFilePath().isEmpty() && editor->verilogSourcePath().isEmpty())
+            updateTabTitle(editor, {});
     });
 
     return editor;
@@ -521,7 +538,17 @@ void TabbedMainWindow::openNewTab()
 
 MolecularEditor *TabbedMainWindow::openMolecularTab(const QString &fileName)
 {
+    if (!fileName.isEmpty() && Array32Editor::recognizes(fileName)) {
+        openArray32Tab(fileName);
+        return nullptr;
+    }
     auto *editor = new MolecularEditor(this, editors);
+    return addMolecularPage(editor, fileName) ? editor : nullptr;
+}
+
+Array32Editor *TabbedMainWindow::openArray32Tab(const QString &fileName)
+{
+    auto *editor = new Array32Editor(this, editors);
     return addMolecularPage(editor, fileName) ? editor : nullptr;
 }
 
@@ -562,12 +589,14 @@ MainWindow *TabbedMainWindow::openFileInNewTab(const QString &fileName, bool for
                       : nullptr;
     }
 
-    MainWindow *editor = addEditorTab(tr("Untitled · FCN"));
-    if (forceGateLevelMapping && QFileInfo(fileName).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0) {
-        editor->mapIfcnFile(fileName);
-    } else {
-        editor->loadFile(fileName);
+    MainWindow *editor = createEditor();
+    const bool map = forceGateLevelMapping &&
+        QFileInfo(fileName).suffix().compare(QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0;
+    if (!(map ? editor->mapIfcnFile(fileName) : editor->loadFile(fileName))) {
+        delete editor;
+        return nullptr;
     }
+    addEditorTab(tr("Untitled · FCN"), editor);
     updateTabTitle(editor, fileName);
     return editor;
 }
@@ -590,7 +619,11 @@ void TabbedMainWindow::updateTabTitle(MainWindow *editor, const QString &fileNam
     if (idx < 0) {
         return;
     }
-    QString title = fileName.isEmpty() ? tr("Untitled · FCN") : QFileInfo(fileName).fileName();
+    const auto *source = editor->verilogSourceEditor->document();
+    QString title = fileName.isEmpty() ? (source->isEmpty() ? tr("Untitled · FCN") : tr("Verilog Source"))
+                                       : QFileInfo(fileName).fileName();
     documentTabs->setTabToolTip(idx, fileName.isEmpty() ? title : fileName);
-    documentTabs->setTabText(idx, fileName.isEmpty() ? title : title.replace('&', "&&"));
+    title.replace('&', "&&");
+    if (editor->isWindowModified() || source->isModified()) title += QStringLiteral(" •");
+    documentTabs->setTabText(idx, title);
 }

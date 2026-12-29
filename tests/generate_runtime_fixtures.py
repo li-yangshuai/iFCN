@@ -63,10 +63,12 @@ type=1
 status=0
 pszDescription=Main Cell Layer
 """
+    end = "[#TYPE:QCADLayer]\n[#TYPE:DESIGN]\n"
+    (output / "empty.qca").write_text(design + end, encoding="utf-8")
     design += cell(200, "INPUT", "a")
     design += cell(220, "NORMAL")
     design += cell(240, "OUTPUT", "y")
-    design += "[#TYPE:QCADLayer]\n[#TYPE:DESIGN]\n"
+    design += end
     (output / "io_no_change.qca").write_text(design, encoding="utf-8")
     (output / "io_no_change.vt").write_text("a\n0\n0\n1\n1\n0\n1\n0\n1\n", encoding="utf-8")
     # Repeated values distinguish steady holds from transitions in d = ~q.

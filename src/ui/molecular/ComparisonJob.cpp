@@ -90,7 +90,13 @@ QString Job::database()
     const auto env = qEnvironmentVariable("IFCN_SCERPA_ROOT").trimmed();
     if (!env.isEmpty()) return modelRoot(env);
     const auto cache = cacheRoot();
-    return !cache.isEmpty() && QDir(cache).exists() ? cache : QString();
+    if (!cache.isEmpty() && QDir(cache).exists()) return cache;
+    // Development builds can reuse verified local tables when no model was configured.
+    if (QDir(QCoreApplication::applicationDirPath()) == QDir(QStringLiteral(IFCN_PROJECT_BINARY_DIR))) {
+        const QDir local(QStringLiteral(IFCN_PROJECT_SOURCE_DIR "/../molfcn/SCERPA"));
+        if (mol::validDb17(local.absolutePath())) return local.canonicalPath();
+    }
+    return {};
 }
 
 QString Job::python()
@@ -202,6 +208,8 @@ void Job::start(const QString &name, const mol::Design &design, const mol::Simul
     if (!current && cached) args << "--archived-full";
     if (adaptiveOnly) args << "--adaptive-only";
     auto env = QProcessEnvironment::systemEnvironment();
+    env.remove("IFCN_CHATFCN_API_KEY");
+    env.remove("OPENAI_API_KEY");
 #ifdef Q_OS_WIN
     const auto bundled = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../runtime/python/bin/python.exe");
     if (QFileInfo(interpreter) != QFileInfo(bundled)) {

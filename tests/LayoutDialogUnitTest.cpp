@@ -214,7 +214,7 @@ void checkOptions()
     methodButton(&dialog, LayoutMethod::Large2DDWave)->click();
     assert(dialog.options().method == LayoutMethod::Large2DDWave);
     assert(dialog.findChild<QLabel *>("heading")->text() == "2DDWave-LGD Large");
-    assert(dialog.findChild<QLabel *>("description")->text().contains("at most once"));
+    assert(dialog.findChild<QLabel *>("description")->text().contains("initial layout"));
     assert(!dialog.findChild<QLabel *>("backendStatus")->isVisible());
     assert(dialog.findChild<QLabel *>("largeBackendStatus")->isVisible() && !run->isEnabled());
     assert(!dialog.findChild<QLabel *>("exportHeading")->isVisible());
@@ -418,7 +418,7 @@ void checkSourceAndLauncher(const QString &path)
     auto *fixed = methodButton(editor->view, LayoutMethod::Fixed2DDWave);
     auto *large = methodButton(editor->view, LayoutMethod::Large2DDWave);
     assert(fixed->toolTip().contains("2DDWave-LGD Large"));
-    assert(large->toolTip().contains("8,255") && large->toolTip().contains("at most once"));
+    assert(large->toolTip().contains("8,255") && large->toolTip().contains("initial layout"));
     auto *title = large->findChild<QLabel *>("methodTitle");
     for (QSize size : {QSize(1366, 768), QSize(1024, 600), QSize(740, 520), QSize(1100, 720)}) {
         window.resize(size);
@@ -455,7 +455,14 @@ void checkSourceAndLauncher(const QString &path)
     assert(editor->verilogSourceContent().isEmpty());
     assert(!window.openFileInNewTab(path)); // No such file yet.
     QFile file(path);
+    for (const auto &invalid : {QByteArray("// invalid byte \xff"), QByteArray("// truncated \xe4\xb8")}) {
+        assert(file.open(QIODevice::WriteOnly));
+        assert(file.write(invalid) == invalid.size());
+        file.close();
+        assert(!window.openFileInNewTab(path) && tabs->count() == 1);
+    }
     assert(file.open(QIODevice::WriteOnly));
+    file.write("\xef\xbb\xbf// \xe8\xbe\x93\xe5\x85\xa5\n");
     file.write("module foo(a,b,y); input a,b; output y; assign y=a&b; endmodule\n");
     file.close();
 

@@ -106,6 +106,38 @@ def smoke(executable):
             check_result(name, inputs, output, report)
             print(f"{name} verified: {report['tiles']} tiles, {report['vectors']} vectors")
 
+        # Ensure PyInstaller included the MolFCN mapper and both archive suites.
+        def execute(request):
+            (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
+            task = subprocess.run([executable, "--fpga"], cwd=work, env=env, timeout=90,
+                                  stdout=subprocess.PIPE, text=True, check=True)
+            result = json.loads(task.stdout.strip().splitlines()[-1])
+            if "error" in result:
+                raise RuntimeError(result["error"])
+            return result
+
+        controls = [f"S{b}_{s}_{i}_{p}" for b in range(5) for s in range(5)
+                    for i in range(32) if not (i & (16 >> s)) for p in ("u", "v")]
+        controls += [f"L{b}_{i}_{p}" for b in range(4) for i in range(8) for p in
+                     ("A0_0", "A0_1", "A1_0", "A1_1", "B_0", "B_1", "cfg0", "cfg1", "cfg2", "cfg3")]
+        controls += [f"Z{b}_{i}" for b in range(1, 5) for i in range(8, 32)]
+        result = execute(dict(action="compile", mode="optimized", inputs=["a", "b"], outputs=["y"],
+                              gates=[[0, 1, 6]], sinks=[2], controls=sorted(controls)))
+        if len(result["bits"]) != 304 or result["luts"] != 1 or result["relays"] != 3:
+            raise RuntimeError("Array32 configuration check failed")
+        for name in ("c432", "sin"):
+            result = execute(dict(action="experiment", name=name, batch=4096))
+            if result["frames"] != 4096 or result["mismatches"]:
+                raise RuntimeError(f"MolFCN replay failed for {name}")
+        plan = execute(dict(action="plan", lanes=32, inputs=["a", "b"], outputs=["y"],
+                            gates=[[0, 1, 6]], sinks=[2]))
+        if plan["plan_samples"] != 4 or plan["segments"] != 1:
+            raise RuntimeError("MolFCN partition check failed")
+        trial = execute(dict(action="remap", name="c432"))
+        if trial["frames"] != 4096 or trial["mismatches"] or trial["remap"]["origin"] != "archived_baseline":
+            raise RuntimeError("MolFCN remap check failed")
+        print("MolFCN mapper, single-pass remapping and multipass planning and replay verified")
+
 
 def freeze(output):
     if sys.version_info[:2] != (3, 12):
@@ -117,6 +149,8 @@ def freeze(output):
         command = [sys.executable, "-m", "PyInstaller", "--onefile", "--noupx", "--name", NAME,
                    "--collect-binaries", "ortools", "--distpath", work, "--workpath", work / "build",
                    "--specpath", work]
+        command.extend(["--add-data", str(MOLECULAR / "pnr/fpga_fabric/experiments")
+                        + os.pathsep + "fpga_fabric/experiments"])
         # Pandas can see optional modules from the classical layout build environment.
         for module in ("scipy", "matplotlib", "networkx", "PyQt5", "tkinter", "IPython", "PIL", "pytest"):
             command.extend(["--exclude-module", module])

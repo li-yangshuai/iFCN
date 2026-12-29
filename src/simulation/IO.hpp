@@ -28,6 +28,9 @@
 #include <map>
 #include <set>
 #include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
 #include <fstream>
 #include <filesystem>
 #include <cstdlib>
@@ -125,6 +128,34 @@ namespace x3 = boost::spirit::x3;
     BOOST_SPIRIT_DEFINE(SimulationOutputParser);
 
     //////////////////////////////////////////////////////////////
+    // QCADesigner can write hundreds of digits before the decimal point.
+    // Parse the complete literal at once to avoid overflowing an intermediate
+    // mantissa before the fractional digits are scaled back down.
+    struct QCADecimal_class;
+    const x3::rule<QCADecimal_class, double> QCADecimal = "finite QCA number";
+    auto const parseQCADecimal = [](auto &ctx) {
+        const auto &token = x3::_attr(ctx);
+        const char *begin = &*token.begin();
+        const char *end = begin + token.size();
+        if (*begin == '+') {
+            ++begin;
+            if (begin == end || *begin == '-') {
+                x3::_pass(ctx) = false;
+                return;
+            }
+        }
+        auto &value = x3::_val(ctx);
+        const auto result = std::from_chars(begin, end, value);
+        x3::_pass(ctx) = result.ec == std::errc{} && result.ptr == end && std::isfinite(value);
+    };
+    auto const QCADecimal_def =
+            x3::raw[x3::lexeme[+(x3::digit | x3::char_("+.eE-"))]][parseQCADecimal];
+    BOOST_SPIRIT_DEFINE(QCADecimal);
+
+    // Legacy Windows files use this sentinel for unset spin or potential.
+    auto const optionalDotValue =
+            ((x3::lit("1.#QNAN0") | x3::lit("-1.#QNAN0")) >> x3::attr(0.0)) | QCADecimal;
+
     //1. QCADDesignObject
     struct QCADDesignObjectRawData {
         double x       = 0.0;
@@ -143,16 +174,16 @@ namespace x3 = boost::spirit::x3;
     const x3::rule<QCADDesignObjectParser_class, QCADDesignObjectRawData> QCADDesignObjectParser = "QCADDesignObjectParser";
     auto const QCADDesignObjectParser_def =
             x3::lit("[TYPE:QCADDesignObject]") >
-            x3::lit("x") > x3::lit("=") > x3::double_ >
-            x3::lit("y") > x3::lit("=") > x3::double_ >
+            x3::lit("x") > x3::lit("=") > QCADecimal >
+            x3::lit("y") > x3::lit("=") > QCADecimal >
             x3::lit("bSelected") > x3::lit("=") > BooleanSymbol() >
             x3::lit("clr.red") > x3::lit("=") > x3::uint_ >
             x3::lit("clr.green") > x3::lit("=") > x3::uint_ >
             x3::lit("clr.blue") > x3::lit("=") > x3::uint_ >
-            x3::lit("bounding_box.xWorld") > x3::lit("=") > x3::double_ >
-            x3::lit("bounding_box.yWorld") > x3::lit("=") > x3::double_ >
-            x3::lit("bounding_box.cxWorld") > x3::lit("=") > x3::double_ >
-            x3::lit("bounding_box.cyWorld") > x3::lit("=") > x3::double_ >
+            x3::lit("bounding_box.xWorld") > x3::lit("=") > QCADecimal >
+            x3::lit("bounding_box.yWorld") > x3::lit("=") > QCADecimal >
+            x3::lit("bounding_box.cxWorld") > x3::lit("=") > QCADecimal >
+            x3::lit("bounding_box.cyWorld") > x3::lit("=") > QCADecimal >
             x3::lit("[#TYPE:QCADDesignObject]");
     BOOST_SPIRIT_DEFINE(QCADDesignObjectParser);
 
@@ -190,12 +221,12 @@ namespace x3 = boost::spirit::x3;
     const x3::rule<QCADCellDotParser_class, QCADCellDotRawData> QCADCellDotParser = "QCADCellDotParser";
     auto const QCADCellDotParser_def =
             x3::lit("[TYPE:CELL_DOT]") >
-            x3::lit("x")            > x3::lit("=") > x3::double_ >
-            x3::lit("y")            > x3::lit("=") > x3::double_ >
-            x3::lit("diameter")     > x3::lit("=") > x3::double_ >
-            x3::lit("charge")       > x3::lit("=") > x3::double_ >
-            x3::lit("spin")         > x3::lit("=") > x3::double_ >> -x3::lit("#QNAN0") >
-            x3::lit("potential")    > x3::lit("=") > x3::double_ >> -x3::lit("#QNAN0") >
+            x3::lit("x")            > x3::lit("=") > QCADecimal >
+            x3::lit("y")            > x3::lit("=") > QCADecimal >
+            x3::lit("diameter")     > x3::lit("=") > QCADecimal >
+            x3::lit("charge")       > x3::lit("=") > QCADecimal >
+            x3::lit("spin")         > x3::lit("=") > optionalDotValue >
+            x3::lit("potential")    > x3::lit("=") > optionalDotValue >
             x3::lit("[#TYPE:CELL_DOT]");
     BOOST_SPIRIT_DEFINE(QCADCellDotParser);
 
@@ -213,7 +244,7 @@ namespace x3 = boost::spirit::x3;
             x3::lit("[TYPE:QCADStretchyObject]")                    >>
             QCADDesignObjectParser                                  >>
             x3::lit("[#TYPE:QCADStretchyObject]")                   >>
-            x3::lit("grid_spacing") >> x3::lit("=") >> x3::double_  >>
+            x3::lit("grid_spacing") >> x3::lit("=") >> QCADecimal  >>
             x3::lit("[#TYPE:QCADSubstrate]");
     BOOST_SPIRIT_DEFINE(QCADSubstrateParser);
 
@@ -261,9 +292,9 @@ namespace x3 = boost::spirit::x3;
     auto const QCADCellParser_def =
             x3::lit("[TYPE:QCADCell]") >
             QCADDesignObjectParser >
-            x3::lit("cell_options.cxCell")       > x3::lit("=") > x3::double_ >
-            x3::lit("cell_options.cyCell")       > x3::lit("=") > x3::double_ >
-            x3::lit("cell_options.dot_diameter") > x3::lit("=") > x3::double_ >
+            x3::lit("cell_options.cxCell")       > x3::lit("=") > QCADecimal >
+            x3::lit("cell_options.cyCell")       > x3::lit("=") > QCADecimal >
+            x3::lit("cell_options.dot_diameter") > x3::lit("=") > QCADecimal >
             x3::lit("cell_options.clock")        > x3::lit("=") > x3::int_ >
             x3::lit("cell_options.mode")         > x3::lit("=") > QCADCellModeSymbol() >
             x3::lit("cell_function")             > x3::lit("=") > QCADCellFunctionSymbol() >
@@ -487,6 +518,7 @@ namespace x3 = boost::spirit::x3;
                 //default data
                 width(   cell) = raw_data.cx_cell;
                 height(  cell) = raw_data.cy_cell;
+                cell.dot_diameter = raw_data.dot_diameter;
                 name(    cell) = raw_data.label.psz;
                 timezone(cell) = raw_data.clock;
                 layer_index(cell) = index(layer);
@@ -536,10 +568,19 @@ namespace x3 = boost::spirit::x3;
         }
 
         QCADDesignRawData raw_data;
-        bool ret = x3::phrase_parse(content.begin(), content.end(),
-                                    QCADDesignParser, x3::ascii::space, raw_data);
-        if (!ret) {
+        auto first = content.cbegin();
+        try {
+            if (!x3::phrase_parse(first, content.cend(), QCADDesignParser, x3::ascii::space, raw_data))
+                return false;
+        } catch (const x3::expectation_failure<decltype(first)> &) {
+            // A truncated record is an ordinary load failure, including in Qt slots.
             return false;
+        }
+        // iFCN appends layout annotations as comments after the QCA document.
+        while (first != content.cend()) {
+            if (*first != '#') return false;
+            first = std::find(first, content.cend(), '\n');
+            while (first != content.cend() && std::isspace(static_cast<unsigned char>(*first))) ++first;
         }
 
         //erase non cell layers
@@ -551,22 +592,33 @@ namespace x3 = boost::spirit::x3;
                 raw_data.layers.end()
         );
 
-        //reserve storage for layers
-        layers(design).reserve(raw_data.layers.size());
+        // Build a replacement only after all layers have been validated.
+        QCADesign parsed;
+        layers(parsed).reserve(raw_data.layers.size());
 
         for(std::vector<QCADLayerRawData>::size_type i = 0; i < raw_data.layers.size(); ++i ) {
-            auto &layer = layers(design).emplace_back();
+            auto &layer = layers(parsed).emplace_back();
             index      (layer) = i;
             description(layer) = raw_data.layers[i].description;
 
             detail::LayerObjectVisitor layer_visitor(layer);
+            std::set<std::pair<double, double>> positions;
             for( const auto &obj : raw_data.layers[i].objects ) {
+                if (const auto *cell = boost::get<QCADCellRawData>(&obj)) {
+                    const auto &center = cell->design_object;
+                    // The clock is used as an index into four physical waveforms.
+                    if (cell->clock < 0 || cell->clock > 3 ||
+                        !positions.emplace(center.x, center.y).second ||
+                        cell->cx_cell <= 0 || cell->cy_cell <= 0 || cell->dot_diameter <= 0)
+                        return false;
+                    for (const auto &dot : cell->cell_dots)
+                        if (dot.diameter <= 0) return false;
+                }
                 if (!boost::apply_visitor(layer_visitor, obj)) return false;
             }
         }
-        //
-
-        return ret;
+        design = std::move(parsed);
+        return true;
     }
 
     inline bool parse_design(const std::string &design_file_path, NMLDesign &design) {

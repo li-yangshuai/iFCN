@@ -1,0 +1,99 @@
+<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TopoWave · EPFL hyp</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#d7e6f0;background:#0c1520;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}header,footer,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding:16px 22px;border-bottom:1px solid #273947}header strong{font-size:20px;color:white}header span,small,footer{color:#88a6b9}header em{margin-left:auto;font-style:normal;color:#60ddbf}main{display:grid;grid-template-columns:1fr 300px;height:calc(100vh - 118px);min-height:520px}section{position:relative;background:#09131e;overflow:hidden}#map{width:100%;height:100%;touch-action:none;cursor:grab}#map:active{cursor:grabbing}nav{position:absolute;left:14px;top:14px;gap:5px}button,input{font:inherit;color:#d4ecf5;background:#172938;border:1px solid #385063;padding:6px 11px;border-radius:5px}button{cursor:pointer}button:hover{border-color:#5bd1b3;background:#20414a}input{width:130px}aside{padding:18px;overflow:auto;border-left:1px solid #2a3a4b;background:#111f2d}h3{margin:0 0 10px;color:#f0f8ff;font-weight:550;font-size:15px}dl{display:grid;grid-template-columns:1fr auto;margin:12px 0 18px;gap:9px}dt{color:#9ab1c2}dd{margin:0;text-align:right;font:14px ui-monospace,Consolas,monospace}#mini{display:block;width:100%;height:170px;cursor:crosshair;background:#09131e;border:1px solid #304355}#status{position:absolute;bottom:12px;left:15px;background:#102332ef;color:#b6d6e4;border-radius:4px;padding:7px;pointer-events:none}footer{padding:11px 22px;font-size:12px;border-top:1px solid #273947}#detail{line-height:1.8;color:#ffca70;min-height:52px}small{display:block;overflow-wrap:anywhere;line-height:1.6}.key{display:flex;gap:10px;margin:10px 0;flex-wrap:wrap}.key i{font-style:normal}#error{position:absolute;top:50%;width:100%;text-align:center;pointer-events:none}
+@media(max-width:780px){main{grid-template-columns:1fr;height:auto}section{height:65vh}aside{border:0}header em{margin:0}footer{height:auto}}
+</style>
+<header><strong>TopoWave</strong><span>/</span>EPFL · hyp<span>2DDWave &nbsp; / &nbsp; GPU 面积优先</span><em id="tag">读取离线版图…</em></header>
+<main><section><canvas id="map"></canvas><nav><button id="fit">全局</button><button id="local">局部布线</button><button id="gate">逻辑门</button><button id="minus">−</button><button id="plus">＋</button></nav>
+<div id="error">正在解压节点和连线…</div><div id="status">初始化</div></section>
+<aside><h3>导航图</h3><canvas id="mini" width="528" height="340"></canvas><small>点击导航图定位。框线标记当前视野。</small><dl id="stats"></dl>
+<h3>检查节点</h3><form id="form"><input id="id" type="number" min="0" placeholder="节点 ID" required> <button>定位</button></form><div id="detail"></div>
+<div class="key"><i style="color:#66c8ff">━ 横线</i><i style="color:#56d9b9">┃ 竖线</i><i style="color:#ffca70">● 节点</i></div>
+<small>全局亮度表示每个像素覆盖的布线段数量，橙色标记节点。放大后可查看真实拐点、节点编号与门类型。交叉处没有节点标记时两线互不连接。</small>
+<details><summary>数据来源</summary><small id="source"></small></details></aside></main>
+<footer>滚轮缩放 · 拖动平移 · 双击查看局部 · 单击节点高亮相邻路径 · 按 Home 返回全局 <span>门级布线，不含逐元胞仿真。</span></footer>
+<script id="data" type="application/octet-stream">%%DATA%%</script>
+<script>
+const M=%%INFO%%;
+const $=id=>document.getElementById(id), f=x=>Number(x).toLocaleString('en-US');
+const cv=$('map'),g=cv.getContext('2d'),mn=$('mini'),mg=mn.getContext('2d');
+const W=+M.width,H=+M.height,n=M.n,m=M.m;
+$('stats').innerHTML=Object.entries({'宽 × 高':f(W)+' × '+f(H),'面积 / tiles':f(M.area),'节点':f(n),'连线':f(m),'交叉':f(M.crossings),'线长 / tiles':f(M.wire_length)}).map(([a,b])=>'<dt>'+a+'</dt><dd>'+b+'</dd>').join('');
+$('source').textContent='results/hyp/'+M.id+'.layout · SHA-256 '+M.sha+' · 源文件 benchmarks/EPFL/hyp.v · SHA-256 '+M.source;
+(async()=>{
+let data=Uint8Array.from(atob($('data').textContent),x=>x.charCodeAt(0));$('data').remove();
+let buf=await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();data=null;
+let at=0;function take(count){let ar=new Uint32Array(buf,at,count);at+=4*count;return ar}
+const X=take(n),Y=take(n),U=take(m),V=take(m),ID=take(n),T=new Uint8Array(buf,at);
+let w,h,cx,cy,s,base,selected=-1,focus=0,raf,drag=null;
+let best=Infinity,fan=new Uint8Array(n);
+for(let i=0;i<m;i++){fan[U[i]]++;fan[V[i]&0x7fffffff]++}
+for(let i=0;i<n;i++){if(fan[i]!=3)continue;let d=(X[i]-W*.46)**2+(Y[i]-H*.47)**2;if(d<best){focus=i;best=d}}
+const miniS=Math.min(510/W,328/H), mx=(528-W*miniS)/2,my=(340-H*miniS)/2;
+function density(ctx,a,b,x0,y0,z){
+ const L=new Int32Array(a*b),R=new Int32Array(a*b),A=new Uint8Array(a*b);
+ for(let i=0;i<m;i++){
+  let u=U[i],v=V[i]&0x7fffffff,d=V[i]>>>31;
+  let x=Math.floor((X[u]-x0)*z),y=Math.floor((Y[u]-y0)*z),p=Math.floor((X[v]-x0)*z),q=Math.floor((Y[v]-y0)*z);
+  if(p<0||q<0||x>=a||y>=b)continue;
+  let r=d?q:y,c=d?x:p;
+  if(r>=0&&r<b){L[r*a+Math.max(0,x)]++;if(p+1<a)L[r*a+p+1]--}
+  if(c>=0&&c<a){R[Math.max(0,y)*a+c]++;if(q+1<b)R[(q+1)*a+c]--}
+ }
+ for(let i=0;i<n;i++){let x=Math.floor((X[i]-x0)*z),y=Math.floor((Y[i]-y0)*z);if(x>=0&&y>=0&&x<a&&y<b)A[y*a+x]=1}
+ let frame=ctx.createImageData(a,b),p=frame.data;
+ for(let i=0;i<a*b;i++){
+  if(i%a)L[i]+=L[i-1];if(i>=a)R[i]+=R[i-a];
+  let e=L[i]+R[i],v=Math.min(1,Math.log1p(e)/Math.log(6+1/z*0.2)),t=e?L[i]/e:0,k=4*i;
+  p[k]=9+v*39+A[i]*110;p[k+1]=19+v*165+A[i]*44;p[k+2]=30+v*(110+88*t);p[k+3]=255
+ }ctx.putImageData(frame,0,0)
+}
+density(mg,528,340,-mx/miniS,-my/miniS,miniS);
+let mini=mg.getImageData(0,0,528,340);
+function redraw(){if(!raf)raf=requestAnimationFrame(paint)}
+function paint(){
+ raf=0;let x0=cx-w/(2*s),y0=cy-h/(2*s),x1=x0+w/s,y1=y0+h/s;
+ const px=x=>(x-x0)*s,py=y=>(y-y0)*s;
+ mg.putImageData(mini,0,0);mg.strokeStyle='#fff1ac';mg.lineWidth=2;
+ mg.strokeRect(mx+miniS*x0,my+miniS*y0,Math.max(5,w/s*miniS),Math.max(5,h/s*miniS));
+ g.fillStyle='#09131e';g.fillRect(0,0,w,h);
+ if(s<.32){density(g,w,h,x0,y0,s)}
+ else{
+  if(s>13){g.fillStyle='#253343';for(let x=Math.ceil(x0);x<=x1;x++)for(let y=Math.ceil(y0);y<=y1;y++)g.fillRect(px(x),py(y),1.2,1.2)}
+  let hx=new Path2D,vy=new Path2D,hot=new Path2D;
+  for(let i=0;i<m;i++){
+   let u=U[i],v=V[i]&0x7fffffff;
+   if(X[u]>x1||X[v]<x0||Y[u]>y1||Y[v]<y0)continue;
+   let c=V[i]>>>31?X[u]:X[v],r=V[i]>>>31?Y[v]:Y[u],sel=u==selected||v==selected;
+   if(r>=y0&&r<=y1){let path=sel?hot:hx;path.moveTo(px(X[u]),py(r));path.lineTo(px(X[v]),py(r))}
+   if(c>=x0&&c<=x1){let path=sel?hot:vy;path.moveTo(px(c),py(Y[u]));path.lineTo(px(c),py(Y[v]))}
+  }
+  g.lineWidth=Math.min(2.2,Math.max(.7,s*.12));g.strokeStyle='#66c8ffc9';g.stroke(hx);g.strokeStyle='#56d9b9cf';g.stroke(vy);g.lineWidth=3;g.strokeStyle='#ffb849';g.stroke(hot);
+  for(let i=0;i<n;i++){
+   if(X[i]<x0||X[i]>x1||Y[i]<y0||Y[i]>y1)continue;
+   let x=px(X[i]),y=py(Y[i]),r=Math.max(2,Math.min(14,s*.35));
+   g.fillStyle=i===selected?'#fff':'#ffca70';g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill();
+   if(s>=16){g.font='bold 10px sans-serif';g.textAlign='center';g.fillStyle='#101927';g.fillText(['∧','F','I','¬','∨'][T[i]&127],x,y+3)}
+   if(s>=58){g.fillStyle='#ffdfac';g.font='11px monospace';g.fillText(ID[i],x,y+r+13)}
+  }
+ }
+ $('status').textContent=(s<.32?'布线密度':'节点与线段')+'  ·  '+(s/base).toFixed(1)+'×  ·  '+f(Math.round(w/s))+' × '+f(Math.round(h/s))+' tiles';
+}
+function center(x,y,z){cx=x;cy=y;s=Math.min(105,Math.max(base,z));redraw()}
+function zoom(z,x=w/2,y=h/2){let q=Math.min(105,Math.max(base,s*z));center(cx+(x-w/2)*(1/s-1/q),cy+(y-h/2)*(1/s-1/q),q)}
+function pick(i,z){if(i<0){$('detail').textContent='没有找到该节点';return}selected=i;$('id').value=ID[i];$('detail').textContent='#'+ID[i]+'  ·  '+M.kinds[T[i]&127].toUpperCase()+(T[i]&128?' / OUT':'')+'  ·  ('+X[i]+', '+Y[i]+')';if(z)center(X[i],Y[i],z);redraw()}
+function fit(){center(W/2,H/2,base)}
+function resize(){w=cv.width=cv.clientWidth;h=cv.height=cv.clientHeight;base=Math.min((w-36)/W,(h-78)/H);if(!s)fit();else redraw()}
+window.onresize=resize;$('fit').onclick=fit;$('local').onclick=()=>pick(focus,3);$('gate').onclick=()=>pick(selected<0?focus:selected,64);
+$('plus').onclick=()=>zoom(2);$('minus').onclick=()=>zoom(.5);
+$('form').onsubmit=e=>{e.preventDefault();pick(ID.indexOf(+$('id').value),26)};
+cv.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0028),e.offsetX,e.offsetY)};
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);drag=[e.offsetX,e.offsetY,cx,cy]};
+cv.onpointermove=e=>{if(drag)center(drag[2]-(e.offsetX-drag[0])/s,drag[3]-(e.offsetY-drag[1])/s,s)};
+cv.onpointerup=e=>{if(drag&&Math.hypot(e.offsetX-drag[0],e.offsetY-drag[1])<4){let x=cx+(e.offsetX-w/2)/s,y=cy+(e.offsetY-h/2)/s,d=Infinity,k=-1;for(let i=0;i<n;i++){let a=(X[i]-x)**2+(Y[i]-y)**2;if(a<d){d=a;k=i}}pick(k,s<.32?2:null)}drag=null};
+cv.ondblclick=()=>pick(selected,38);cv.onpointercancel=()=>drag=null;
+mn.onclick=e=>center((e.offsetX*528/mn.clientWidth-mx)/miniS,(e.offsetY*340/mn.clientHeight-my)/miniS,Math.max(s,base*6));
+window.onkeydown=e=>{if(e.key=='Home')fit()};
+$('error').hidden=true;$('tag').textContent='候选 '+M.id+'  ·  数据就绪';resize();if(location.hash=='#gate')pick(focus,64);
+})().catch(e=>{$('error').textContent='浏览器无法解压数据，请使用新版 Chrome 或 Edge。'+e});
+</script></html>

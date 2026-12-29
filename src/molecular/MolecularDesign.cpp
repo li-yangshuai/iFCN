@@ -51,6 +51,14 @@ bool constant(const QString &name)
     throw std::runtime_error(message.toStdString());
 }
 
+void occupy(QSet<Key> &positions, QPoint pos)
+{
+    const auto k = key(pos);
+    if (positions.contains(k))
+        fail("Overlapping QLL sites at " + where(pos));
+    positions.insert(k);
+}
+
 struct Face {
     QChar side, opposite;
     QPoint step, first, lane;
@@ -149,8 +157,14 @@ QVector<Site> readSites(const QByteArray &bytes)
                 fail("Multiple molecular component types are unsupported.");
         } else if (xml.name() == "layout" && !layout) {
             layout = true;
-            while (xml.readNextStartElement())
-                sites.append(readSite(xml));
+            // Canvas selection and simulation both address a site by its
+            // planar position. Never load two components into one slot.
+            QSet<Key> positions;
+            while (xml.readNextStartElement()) {
+                const auto site = readSite(xml);
+                occupy(positions, site.pos);
+                sites.append(site);
+            }
         } else {
             fail("Unexpected QLL element: " + xml.name().toString());
         }
@@ -683,8 +697,11 @@ QByteArray writeQll(const Design &design)
         low = {std::min(low.x(), p.x()), std::min(low.y(), p.y())};
         high = {std::max(high.x(), p.x()), std::max(high.y(), p.y())};
     };
-    for (const Site &s : design.sites)
+    QSet<Key> positions;
+    for (const Site &s : design.sites) {
+        occupy(positions, s.pos);
         include(s.pos);
+    }
     for (const Placement &p : design.tiles) {
         include(p.origin);
         include(p.origin + QPoint(pitch - 1, pitch - 1));

@@ -25,6 +25,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src/layout/python"), str(ROOT / "tests/support")]
 
+from ifcn.chatfcn_waveform import CHECK_CYCLES, minimum_hold_cycles
 from ifcn.frontend import normalize_verilog
 from ifcn.layout_validation import dag_from_candidate, export_native_ifcn, validate_candidate
 from validate_sequential_energy_waveform import parse_rst
@@ -43,7 +44,6 @@ CASES.update({name: ('irregular', ROOT / 'benchmarks' / source)
                                    ('parity', 'IWLS93/parity.v'), ('c17', 'ISCAS85/c17.v')]})
 
 HOLD_CYCLES = 8
-CHECK_CYCLES = 3
 SAMPLES_PER_CYCLE = 128
 POLARIZATION_THRESHOLD = 0.5
 
@@ -240,6 +240,14 @@ def run_case(args, directory):
              verify_sat_bytes(source_bytes, dag_bytes, z3_root=args.z3_root, timeout_seconds=args.timeout))
     write_json(directory / "logic.json", logic)
     require(logic["status"] == "equivalent", f"Source versus routed DAG failed: {logic}")
+    epochs = validation["clock_timing"]["node_epochs"]
+    required = minimum_hold_cycles((epochs[m["dag_node_id"]] for m in logic["output_mapping"]),
+                                   candidate.get("phase_count", 4))
+    if args.hold_cycles is None:
+        args.hold_cycles = max(HOLD_CYCLES, required)
+    require(args.hold_cycles >= required,
+            f"Output propagation and the checked tail require at least {required} hold cycles, "
+            f"got {args.hold_cycles}. Omit --hold-cycles to select automatically.")
     layout = directory / "layout.ifcn"
     width, height = export_native_ifcn(candidate, layout, algorithm)
     prefix = directory / "device"
@@ -317,7 +325,7 @@ def main():
     parser.add_argument("--qca-layout", type=Path, help="Existing QCA, required to match independent candidate remapping byte for byte")
     parser.add_argument("--vectors", type=Path, help="Frozen unique input vectors as CSV with exact source input header")
     parser.add_argument("--vector-repetitions", type=int, default=2)
-    parser.add_argument("--hold-cycles", type=int, default=HOLD_CYCLES)
+    parser.add_argument("--hold-cycles", type=int, help="Fixed hold interval (default adapts to output latency)")
     parser.add_argument("--max-source-inputs", type=int, default=3)
     parser.add_argument("--z3-root", type=Path, help="Z3 installation for full Boolean equivalence above 11 inputs")
     parser.add_argument("--pnr-binary", type=Path, required=True)
@@ -335,7 +343,8 @@ def main():
         parser.error("--timeout must be positive")
     if args.pnr_budget is not None and (not math.isfinite(args.pnr_budget) or not 0 < args.pnr_budget < args.timeout):
         parser.error("--pnr-budget must be finite, positive and below --timeout")
-    if not 1 <= args.max_source_inputs <= 16 or args.hold_cycles < CHECK_CYCLES or args.vector_repetitions <= 0:
+    if (not 1 <= args.max_source_inputs <= 16 or args.vector_repetitions <= 0
+            or (args.hold_cycles is not None and args.hold_cycles < CHECK_CYCLES)):
         parser.error("Require 1..16 source inputs, at least 3 hold cycles and positive vector repetitions")
     if args.algorithm == 'cooperation_exact' and args.candidate_json is None:
         parser.error("cooperation_exact requires --candidate-json; this audit never reconstructs a repair")

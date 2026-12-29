@@ -1,24 +1,26 @@
 """Strict, single-module scalar Verilog reader for small combinational designs.
 
 Supported declarations: ANSI or classic input/output, optional wire, internal
-wires. Continuous assignments support parentheses, ~ ! & ^ | && || and ?:.
+wires. Continuous assignments support parentheses, ~ ! & ^ ^~ ~^ | && || and ?:.
 Single-output built-in gates can also be instantiated with positional ports.
 No preprocessing, file inclusion, calls, Python evaluation or external tools.
 """
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
-from itertools import product
+from itertools import permutations, product
 import re
 
 from pnr_benchmarks import Benchmark, Terminal
 
 _IDENTIFIER = r"[a-zA-Z_][a-zA-Z_0-9$]*"
-_TOKEN = re.compile(rf"\s+|//[^\n]*|/\*.*?\*/|{_IDENTIFIER}|&&|\|\||[(),;=~!&^|?:]", re.S)
+# Tokenize contiguous XNOR operators before single characters. Whitespace
+# or a comment between ^ and ~ means XOR followed by unary negation.
+_TOKEN = re.compile(rf"\s+|//[^\n]*|/\*.*?\*/|{_IDENTIFIER}|&&|\|\||\^~|~\^|[(),;=~!&^|?:]", re.S)
 _KEYWORDS = {"input", "output", "wire", "assign", "module", "endmodule", "inout", "always",
              "reg", "integer", "parameter", "initial", "begin", "end", "if", "else",
              "signed", "unsigned", "and", "or", "not", "nand", "nor", "xor", "xnor", "buf"}
-_PRIORITY = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5}
+_PRIORITY = {"||": 1, "&&": 2, "|": 3, "^": 4, "^~": 4, "~^": 4, "&": 5}
 _PRIMITIVES = {"and": "&", "nand": "&", "or": "|", "nor": "|", "xor": "^", "xnor": "^",
                "not": None, "buf": None}
 
@@ -85,7 +87,11 @@ class _Parser:
         while _PRIORITY.get(self.token, -1) >= minimum:
             op = self.token
             self.take(op)
-            left = _Expr(op[0], (left, self.expression(_PRIORITY[op] + 1)))
+            right = self.expression(_PRIORITY[op] + 1)
+            if op in ("^~", "~^"):
+                left = _Expr("~", (_Expr("^", (left, right)),))
+            else:
+                left = _Expr(op[0], (left, right))
         if minimum == 0 and self.take("?"):
             yes = self.expression()
             self.expect(":")
@@ -281,17 +287,22 @@ def read_netlist(path, adder):
         return gate("AND" if op == "&" else "OR", a, b)
 
     values = {p: p for p in inputs}
-    # Recognize equivalent decompositions of a majority or XOR without
+    # Recognize equivalent decompositions of a majority, XOR or mux without
     # relying on the module/port names or the order of the assignments.
     if len(inputs) in (2, 3) and len(outputs) == 1:
         port = outputs[0]
-        table = [evaluate(dict(zip(inputs, bits)))[port]
-                 for bits in product((False, True), repeat=len(inputs))]
+        patterns = list(product((False, True), repeat=len(inputs)))
+        table = [evaluate(dict(zip(inputs, bits)))[port] for bits in patterns]
         if table == [0, 0, 0, 1, 0, 1, 1, 1]:
             values[port] = gate("MAJ", *inputs)
         elif table in ([0, 1, 1, 0], [1, 0, 0, 1]):
             value = synthesize("^", *inputs)
             values[port] = gate("INV", value) if table[0] else value
+        elif len(inputs) == 3:
+            for select, high, low in permutations(range(3)):
+                if table == [bits[high] if bits[select] else bits[low] for bits in patterns]:
+                    values[port] = synthesize("?", inputs[select], inputs[high], inputs[low])
+                    break
     if not all(p in values for p in outputs):
         for dest, expr in assignments:
             values[dest] = _walk(expr, values, synthesize)

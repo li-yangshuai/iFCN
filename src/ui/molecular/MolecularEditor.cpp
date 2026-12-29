@@ -2,6 +2,7 @@
 #include "MolecularEditor.h"
 #include "MolecularCanvas.h"
 #include "MolecularComparison.h"
+#include "FabricRouteView.h"
 #include "FabricVoltageDialog.h"
 #include "ui/UiScale.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
@@ -389,6 +390,12 @@ void MolecularEditor::buildActions()
         ->addAction(tr("MolFCN · 2×2 Switch"), this,
                     [this] { host->openMolecularTab(":/molecular/examples/switch_2x2.qll"); })
         ->setObjectName("newMolecularSwitch");
+    auto *array = create->addAction(tr("MolFCN · 32-lane FPGA"), this, [this] { host->openArray32Tab(); });
+    array->setObjectName("newArray32");
+    array->setIconText(tr("FPGA Array"));
+    array->setToolTip(tr("Open the 32-lane FPGA array in a new tab to edit LUTs and routing."));
+    WorkbenchIcons::line(array, "M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h6v6h-6z"
+                                "M9 6h6M9 18h6M6 9v6M18 9v6");
     file->addAction(
         tr("&Open"), this,
         [this] {
@@ -426,7 +433,7 @@ void MolecularEditor::buildActions()
     auto *tools = menuBar()->addMenu(tr("&Tools"));
     auto *route = tools->addAction(tr("Place && Route…"), this, &MolecularEditor::placementDialog);
     route->setObjectName("molecularPlacement");
-    WorkbenchIcons::line(route, "M3 4h5v5H3zM16 15h5v5h-5zM8 6h5v11h3M3 18h5v-5h4M16 6h5");
+    route->setIconText(t("Direct P&&R…", "独立电路布线…"));
     route->setToolTip(tr("Route a combinational Verilog design or SIM(7) reference circuit."));
     tools->addAction(tr("Check Design"), this, &MolecularEditor::showRules);
     auto *sim = menuBar()->addMenu(tr("&Simulation"));
@@ -450,11 +457,14 @@ void MolecularEditor::buildActions()
     }
     sim->addAction(tr("Edit Input Vectors…"), this, &MolecularEditor::simulationSetup, QKeySequence("Ctrl+F"));
     lastWave = sim->addAction(tr("Last Waveform"), this, [this] { openWaveform(resultPath); });
+    lastWave->setObjectName("molecularLastWave");
     lastWave->setEnabled(false);
     auto *recent = sim->addMenu(tr("Recent Waveforms"));
     connect(recent, &QMenu::aboutToShow, this, [recent] { WaveformWindow::populateRecentFiles(recent); });
     auto *help = menuBar()->addMenu(tr("&Help"));
-    help->addAction(tr("Research Timeline"), this, [this] { AlgorithmReferencesDialog(this).exec(); });
+    help->addAction(tr("Research Timeline"), this, [this] {
+        AlgorithmReferencesDialog(this, AlgorithmReferencesDialog::Track::Molecular).exec();
+    })->setObjectName("algorithmReferences");
     help->addAction(tr("Contact Us"), this, [this] { ContactUsDialog(this).exec(); });
     help->addAction(tr("Check for Updates…"), this, [this] { UpdateDialog::check(this); });
 
@@ -462,6 +472,7 @@ void MolecularEditor::buildActions()
     bar->setMovable(false);
     bar->setIconSize(QSize(21, 21));
     bar->addActions({undo, redo});
+    setupChat(tools, bar, inspectorAction, 720, {undo, redo, remove}, splitter->widget(0));
     bar->addSeparator();
     auto *modes = new QActionGroup(this);
     selectTool = modes->addAction(tr("Select"));
@@ -487,7 +498,7 @@ void MolecularEditor::buildActions()
     });
     bar->addActions({selectTool, placeTool, grid});
     bar->addSeparator();
-    auto *nand = tools->addAction(UiScale::bilingual("SCERPA · Two-stage NAND comparison…", "SCERPA · 两级 NAND 对照实验…"),
+    auto *nand = tools->addAction(t("SCERPA · Two-stage NAND comparison…", "SCERPA · 两级 NAND 对照实验…"),
                                   this, [this] { runFabricNand(this); });
     nand->setObjectName("fabricNandDemo");
     const QString report = qEnvironmentVariable("IFCN_NAND_REPORT");
@@ -495,11 +506,45 @@ void MolecularEditor::buildActions()
         qApp->setProperty("fabricNandShown", true);
         QTimer::singleShot(0, this, [this, report] { openFabricNandReport(this, report); });
     }
-    bar->addAction(route);
-    bar->widgetForAction(route)->setObjectName("primaryAlgorithmButton");
+    const auto fabricProblem = fabricRouteUnavailableReason();
+    const bool canRoute = fabricProblem.isEmpty();
+    const auto unavailable = t("16-lane FPGA · Setup required", "16 路 FPGA · 需要配置");
+    auto *fabric = tools->addAction(canRoute ? fabricRouteLabel() : unavailable,
+                                    this, [this] { showFabricRoutes(this); });
+    fabric->setObjectName("fabricRoutes");
+    fabric->setEnabled(canRoute);
+    fabric->setToolTip(canRoute ? fabricRouteTip() : fabricProblem);
+    tools->setToolTipsVisible(true);
+    WorkbenchIcons::line(fabric, "M3 4h5v5H3zM16 15h5v5h-5zM8 6h5v11h3M3 18h5v-5h4M16 6h5");
+    auto *primary = canRoute ? fabric : array;
+    bar->addAction(primary);
+    auto *fabricButton = qobject_cast<QToolButton *>(bar->widgetForAction(primary));
+    fabricButton->setObjectName("fabricRouteButton");
+    fabricButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    auto *fabricMenu = new QMenu(fabricButton);
+    fabricMenu->setToolTipsVisible(true);
+    if (canRoute)
+        fabricMenu->addAction(fabric->icon(), t("Map a circuit to 16 lanes × 3 rows…", "映射电路到 16 通道 × 3 行阵列…"),
+                              fabric, &QAction::trigger);
+    else
+        fabricMenu->addAction(fabric);
+    fabricMenu->addAction(array->icon(), t("Edit the 32-lane array…", "编辑 32 路阵列…"),
+                          array, &QAction::trigger)->setObjectName("openFpgaArray");
+    fabricButton->setMenu(fabricMenu);
+    fabricButton->setPopupMode(QToolButton::MenuButtonPopup);
+    fabricButton->setStyleSheet(
+        "QToolButton#fabricRouteButton { padding: 2px 20px 2px 5px; }"
+        "QToolButton#fabricRouteButton::menu-button { width: 16px; background: transparent; border: none; }"
+        "QToolButton#fabricRouteButton::menu-arrow { image: url(:/chevron-down.svg); width: 10px; height: 7px; }");
+    if (canRoute && qEnvironmentVariableIntValue("IFCN_FABRIC_AUTOSHOW") && !qApp->property("fabricAutoShown").toBool()) {
+        qApp->setProperty("fabricAutoShown", true);
+        QTimer::singleShot(0, fabric, &QAction::trigger);
+    }
     bar->addAction(adaptive);
     if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(adaptive)))
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    bar->addAction(route);
+    bar->widgetForAction(route)->setObjectName("primaryAlgorithmButton");
     bar->addSeparator();
     bar->addActions({smaller, fit, larger});
     bar->setObjectName("molecularToolbar");
@@ -653,11 +698,11 @@ void MolecularEditor::resizeEvent(QResizeEvent *e)
     QMainWindow::resizeEvent(e);
     if (e->oldSize().isEmpty() || UiScale::workspacePercent(e->size()) != UiScale::workspacePercent(e->oldSize()))
         updateWorkspaceFont();
-    if (inspectorAction && (e->oldSize().isEmpty() || (e->oldSize().width() < 720) != (width() < 720)))
-        PreferencesDialog::fitInspector(inspectorAction, width() >= 720);
     if (auto *bar = findChild<QToolBar *>("molecularToolbar")) {
         const int size = UiScale::px(width() < 800 ? 16 : 21, UiScale::workspacePercent(e->size()));
         bar->setIconSize(QSize(size, size));
+        if (auto *fpga = bar->findChild<QToolButton *>("fabricRouteButton"))
+            fpga->setToolButtonStyle(width() < 800 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     }
     if (families) {
         int size = qBound(14, (height() - 240) / 7 - 12, UiScale::px(36));

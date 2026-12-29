@@ -62,6 +62,27 @@ def export(binary: Path, root: Path, name: str, text: str) -> tuple[subprocess.C
     return result, root / f"{name}_energy_input.qca"
 
 
+def check_large_origin(binary: Path, root: Path) -> None:
+    # Absolute coordinates must not round nearby cells together or remove
+    # the half-nanometre precision of dot positions.
+    _, expanded = layout(4, 4, "combinational")
+    for shift in (2_000, 200_000, 43_000_000):
+        shifted = re.sub(r"\((\d+),(\d+)\)(?!: )",
+                         lambda m: f"({int(m[1])+shift},{int(m[2])+shift})", expanded)
+        result, qca = export(binary, root, f"offset_{shift}", shifted)
+        assert result.returncode == 0, result.stderr
+        cells = qca.read_text().split("[TYPE:QCADCell]")[1:]
+        sites = set()
+        for cell in cells:
+            records = re.findall(r"^x=(.*)\ny=(.*)$", cell, re.M)
+            x, y = map(float, records[0])
+            sites.add((x, y))
+            assert {(float(u)-x, float(v)-y) for u, v in records[1:5]} == {
+                (4.5, -4.5), (4.5, 4.5), (-4.5, 4.5), (-4.5, -4.5)}
+        origin = 240 + 100 * shift
+        assert len(sites) == len(cells) and (origin, origin) in sites
+
+
 def production_writers(binary: Path, root: Path) -> list[Path]:
     """Exercise real writers without installing the optional layout extension."""
     spec = importlib.util.spec_from_file_location('ifcn_toolkit', ROOT /
@@ -246,6 +267,7 @@ def main() -> None:
     gui = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
     with tempfile.TemporaryDirectory(prefix="ifcn-packed-phase-") as directory:
         root = Path(directory)
+        check_large_origin(binary, root)
         artifacts = production_writers(binary, root)
         artifacts.extend(historical_writers(binary, root))
         if len(sys.argv) > 4:
@@ -274,10 +296,19 @@ def main() -> None:
                 observed.add(phase)
             assert len(observed) == count, (mode, observed)
 
-        packed, _ = layout(4, 4, "legacy")
+        packed, expanded = layout(4, 4, "legacy")
         periodic = (root / 'classic_4.ifcn').read_text()
         matrix = re.search(r'(?m)^tile\(0,0\):0x[0-9a-f]+;$', periodic)[0]
         invalid = {
+            "expanded_missing": expanded.replace("(1,0):1;", ""),
+            "expanded_duplicate": expanded.replace("(1,0):1;", "(1,0):1; (1,0):2;"),
+            "expanded_invalid": expanded.replace("(1,0):1;", "(1,0):4;"),
+            "expanded_negative": expanded.replace("(1,0):1;", "(1,0):-1;"),
+            "expanded_garbage": expanded.replace("(1,0):1;", "(1,0):1; garbage"),
+            "expanded_overflow": expanded.replace("(1,0):1;", "(4294967297,0):1;"),
+            "expanded_truncated": expanded.rsplit("#phase map", 1)[0],
+            "expanded_phase_count": "#phase count: 3\n" + expanded,
+            "packed_phase_count": "#phase count: 3\n" + packed,
             "periodic_empty": periodic.replace(matrix, ''),
             "periodic_short": periodic.replace(matrix, 'tile(0,0):0x00;'),
             "periodic_wrong_size": periodic.replace('block_size=4', 'block_size=3'),

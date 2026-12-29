@@ -1,4 +1,6 @@
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/chatfcn/ChatPanel.h"
 #include "ui/UiScale.h"
 #include "ui/widgets/CircuitSchematicView.h"
 
@@ -16,6 +18,60 @@
 #include <QScrollBar>
 #include <QTabBar>
 #include <QTimer>
+
+void MainWindow::toggleChat(bool visible)
+{
+    if (visible && !chatDock) {
+        auto *panel = chatfcn::ChatPanel::createDock(this, chatAction, chatDock);
+        connect(this, &MainWindow::documentReplaced, panel, &chatfcn::ChatPanel::resetDocument);
+        connect(panel, &chatfcn::ChatPanel::draftRequested, this, [this](const QString &source) {
+            if (source.trimmed().isEmpty()) return;
+            MainWindow *draft = nullptr;
+            if (tabHost) {
+                draft = tabHost->openVerilogSourceInNewTab(source, {});
+            } else {
+                draft = new MainWindow;
+                draft->setAttribute(Qt::WA_DeleteOnClose);
+                draft->disableStartupRestore();
+                draft->setVerilogSourceContent(source);
+                draft->show();
+            }
+            draft->verilogSourceEditor->document()->setModified(true);
+            draft->verilogSourceDock->setProperty("pinnedOpen", true);
+            draft->verilogSourceDock->show();
+            draft->verilogSourceEditor->setFocus();
+        });
+        connect(panel, &chatfcn::ChatPanel::layoutRequested, this, [this](const QString &path) {
+            const QFileInfo file(path);
+            if (!file.isFile() || file.suffix().compare("ifcn", Qt::CaseInsensitive)) return;
+            if (tabHost) {
+                tabHost->openFileInNewTab(path, true);
+            } else {
+                auto *candidate = new MainWindow;
+                candidate->setAttribute(Qt::WA_DeleteOnClose);
+                candidate->disableStartupRestore();
+                candidate->mapIfcnFile(path);
+                candidate->show();
+            }
+        });
+        // Keep the vertically split inspectors together in the adjacent column.
+        addDockWidget(Qt::RightDockWidgetArea, chatDock, Qt::Horizontal);
+    }
+    if (!chatDock) return;
+    if (visible) {
+        for (auto *dock : {circuitSchematicDock, phaseCodecDock, layoutInfoDock, structure3DDock})
+            dock->setProperty("forceCompact", false);
+    } else if (QApplication::focusWidget() && chatDock->isAncestorOf(QApplication::focusWidget())) {
+        view->setFocus();
+    }
+    chatDock->setVisible(visible);
+    panelsNeedLayout = true;
+    adaptWorkspace();
+    if (visible) {
+        auto *prompt = chatDock->findChild<QPlainTextEdit *>("chatPrompt");
+        if (prompt && prompt->isVisible()) prompt->setFocus();
+    }
+}
 
 void MainWindow::setupWorkspace()
 {
@@ -188,6 +244,8 @@ void MainWindow::loadPanelSizes()
 
 void MainWindow::resetWorkspace()
 {
+    chatAction->setChecked(false);
+    chatWidth = 0;
     loadPanelSizes();
     for (auto *panel : panelActions) {
         auto *widget = panel->property("panel").value<QWidget *>();
@@ -238,14 +296,18 @@ QDockWidget *MainWindow::visibleInspectorTab() const
 
 void MainWindow::arrangePanels(int scale, bool rescaled)
 {
-    const int room = width() * 100 / qMax(80, scale);
+    const bool chat = chatDock && !chatDock->isHidden();
+    const int requested = chatWidth ? chatWidth : qBound(380, UiScale::px(410, scale), 460);
+    const int chatSize = chat ? qBound(300, requested, qMax(300, width() - 330)) : 0;
+    const int usable = width() - chatSize;
+    const int room = usable * 100 / qMax(80, scale);
     // The file tabs now occupy the top of the view inside this editor.
     const int available = height() - view->viewport()->geometry().top();
     const int heightRoom = available * 100 / qMax(80, scale);
     const bool design = workspace == Workspace::Welcome || workspace == Workspace::Manual;
     const bool mapped = workspace == Workspace::Mapped;
     const bool source = workspace == Workspace::Source;
-    const bool inspectorRoom = room >= 900 && width() >= 900 && heightRoom >= 385 && available >= 390;
+    const bool inspectorRoom = room >= 900 && usable >= 900 && heightRoom >= 385 && available >= 390;
     const bool showCircuit = inspectorRoom && (design || mapped || (source && sourcePreview &&
         (layoutPreviewActive || verilogSourceDock->isHidden() || room >= 1060)));
     const bool showInfo = inspectorRoom && (mapped || design);
@@ -253,10 +315,10 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
     // pixels. Keep the palette available on demand and bring it back for
     // insertion. Measure the editor, not the viewport changed by folding.
     const auto bounds = scene->fastRenderBounds();
-    const bool largeMap = mapped && (isGatePreview() || bounds.width() > 5 * width() || bounds.height() > 5 * height());
+    const bool largeMap = mapped && (isGatePreview() || bounds.width() > 5 * usable || bounds.height() > 5 * height());
     const bool showLibrary = (design && room >= 560) ||
         (mapped && ((room >= 1150 && !largeMap) || (currentMode == EditMode::Insert && room >= 750)));
-    const bool showSource = source || (design && room >= 1000 && width() >= 960)
+    const bool showSource = source || (design && room >= 1000 && usable >= 960)
         || (mapped && !verilogSourceEditor->document()->isEmpty() && room >= 1550);
 
     // Automatic folds never write preferences. An explicit click can show a
@@ -282,7 +344,7 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
     };
     // A manually opened inspector needs room for its tools and the canvas.
     // Let it temporarily take the left panels' space on very narrow windows.
-    bool leftFits = true;
+    bool leftFits = !chat || usable >= 330;
     if (!inspectorRoom) {
         for (auto *dock : {circuitSchematicDock, phaseCodecDock, layoutInfoDock, structure3DDock}) {
             if (!dock->widget() || !dock->property("forceCompact").toBool()) continue;
@@ -292,12 +354,13 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
                 reserve += toolBox->minimumWidth();
             if (showSource || verilogSourceDock->property("pinnedOpen").toBool())
                 reserve += verilogSourceDock->minimumWidth();
-            leftFits = width() >= dock->minimumSizeHint().width() + reserve;
+            leftFits = usable >= dock->minimumSizeHint().width() + reserve;
             break;
         }
     }
     const bool libraryChanged = display(toolBox, showLibrary, room >= (design ? 590 : 800), leftFits);
-    const bool sourceChanged = display(verilogSourceDock, showSource, source || room >= 590, leftFits);
+    const bool sourceChanged = display(verilogSourceDock, showSource,
+                                       (source || room >= 590) && (!chat || leftFits), leftFits);
     // Recompute the splitter minimum before sizing the inspector. Otherwise
     // a folded palette can still push the right dock outside a narrow window.
     if (libraryChanged || sourceChanged) splitter->refresh();
@@ -313,14 +376,22 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
 
     const auto px = [scale](int value) { return UiScale::px(value, scale); };
     const int reserved = source ? 710 : 560;
-    const int inspector = qBound(px(245), qRound(width() * inspectorFraction),
-                                 qMax(px(245), width() - px(reserved)));
+    const int inspector = qBound(px(245), qRound(usable * inspectorFraction),
+                                 qMax(px(245), usable - px(reserved)));
+    QList<QDockWidget *> columns;
+    QList<int> sizes;
     for (auto *dock : {circuitSchematicDock, layoutInfoDock, phaseCodecDock, structure3DDock}) {
         if (!dock->isHidden()) {
-            resizeDocks({dock}, {inspector}, Qt::Horizontal);
+            columns << dock;
+            sizes << inspector;
             break;
         }
     }
+    if (chat) {
+        columns << chatDock;
+        sizes << chatSize;
+    }
+    if (!columns.isEmpty()) resizeDocks(columns, sizes, Qt::Horizontal);
     const bool layoutPanels = rescaled || panelsNeedLayout || libraryChanged || sourceChanged;
     if (layoutPanels || !toolBox->isHidden()) {
         const int tileScale = qMin(110, scale);
@@ -355,7 +426,7 @@ void MainWindow::arrangePanels(int scale, bool rescaled)
         toolBox->setMinimumWidth(twoColumns);
         const int target = libraryWidth ? UiScale::px(libraryWidth, tileScale)
                                         : qMax(twoColumns, qMin(pairedWidth, UiScale::px(160, tileScale)));
-        const int library = qMin(target, qRound(width() * 0.28));
+        const int library = qMin(target, qRound(usable * 0.28));
         const int sourcePart = qRound(1000 * sourceFraction);
         splitter->setSizes({library, sourcePart, 1000 - sourcePart});
     }

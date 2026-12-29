@@ -1,6 +1,7 @@
 #include "ui/UiScale.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/molecular/Array32Editor.h"
 #include "ui/molecular/MolecularCanvas.h"
 #include "ui/molecular/ComparisonJob.h"
 #include "ui/molecular/MolecularComparison.h"
@@ -17,6 +18,7 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
 #include <QLabel>
@@ -29,6 +31,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSettings>
@@ -70,11 +73,87 @@ void waitForRun(MolecularEditor *doc, const std::function<void()> &operation, bo
     qApp->processEvents();
 }
 
+QStringList db17Files()
+{
+    const QDir base(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    return QDir(base.filePath("runs/molecular")).entryList({"DB17_*"}, QDir::Files | QDir::Hidden, QDir::Name);
+}
+
 void capture(QWidget *widget, const QString &file)
 {
     const auto dir = qEnvironmentVariable("IFCN_MOLECULAR_SCREENSHOTS");
     if (!dir.isEmpty())
         widget->grab().save(dir + "/" + file + ".png");
+}
+
+void checkFabricExport(TabbedMainWindow &host, const QTemporaryDir &work)
+{
+    // Exercise the viewer and real save dialog without requiring a separate MolFCN checkout.
+    QDir root(work.path());
+    check(root.mkpath("fpga_fabric") && root.mkpath("artifacts/circuits/small"), "Missing test workspace.");
+    QFile rtl(work.filePath("artifacts/circuits/small/c17.v"));
+    check(rtl.open(QIODevice::WriteOnly), "Cannot create fabric test input.");
+    rtl.close();
+    QFile tool(work.filePath("fpga_fabric/interactive_view.py"));
+    check(tool.open(QIODevice::WriteOnly) && tool.write(R"PY(
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index('--out') + 1])
+layout = dict(width=32, height=32, tiles=[[0, 0, 0]], templates=[['WIRE', 'A', 'B', []]])
+out.write_text(json.dumps(dict(schema='ifcn-fabric-view/1', name='c17', layout=layout,
+                               routes={}, verification=dict(frames=4, wrong_bits=0))))
+)PY") > 0, "Cannot create fabric test backend.");
+    tool.close();
+    auto *doc = host.openMolecularTab();
+    auto *action = doc->findChild<QAction *>("fabricRoutes");
+    auto *button = doc->findChild<QToolButton *>("fabricRouteButton");
+    check(action && action->isEnabled() && button && button->defaultAction() == action,
+          "Configured 16-lane routing must remain the primary action.");
+    action->trigger();
+    auto *dialog = doc->findChild<QDialog *>("fabricRouteDialog");
+    check(dialog && dialog->findChild<QComboBox *>("fabricCircuit")->count() == 1,
+          "The route menu must show only installed examples.");
+    QEventLoop loop;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (dialog->property("routeStatus") == "ready" || dialog->property("routeStatus") == "error")
+            loop.quit();
+    });
+    poll.start(10);
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    loop.exec();
+    check(dialog->property("routeStatus") == "ready" &&
+              !dialog->findChild<QToolButton *>("fabricSimulate")->isEnabled(),
+          "A missing SCERPA probe must disable simulation only.");
+
+    auto *png = dialog->findChild<QAction *>("fabricExport_png");
+    check(png && png->isEnabled(), "Missing PNG export.");
+    for (const QString &name : {QString("sample"), QString("sample.v2")}) {
+        QFile target(work.filePath(name + ".png"));
+        check(target.open(QIODevice::WriteOnly) && target.write("before") == 6, "Cannot create export fixture.");
+        target.close();
+        bool confirmed = false;
+        QObject guard;
+        QTimer::singleShot(0, &guard, [&] {
+            auto *save = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            check(save && save->acceptMode() == QFileDialog::AcceptSave, "Missing export file picker.");
+            save->setDirectory(work.path());
+            save->findChild<QLineEdit *>("fileNameEdit")->setText(name);
+            QTimer::singleShot(0, &guard, [&] {
+                auto *question = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                check(question && question->text().contains(name + ".png"), "Wrong overwrite target.");
+                confirmed = true;
+                question->button(QMessageBox::No)->click();
+            });
+            static_cast<QDialog *>(save)->accept();
+            if (save->isVisible())
+                save->reject();
+        });
+        png->trigger();
+        check(confirmed && target.open(QIODevice::ReadOnly) && target.readAll() == "before",
+              "An omitted PNG suffix bypassed overwrite confirmation.");
+    }
+    dialog->close();
 }
 
 void checkModelPrompt(QDialog *dialog, QPushButton *run, const QTemporaryDir &work)
@@ -604,6 +683,36 @@ void checkCellEditing(const QTemporaryDir &work)
           "A missing wire delay must explain how to set it before requesting DB17.");
     pulse->close();
     qApp->sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    // An omitted output delay must not close the dialog and discard the other fields.
+    auto *setup = doc->findChild<QAction *>("molecularSimulation");
+    QTimer::singleShot(0, doc, [] {
+        auto *dialog = qobject_cast<QDialog *>(qApp->activeModalWidget());
+        check(dialog && dialog->objectName() == "molecularSetup", "Missing raw simulation settings.");
+        auto *table = dialog->findChild<QTableWidget *>();
+        auto *delay = table ? qobject_cast<QSpinBox *>(table->cellWidget(0, 1)) : nullptr;
+        auto *vectors = dialog->findChild<QTableView *>("molecularVectors");
+        auto *load = dialog->findChild<QSpinBox *>("molecularLoad");
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        auto *run = buttons->button(QDialogButtonBox::Ok);
+        check(delay && vectors && load && run && !run->isEnabled(), "Missing delay must block simulation.");
+        load->setValue(23);
+        emit vectors->clicked(vectors->model()->index(0, 2));
+        applySettings(dialog);
+        check(dialog->isVisible(), "Apply Only discarded edits with a missing delay.");
+        delay->setValue(0);
+        check(run->isEnabled(), "A zero-cycle delay is valid.");
+        delay->setValue(-1);
+        check(!run->isEnabled(), "Clearing a manual delay must block simulation again.");
+        delay->setValue(1);
+        applySettings(dialog);
+    });
+    setup->trigger();
+    check(doc->settings().load == 23 && doc->settings().words == QStringList({"1", "1"}) &&
+              doc->settings().latency.value(report.outputs.first()) == 1,
+          "Completing the missing delay lost the edits to the vectors or output load.");
+    trigger(doc, QKeySequence::Undo);
+    check(doc->settings().latency.isEmpty() && doc->settings().words == QStringList({"0", "1"}),
+          "Undo did not revert the simulation settings as one edit.");
     QTimer::singleShot(0, doc, [&] {
         auto *dialog = qobject_cast<QDialog *>(qApp->activeModalWidget());
         check(dialog && dialog->objectName() == "molecularSetup", "Missing raw simulation settings.");
@@ -613,7 +722,7 @@ void checkCellEditing(const QTemporaryDir &work)
         delay->setValue(1);
         applySettings(dialog);
     });
-    doc->findChild<QAction *>("molecularSimulation")->trigger();
+    setup->trigger();
     const auto file = work.filePath("manual-wire.molfcn");
     check(doc->settings().latency.value(report.outputs.first()) == 1 && doc->saveAs(file) && doc->load(file) &&
               d.tiles.isEmpty() && mol::writeQll(d) == xml &&
@@ -646,9 +755,25 @@ void checkCellEditing(const QTemporaryDir &work)
         check(data.load(doc->lastResult()) && data.molecular && data.samples == 84 && data.traces.size() == 4 &&
                   data.traces[1].values.at(35) == -1 && data.traces[1].values.at(63) == 1,
               "The custom DB17 wire did not transmit both bits.");
+        auto *lastWave = doc->findChild<QAction *>("molecularLastWave");
+        check(lastWave && lastWave->isEnabled() && doc->sampleSummary().samples == 2,
+              "Completed simulation did not publish its waveform.");
+        const auto previous = doc->lastResult();
+        const auto files = db17Files();
+        check(files.contains(QFileInfo(previous).fileName()), "Missing committed DB17 result.");
         for (auto *w : qApp->topLevelWidgets())
             if (qobject_cast<WaveformWindow *>(w))
                 w->close();
+        // Replacing the document before the worker's queued callback must
+        // invalidate both the previous and the in-flight waveform.
+        waitForRun(doc, [&] {
+            doc->runSimulation();
+            check(doc->load(":/molecular/sim7/AND/0_AND_dw.qll"), "Cannot replace the simulated layout.");
+        }, false);
+        check(doc->lastResult().isEmpty() && !lastWave->isEnabled() && !doc->sampleSummary().samples,
+              "A stale DB17 waveform was attached to the next layout.");
+        check(db17Files() == files && data.load(previous),
+              "Discarding a stale DB17 run leaked a file or damaged the previous result.");
     }
 
     // Alter an internal site of a tile without changing its neighbors or cloning the template.
@@ -807,9 +932,14 @@ int main(int argc, char **argv)
 {
     qputenv("IFCN_NONINTERACTIVE", "1");
     QStandardPaths::setTestModeEnabled(true);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     QTemporaryDir work;
     check(work.isValid(), "No scratch directory.");
+    qputenv("IFCN_MOLFCN_ROOT", work.path().toUtf8());
+    qunsetenv("IFCN_FABRIC_AUTOSHOW");
+    if (argc > 1 && qEnvironmentVariableIsEmpty("IFCN_FABRIC_PYTHON"))
+        qputenv("IFCN_FABRIC_PYTHON", argv[1]);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, work.path());
     const auto defaultPython = db17::Job::python();
     UiScale::settings().setValue("molecular/python", work.filePath("obsolete-python"));
@@ -865,6 +995,8 @@ int main(int argc, char **argv)
         auto *pulse = doc->findChild<QAction *>("molecularAdaptiveSimulation");
         auto *button = bar && pulse ? bar->widgetForAction(pulse) : nullptr;
         check(button && !button->visibleRegion().isEmpty(), "PULSE is hidden in toolbar overflow.");
+        auto *arrayButton = doc->findChild<QToolButton *>("fabricRouteButton");
+        check(arrayButton && !arrayButton->visibleRegion().isEmpty(), "FPGA is hidden in toolbar overflow.");
         capture(&host, "mol-" + QString::number(size.width()));
     }
     const int savedZoom = UiScale::percent();
@@ -878,7 +1010,48 @@ int main(int argc, char **argv)
                   tabs->geometry().united(controls) == QRect(slot->mapTo(&host, QPoint()), slot->size()),
               "The document tabs must follow the molecular canvas when the toolbar resizes.");
     }
+    const auto beforeArray = mol::writeQll(doc->layoutData());
+    const auto words = doc->settings().words;
+    auto *pages = qobject_cast<QStackedWidget *>(host.centralWidget());
+    auto *bar = doc->findChild<QToolBar *>("molecularToolbar");
+    auto *fpga = bar ? bar->findChild<QToolButton *>("fabricRouteButton") : nullptr;
+    check(pages && fpga && fpga->isEnabled() && !fpga->visibleRegion().isEmpty(),
+          "FPGA toolbar button unavailable.");
+    check(fpga->popupMode() == QToolButton::MenuButtonPopup && fpga->menu(), "Missing FPGA menu.");
+    auto *route16 = doc->findChild<QAction *>("fabricRoutes");
+    check(route16 && !route16->isEnabled() && fpga->menu()->actions().contains(route16) &&
+              route16->toolTip().contains("IFCN_MOLFCN_ROOT") &&
+              fpga->defaultAction() == doc->findChild<QAction *>("newArray32"),
+          "Without external MolFCN tools the toolbar must default to the built-in 32-lane editor.");
+    auto *editArray = fpga->menu()->findChild<QAction *>("openFpgaArray");
+    check(editArray && editArray->isEnabled() && fpga->menu()->actions().contains(editArray),
+          "Missing 32-lane editor in the FPGA menu.");
+    editArray->trigger();
+    app.processEvents();
+    auto *array = qobject_cast<Array32Editor *>(pages->currentWidget());
+    check(array && array->isVisible() && !doc->isVisible() && tabs->count() == 3 &&
+              tabs->currentIndex() == 2 && pages->indexOf(doc) >= 0,
+          "FPGA menu did not open a separate 32-lane array.");
+    capture(&host, "mol-fpga");
+    auto *close = tabs->tabButton(2, QTabBar::RightSide);
+    if (!close)
+        close = tabs->tabButton(2, QTabBar::LeftSide);
+    check(close && close->isVisible(), "FPGA tab close button unavailable.");
+    click(close, close->rect().center());
+    app.processEvents();
+    check(tabs->count() == 2 && tabs->currentIndex() == 1 && pages->currentWidget() == doc &&
+              canvas->isVisible() && doc->isWindowModified() && doc->settings().words == words &&
+              mol::writeQll(doc->layoutData()) == beforeArray,
+          "Closing the FPGA tab lost the unsaved molecular design or its input vectors.");
     auto db = qEnvironmentVariable("IFCN_SCERPA_ROOT");
+    if (db.isEmpty()) {
+        const auto candidate =
+            QFileInfo(QString::fromUtf8(__FILE__)).dir().absoluteFilePath("../../molfcn/SCERPA");
+        if (QFileInfo::exists(candidate + "/Database/17.ideal_zwitterionic/info.txt")) {
+            db = candidate;
+            UiScale::settings().setValue("molecular/scerpa", db);
+        }
+    }
     if (!db.isEmpty()) {
         waitForRun(doc, [&] { doc->runSimulation(); });
         WaveformData data;
@@ -910,6 +1083,8 @@ int main(int argc, char **argv)
     check(sim, "No simulation action.");
     sim->trigger();
     check(doc->settings().words.first() == "10" && doc->settings().load == 3, "Settings lost.");
+    check(doc->lastResult().isEmpty() && !doc->sampleSummary().samples,
+          "Editing simulation settings left a stale waveform.");
     const auto file = work.filePath("device 1.molfcn");
     check(doc->saveAs(file) && !doc->isWindowModified(), "Cannot save project.");
     QFile project(file);
@@ -935,6 +1110,13 @@ int main(int argc, char **argv)
     check(tabs->count() == 4 && tabs->currentIndex() == 3, "QLL did not open in its own tab.");
     tabs->setCurrentIndex(2);
     if (argc > 1) {
+        waitForRun(reopened, [&] {
+            reopened->runPlacement("and3", false, 1);
+            check(reopened->load(file), "Failed to reload while routing.");
+        }, false);
+        check(!reopened->isWindowModified() && reopened->layoutData().tiles.size() == 1 &&
+                  reopened->settings().words == doc->settings().words,
+              "Stale routing replaced the reloaded project.");
         waitForRun(reopened, [&] { routeDialog(reopened, work, true); });
         check(reopened->layoutData().tiles.size() == 3 && reopened->settings().latency.value("y") == 2,
               "Verified reference layout or delay incorrect.");
@@ -994,6 +1176,7 @@ int main(int argc, char **argv)
     check(switchDoc->settings().words == QStringList({"0010", "0110", "1010", "1110"}),
           "Switch configuration was not applied to DB17 stimuli.");
     if (!db.isEmpty()) {
+        const auto files = db17Files();
         waitForRun(
             switchDoc,
             [&] {
@@ -1005,12 +1188,14 @@ int main(int argc, char **argv)
                 });
             },
             false);
-        check(switchDoc->lastResult().isEmpty(), "Canceled run left a waveform.");
+        check(switchDoc->lastResult().isEmpty() && db17Files() == files,
+              "Canceled run left a waveform or changed existing results.");
     }
     UiScale::setAppearance("light", 110);
     host.resize(1120, 720);
     app.processEvents();
     capture(&host, "mol-light");
     checkCellEditing(work);
+    checkFabricExport(host, work);
     qInfo() << "Molecular UI flow passed";
 }

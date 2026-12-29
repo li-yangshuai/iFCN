@@ -1,0 +1,27 @@
+module ifcn_cut_lfsr4(q0,q1,q2,q3,i0,i1,d0,d1,d2,d3);
+input q0,q1,q2,q3,i0,i1;
+output d0,d1,d2,d3;
+wire d0,d1,d2,d3,n0,n1,n2,n3,n4,n6,n7,n8,n10,n11,n12,n13,n14,n15,n16,n18,n19,n20;
+assign n0=~i0;
+assign n1=~i1;
+assign n2=q2&n0;
+assign n3=q1&i0;
+assign n4=n2|n3;
+assign d2=n1&n4;
+assign n6=q1&n0;
+assign n7=i0&q0;
+assign n8=n6|n7;
+assign d1=n1&n8;
+assign n10=q2|q3;
+assign n11=q2&q3;
+assign n12=~n11;
+assign n13=n10&n12;
+assign n14=i0&n13;
+assign n15=n0&q0;
+assign n16=i1|n15;
+assign d0=n14|n16;
+assign n18=n0&q3;
+assign n19=q2&i0;
+assign n20=n18|n19;
+assign d3=n1&n20;
+endmodule

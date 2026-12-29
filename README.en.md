@@ -28,9 +28,27 @@ Save your work before clicking **Download and Install**. The installed app downl
 
 **Feedback**  Open **Help → Contact Us** to file a [GitHub issue](https://github.com/li-yangshuai/iFCN/issues). Click the [email address](mailto:2023010123@mail.hfut.edu.cn) in the footer to start a draft, or select **Copy email**.
 
+## ChatFCN design assistant (development build)
+
+In **FCN**, **MolFCN** or **32-lane FPGA**, choose **Tools → ChatFCN** or click the chat icon on the toolbar to toggle the full-height right sidebar. Drag the divider to resize it. Each design tab keeps its own chat and draft when you hide the sidebar. In **Model settings** at the upper right, enter a complete Chat Completions URL, model ID and optional API key. Use HTTPS for remote services. HTTP is available on loopback. All tabs share the active model. Switch models at the lower left of the message box or add a new ID in **Model settings**.
+
+The app remembers 12 recent endpoints with up to 12 model names each. The key stays in process memory and is sent only for authentication to the selected endpoint. Changing the endpoint clears the key. The same endpoint can reuse it across models. The default request contains the system prompt and your message. Choose whether to attach the draft, report or previous three turns.
+
+Use `fcnx_gui --chatfcn` to open the sidebar at startup. To launch from a local secret manager, set `IFCN_CHATFCN_ENDPOINT` and `IFCN_CHATFCN_MODEL`, then pipe a single key line to `fcnx_gui --chatfcn-key-stdin`. This mode rejects interactive terminal input and sends no message at startup.
+
+In **MolFCN**, choose **Check this design locally** to inspect SIM(7) tiles, ports, delays and up to eight digital vectors. After running a native DB17 simulation, select **Check current design** under **Experiments** to see the hold step, load, residual and first disagreement with digital logic. To compare PULSE with SCERPA 4, switch modes in the PULSE simulation window. The Array32 sidebar shows static I/O, LUT delay alignment and any current compiler verification.
+
+In **Draft**, use **Route in new tab** for SIM(7) with an eight-second search budget, or **Compile in new tab** for the built-in Array32 flow. Both preserve the original design. **Ask about results** selects the current design summary for review. Only **Send** submits it. The summary excludes file paths, full configuration bits and raw waveforms. Editing the design makes an earlier summary ineligible for attachment.
+
+In **FCN**, choose **Try XOR2 locally** on the chat welcome screen to see a truth table offline. To compare two circuits, select **Full adder** in **Draft**, click **Pin reference**, switch to **Majority adder** and choose **Check logic**. In **Experiments**, compare the two layout methods and inspect their slow-input bistable checks. Energy results are previews. **Ask about results** fills in a question for you to review before sending. Open drafts and layouts in separate tabs.
+
+Draft logic checks require Python 3.10+ (optionally set `IFCN_CHATFCN_PYTHON`) and support single-module scalar combinational Verilog with up to eight inputs. QCA physical experiments support up to three inputs and need `ifcn_combinational_pnr`, `ifcn_physical_benchmark` and `ifcn_energy_analysis`. Each check saves source snapshots and reports under ChatFCN in the local app data directory. Use **Results folder** to inspect and manage these files.
+
 ## Build a QCA circuit by hand
 
 Open **FCN → QCA Canvas** from the start page. Choose a gate or wire in **Tiles** and click a 5×5 clock zone. Press `R` to rotate, `F` to mirror or `Esc` to finish. Enable **I/O pins** to simulate a single gate. For a larger circuit, leave it off and place **Input** and **Output** tiles at the terminals. Switch to **Cells** to edit individual cells and save as `.qca`.
+
+After placing cells, choose a scheme from **Clocking** or the **Clock Zones** toolbar menu. If any cell phases differ from the scheme, the dialog shows how many would change. **Sync Phases** updates cells to match their zones, including cells on hidden layers. **Keep Phases** applies only the scheme. Press `Ctrl+Z` once to undo the operation.
 
 In **Auto** preview, set the QCA canvas zoom to about 80% to see gate names. Blue arrows point into a tile and orange arrows point out. A label such as `3 → 1` means three inputs and one output. Choose **Cells** in the preview controls to inspect individual sites at the same zoom. Older layouts without gate declarations keep the cell view wherever several gates share a shape.
 
@@ -42,11 +60,19 @@ At the top of **Layout Info**, **Nodes** includes inputs and fanouts. **Gates** 
 
 Open [c432.v](benchmarks/ISCAS85/c432.v) in **FCN** and choose **Place & Route → Combinational → 2DDWave-LGD Large**. This mode plans row and column order and assigns ports before routing. All primary inputs start on the same clock wave. The parser accepts scalar combinational netlists with up to 8,255 nodes, including inputs and fanouts.
 
-After routing, clock and QCA mapping checks pass, iFCN opens the layout and saves an `.ifcn` file and JSON report under `<circuit>_large_2ddwave`. In **Layout Info**, zero **Repeat crossings** means that routes from the same pair of sources cross at most once. **Cross** gives the total number of crossings. The workflow does not run physical simulation.
+iFCN opens the initial layout once the route, clock and QCA mapping checks pass. You can keep it or choose **Area first**, **Crossings first** or **Balanced** in **Layout Info** and click **Optimize**. The search runs in the background. The comparison shows initial and current values for area in clock tiles and the total number of crossings. If the sidebar is hidden, use **Place & Route → Optimization goal**.
+
+After choosing an objective, select **Auto**, **CPU** or **GPU** under **Candidate evaluation**. Auto tries CUDA for at least 256 parsed nodes and falls back to CPU when CUDA is unavailable. Selecting GPU explicitly requires a working [CUDA helper](src/layout/backend/README.md#optional-cuda-refinement). An unavailable device leaves the current layout in place.
+
+GPU mode extends the CPU search by packing additional node orders and port assignments in parallel. iFCN shows the actual device and GPU trial count. Hover over the comparison to see the GPU model and whether refinement improved the selected objective. The extra search can increase elapsed time. Initial placement, rule checks and cell mapping run on the CPU.
+
+**Balanced** starts with the **CPU Area first** layout and searches for fewer crossings within an area limit. The default allowance is 0%. For example, if Area first uses 10,000 tiles, a 5% allowance permits up to 10,500 tiles. You can select any whole percentage from 0 to 100. Balanced computes its own reference area, so you can run it directly. Each objective selects among the layouts found during search and may return the same layout as another objective.
+
+The initial layout and each combination of objective, requested device and allowance have separate .ifcn files and JSON reports under `<circuit>_large_2ddwave`. To open an existing result without repeating the search, select it in the same session and click **Show**. Rerun placement and routing after editing the design. Physical simulation is separate.
 
 The 8,201-node example on the start page is the [EPFL bar circuit](benchmarks/EPFL/bar.v). Layouts with more than 500,000 cells open in a zoomable gate preview by default.
 
-For smaller circuits, **2DDWave-LGD** compacts rows and columns while keeping inputs synchronized. Choose **2DDWave-LGD Large** to prevent repeat crossings between the same two sources. The two methods save results separately. You can still open archived **LGD Max** files. If **Input sync** reads **Misaligned**, use the layout for geometry inspection only.
+For smaller circuits, **2DDWave-LGD** compacts rows and columns while keeping inputs synchronized. The two methods save results separately. You can still open archived **LGD Max** files. If **Input sync** reads **Misaligned**, use the layout for geometry inspection only.
 
 ## Try XOR2
 
@@ -105,6 +131,21 @@ Please cite the papers by Ardesi et al. for the [SCERPA algorithm](https://doi.o
 
 **Programmable switch**  Open **MolFCN → 2×2 Switch**. Use **Simulation → Digital Verification…** to try straight-through, swap or broadcast routing. Choose **Use These Vectors** to apply the configuration to the molecular simulation. Both outputs arrive eight cycles later. Digital verification runs without external model data.
 
+**32-lane molecular FPGA**  Choose **MolFCN → 32-lane FPGA** on the start page or select the 32-lane array in the FPGA dropdown on the SIM(7) toolbar. The array opens in a new tab with 12 presets in the inspector. In **Logic Design**, click a LUT to edit its truth table and drag an output pin to an input in the next bank. For a two-input gate, connect A0 and A1 to the same signal and B to the other signal. Click PI labels to toggle inputs and read static values at PO.
+
+**Optional 16-lane array**  Set `IFCN_MOLFCN_ROOT` to the MolFCN project directory containing `fpga_fabric/interactive_view.py`. Use `IFCN_FABRIC_PYTHON` to select a Python interpreter with the project's dependencies installed. Local development builds also look in the neighboring `../molfcn` directory. When the external tools are unavailable, the main FPGA button opens the built-in 32-lane editor.
+
+In **SIM(7) Layout**, double-click a block to focus it. Zoom in and right-click a pad to change its value. Save as `.molfcn` to keep the 1,216 configuration bits and the input word. Export `.hex` for configuration alone or QLL for the fixed geometry. Array verification is digital. Full-array DB17 simulation is unavailable.
+
+| FPGA tool | Use |
+|---|---|
+| **Compile Verilog…** | Map [scalar combinational logic](benchmarks/fontes18/c17.v) to Array32. The compiler checks outputs at cycle `k + 5288` for every input combination up to 16 inputs, then samples 4,096 frames for larger designs. Check pin assignments under **Port Map…**. |
+| **Tools → Mapping Strategy** | Choose fixed order, legal placement search or crossing reduction. Install Yosys with ABC to enable the paper’s synthesis flow. |
+| **Tools → Plan Multipass Execution…** | Partition a new circuit, check site assignments and host I/O, and estimate traffic. This produces a schedule only. |
+| **Array Experiments…** | Compare delay matching for 12 presets or replay 20 single-pass and 9 multipass designs on the 2,048-lane model. Adjust batch size to compare payloads. **Remap baseline** reroutes a saved single-pass design. **Copy Markdown** copies the experiment table. |
+
+Canceling or failing compilation preserves the current design. **View → Show Unused Connections** reveals paths unused by named outputs. The experiments replay archived configurations against reference logic without a board.
+
 **Automatic routing**  Choose a built-in circuit or a [small single-module combinational design with scalar signals](benchmarks/TOY/xor2_demo.v) under **Tools → Place & Route…**. The router checks ports, cycle alignment and the truth table before replacing the layout. Use Undo to restore your design. Run molecular simulation separately to inspect waveforms.
 
 Desktop packages include the SIM(7) router. For source builds, run `python -m pip install "ortools>=9.12,<10"` with Python 3.10 or newer and launch iFCN from that environment. You can also set `IFCN_MOLECULAR_PYTHON` to the interpreter path.
@@ -136,7 +177,7 @@ For 2DDWave-LGD or 2DDWave-LGD Large, follow the [backend guide](src/layout/back
 
 ## References
 
-Open **Help → Research Timeline…** to browse authors and contributions from newest to oldest, follow source links and copy citations or BibTeX.
+Open **Help → Research Timeline…** to browse papers by workspace. **QCA** includes iFCN placement, routing and cell mapping. **Molecular FCN** covers SCERPA and the DB17 model. Each tab lists papers by first publication date, newest first. Copy a citation or BibTeX entry, open the article or follow the available source links.
 
 | Method | Publication | DOI |
 | --- | --- | --- |

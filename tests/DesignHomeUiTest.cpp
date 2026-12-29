@@ -1,6 +1,7 @@
 #include "ui/UiScale.h"
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "ui/molecular/Array32Editor.h"
 #include "ui/molecular/MolecularEditor.h"
 
 #include <QAction>
@@ -111,7 +112,7 @@ void checkPreferences(TabbedMainWindow &host, QMainWindow *editor, const QString
         } else {
             auto *option = dialog->findChild<QCheckBox *>("show_" + panel);
             check(option && option->isChecked(), "Missing or unexpectedly hidden editor panel");
-            if (panel == "molecularInspector")
+            if (panel == "molecularInspector" || panel == "array32Inspector")
                 check(checks.size() == 1, "Unrelated workspace panels in Preferences");
             if (panel == "molecularInspector") {
                 option->setChecked(false);
@@ -130,6 +131,8 @@ void checkPreferences(TabbedMainWindow &host, QMainWindow *editor, const QString
 void checkLiveLanguage(TabbedMainWindow &host, QMainWindow *home, MolecularEditor *mol)
 {
     auto *tabs = host.findChild<QTabBar *>("editorTabs");
+    auto *chatSend = host.findChild<QPushButton *>("chatSend");
+    check(chatSend && !chatSend->isVisible(), "FCN chat leaked onto home");
     auto *start = mol->findChild<QAction *>("showDesignHome");
     auto *adaptive = mol->findChild<QAction *>("molecularAdaptiveSimulation");
     auto *simulation = mol->findChild<QAction *>("molecularSimulation");
@@ -160,6 +163,9 @@ void checkLiveLanguage(TabbedMainWindow &host, QMainWindow *home, MolecularEdito
             check(tabs->tabText(0) == (zh ? "首页" : "Start") && start->text() == (zh ? "首页" : "Start Page"),
                   "Two different translations did not round-trip");
             check(tabs->tabText(1) == (zh ? "未命名 · FCN" : "Untitled · FCN"), "Stale FCN tab");
+            check(tabs->tabText(3) == (zh ? "未命名 · MolFCN FPGA" : "Untitled · MolFCN FPGA"), "Stale FPGA tab");
+            check(chatSend->text() == (zh ? "发送" : "Send") && !chatSend->isVisible(),
+                  "Inactive ChatFCN panel did not follow the current language");
             check(adaptive->iconText() == "PULSE" &&
                       adaptive->text() == (zh ? "PULSE 仿真…" : "PULSE Simulation…"),
                   "Stale PULSE action");
@@ -192,6 +198,11 @@ void checkSizes(TabbedMainWindow &host, QWidget *home)
         check(host.size() == size, "The home page imposed a larger minimum window size.");
         auto *fcn = button(home, "homeFCN");
         auto *mol = button(home, "homeMolFCN");
+        const auto pixels = UiScale::workspaceFont(UiScale::workspacePercent(home->size())).pixelSize();
+        check(fcn->font().pixelSize() == pixels && mol->font().pixelSize() == pixels,
+              "Home buttons did not follow the workspace font.");
+        for (auto *summary : home->findChildren<QLabel *>("familySummary"))
+            check(summary->font().pixelSize() == pixels, "Home description font does not match its buttons.");
         const QRect first(fcn->mapTo(home, {}), fcn->size());
         const QRect second(mol->mapTo(home, {}), mol->size());
         check(!first.intersects(second), "FCN and MolFCN entry points overlap.");
@@ -240,6 +251,8 @@ int main(int argc, char **argv)
         settle();
         check(tabs->count() == count && tabs->currentIndex() == 0 && pages->currentWidget() == home,
               "Home duplicated or lost its original tab.");
+        check(host.menuBar()->font().pixelSize() == tabs->font().pixelSize() - 1,
+              "Home menu font was not restored.");
     };
     const auto launch = [&](const char *name) {
         const int before = tabs->count();
@@ -247,6 +260,8 @@ int main(int argc, char **argv)
         settle();
         check(tabs->count() == before + 1 && pages->currentWidget() != home && !home->isVisible(),
               "A home button did not open its own document.");
+        check(host.menuBar()->font().pixelSize() == tabs->font().pixelSize(),
+              "Home menu font carried over to an editor.");
         return pages->currentWidget();
     };
     const auto returnHome = [&] {
@@ -272,11 +287,17 @@ int main(int argc, char **argv)
     settle();
     auto *detached = panel->window();
     check(detached != &host && detached->isVisible(), "Could not detach the inspector");
+    auto *chat = fcn->findChild<QAction *>("panel_chatfcn");
+    check(chat, "Missing ChatFCN action");
+    chat->trigger();
+    settle();
+    auto *sidebar = fcn->findChild<QWidget *>("chatFcnDock");
+    check(sidebar && sidebar->isVisible(), "ChatFCN could not open with a detached inspector");
     returnHome();
-    check(!detached->isVisible() && !fcn->isVisible(), "QCA controls leaked onto home");
+    check(!detached->isVisible() && !sidebar->isVisible() && !fcn->isVisible(), "QCA controls leaked onto home");
     tabs->setCurrentIndex(1);
     settle();
-    check(detached->isVisible(), "FCN inspector not restored on its own tab");
+    check(detached->isVisible() && sidebar->isVisible(), "FCN panels not restored on their own tab");
     returnHome();
     auto *manual = qobject_cast<MainWindow *>(launch("homeManual"));
     check(manual && !manual->findChild<QWidget *>("startPanel")->isVisible(),
@@ -312,6 +333,11 @@ int main(int argc, char **argv)
     check(inspector && !inspector->isChecked(), "Molecular inspector preference was lost on reopen");
     returnHome();
 
+    auto *array = qobject_cast<Array32Editor *>(launch("homeArray32"));
+    check(array, "FPGA did not open the Array32 editor.");
+    checkFileCommands(host, array);
+    checkPreferences(host, array, "array32Inspector");
+    returnHome();
     checkLiveLanguage(host, home, reopened);
     checkPreferences(host, home);
     auto *example = qobject_cast<MolecularEditor *>(launch("homeSwitch"));

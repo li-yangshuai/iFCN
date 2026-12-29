@@ -20,6 +20,28 @@ class ScalarLogicTests(unittest.TestCase):
             self.assertEqual(evaluate(expression_tree("(a | b) & ~c"), signals), (a | b) & (1 - c))
             self.assertEqual(evaluate(expression_tree("a ^ b & c"), signals), a ^ (b & c))
 
+    def test_xnor_precedence_and_token_boundaries(self):
+        # Preserve the distinction between XNOR and XOR with an inverted operand.
+        for expression, expected in (
+            ("a ^~ b & c", "11100001"),
+            ("a~^b&c", "11100001"),
+            ("a ^ ~b & c", "01001011"),
+            ("a ^/*gap*/~b & c", "01001011"),
+            ("a ^\n ~b & c", "01001011"),
+            ("(a ^~ b) & c", "01000001"),
+        ):
+            with self.subTest(expression=expression):
+                source = f"module t(input a,b,c,output y); assign y={expression}; endmodule"
+                rows = [[int(bit)] for bit in expected]
+                self.assertEqual(source_analysis(source.encode(), 3)["truth_table"], rows)
+                normalized, _ = normalize_verilog(source)
+                self.assertEqual(analyze(normalized.encode())["truth_table"], rows)
+        self.assertEqual(expression_tree("a ~^ b ^ c | d"),
+                         expression_tree("((~(a ^ b)) ^ c) | d"))
+        for expr in ("^~a", "a ^~", "a ~^ & b"):
+            with self.subTest(expression=expr), self.assertRaises(ValueError):
+                expression_tree(expr)
+
     def test_assignment_order_does_not_change_semantics(self):
         data = b"module top(a,b,y); input a,b; output y; wire n; assign y=~n; assign n=a & b; endmodule"
         self.assertEqual(analyze(data)["truth_table"], [[1], [1], [1], [0]])

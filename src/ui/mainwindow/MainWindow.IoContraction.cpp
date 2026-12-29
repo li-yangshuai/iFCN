@@ -93,6 +93,7 @@ void MainWindow::clearIoContractionPreviewState()
     ioContractionOriginalWasFast = false;
     ioContractionOriginalDirty = false;
     ioContractionOriginalFilePath.clear();
+    ioContractionOriginalDigest.clear();
     ioContractionOriginalFastCells.clear();
     ioContractionOriginalClockRegions.clear();
     ioContractionOriginalSnapshot = DesignSnapshot();
@@ -127,6 +128,8 @@ bool MainWindow::contractCurrentCellLevelIo()
     QVector<QVector<CellLevelIoCell>> cellsByLayer;
     const bool fastLayout = scene->hasFastRender();
     DesignSnapshot regularSnapshot;
+    QVector<const SnapshotCell *> sources;
+    QVector<const QCADScene::FastCellRecord *> fastSources;
     QVector<QPoint> regionCenters;
 
     if (fastLayout) {
@@ -136,7 +139,8 @@ bool MainWindow::contractCurrentCellLevelIo()
             cellsByLayer[layer].reserve(fastCells[layer].size());
             for (const QCADScene::FastCellRecord &cell : fastCells[layer]) {
                 cellsByLayer[layer].push_back({cell.x, cell.y, layer, cell.phase,
-                                               cell.type, cell.name});
+                                               cell.type, cell.name, cell.details ? fastSources.size() : -1});
+                if (cell.details) fastSources.push_back(&cell);
             }
         }
         regionCenters = clockCenters(scene->clockRegions());
@@ -146,8 +150,9 @@ bool MainWindow::contractCurrentCellLevelIo()
         for (int layer = 0; layer < regularSnapshot.cellsByLayer.size(); ++layer) {
             cellsByLayer[layer].reserve(regularSnapshot.cellsByLayer[layer].size());
             for (const SnapshotCell &cell : regularSnapshot.cellsByLayer[layer]) {
-                cellsByLayer[layer].push_back({cell.x, cell.y, layer, cell.phase,
-                                               cell.type, cell.name});
+                cellsByLayer[layer].push_back({qRound(cell.x), qRound(cell.y), layer, cell.phase,
+                                               cell.type, cell.name, sources.size()});
+                sources.push_back(&cell);
             }
         }
         regionCenters = clockCenters(regularSnapshot.clockRegions);
@@ -166,6 +171,7 @@ bool MainWindow::contractCurrentCellLevelIo()
     ioContractionOriginalWasFast = fastLayout;
     ioContractionOriginalDirty = isWindowModified();
     ioContractionOriginalFilePath = curFile;
+    ioContractionOriginalDigest = layoutFileDigest;
     ioContractionOriginalClockRegions = scene->clockRegions();
     if (fastLayout) {
         ioContractionOriginalFastCells = scene->fastCellsByLayer();
@@ -193,6 +199,9 @@ bool MainWindow::contractCurrentCellLevelIo()
                 record.phase = cell.phase;
                 record.type = cell.type;
                 record.name = cell.name;
+                const auto *source = fastSources.value(cell.sourceIndex, nullptr);
+                if (source && source->type == cell.type)
+                    record.details = source->details;
                 fastCells[layer].push_back(std::move(record));
             }
         }
@@ -201,10 +210,11 @@ bool MainWindow::contractCurrentCellLevelIo()
             scene->replaceFastClockRegions(optimizedClockRegions);
         }
     } else {
-        regularSnapshot.cellsByLayer.resize(cellsByLayer.size());
+        // Build separate layers so the source records stay valid throughout
+        // compaction, including when a route migrates to a lower layer.
+        QVector<QVector<SnapshotCell>> optimized(cellsByLayer.size());
         for (int layer = 0; layer < cellsByLayer.size(); ++layer) {
-            auto &snapshotLayer = regularSnapshot.cellsByLayer[layer];
-            snapshotLayer.clear();
+            auto &snapshotLayer = optimized[layer];
             snapshotLayer.reserve(cellsByLayer[layer].size());
             for (const CellLevelIoCell &cell : cellsByLayer[layer]) {
                 SnapshotCell snapshotCell;
@@ -214,9 +224,16 @@ bool MainWindow::contractCurrentCellLevelIo()
                 snapshotCell.phase = cell.phase;
                 snapshotCell.type = cell.type;
                 snapshotCell.name = cell.name;
+                if (const auto *source = sources.value(cell.sourceIndex, nullptr)) {
+                    snapshotCell.x += source->x - qRound(source->x);
+                    snapshotCell.y += source->y - qRound(source->y);
+                    if (source->type == cell.type)
+                        snapshotCell.importedCell = source->importedCell;
+                }
                 snapshotLayer.push_back(std::move(snapshotCell));
             }
         }
+        regularSnapshot.cellsByLayer = std::move(optimized);
         if (!optimizedClockRegions.isEmpty()) {
             regularSnapshot.clockRegions = optimizedClockRegions;
         }
@@ -300,7 +317,9 @@ void MainWindow::restoreOriginalLayoutBeforeIoContraction()
     setInputNames(inputNames);
 
     ioContractionPreviewActive = false;
+    layoutFileDigest = ioContractionOriginalDigest;
     setCurrentFile(originalFilePath);
+    emit savedname(originalFilePath);
     if (!originalDirty) analysisDesignChanged();
     setDirty(originalDirty);
     resetUndoHistory();

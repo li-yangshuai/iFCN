@@ -74,8 +74,8 @@ QString description(LayoutMethod method)
         return QObject::tr("Choose Layered Graph Drawing for 2DDWave circuits that require aligned inputs. "
                            "It places gates in layers, routes right and down, then removes spare rows and columns.");
     case LayoutMethod::Large2DDWave:
-        return QObject::tr("Plan the row and column order and assign ports before routing. "
-                           "All inputs start together. Routes from each pair of sources may cross at most once.");
+        return QObject::tr("Build an initial layout with aligned inputs. "
+                           "Then choose area, crossings or a balance of both in Layout Info.");
     case LayoutMethod::Heuristic:
         return QObject::tr("A genetic algorithm places gates on the selected clock grid. A* routes the connections.");
     case LayoutMethod::MultiAgent:
@@ -854,8 +854,7 @@ QWidget *LayoutDialog::fixedClockOptions()
               settings.generateLatex);
     addExport(tr("Intermediate layouts (TeX)"), tr("Save TeX snapshots to compare the stages of placement and routing."),
               settings.generateStageSnapshots);
-    largeResultHint = new QLabel(tr("After validation, iFCN saves the .ifcn layout and a JSON summary. "
-                                    "Layout Info lists both total and repeat crossings. "
+    largeResultHint = new QLabel(tr("Each result has its own .ifcn file and JSON summary. "
                                     "Very large layouts open in gate preview only."), page);
     largeResultHint->setObjectName("largeResultHint");
     largeResultHint->setWordWrap(true);

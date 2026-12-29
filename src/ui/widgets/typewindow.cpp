@@ -115,6 +115,13 @@ public:
 };
 }
 
+Typewindow::~Typewindow()
+{
+    // The child model's undo stack emits cleanChanged on destruction, after
+    // the strings used by updateTitle() would already have been released.
+    model->history()->disconnect(this);
+}
+
 Typewindow::Typewindow(QWidget *parent, const QVector<QString> &names)
     : QMainWindow(parent, Qt::Window), model(new VectorModel(this)), table(new QTableView),
       engine(new QComboBox), run(new QPushButton(tr("Run Simulation"))),

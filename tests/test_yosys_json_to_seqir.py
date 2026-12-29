@@ -123,6 +123,37 @@ def _simple_gate_document() -> dict[str, Any]:
 
 
 class YosysJsonToSeqirTest(unittest.TestCase):
+    def test_preserve_declared_bus_indices_and_register_initial_values(self) -> None:
+        for upto, offset, indices in [(1, 0, [2, 1, 0]), (1, 2, [4, 3, 2]),
+                                      (0, 5, [5, 6, 7]), (0, -2, [-2, -1, 0])]:
+            with self.subTest(upto=upto, offset=offset):
+                bus = {"upto": upto, "offset": offset}
+                module = {
+                    "ports": {
+                        "clk": {"direction": "input", "bits": [2]},
+                        "d": {"direction": "input", "bits": [3, 4, 5], **bus},
+                        "q": {"direction": "output", "bits": [6, 7, 8], **bus},
+                    },
+                    "netnames": {"alias": {"bits": [6, 7, 8], "attributes": {"init": "10x"}}},
+                    "cells": {"ff": {"type": "$dff", "parameters": {"CLK_POLARITY": "1"},
+                                     "connections": {"CLK": [2], "D": [3, 4, 5], "Q": [6, 7, 8]}}},
+                }
+                seqir = importer.import_yosys_json({"modules": {"m": module}})
+                self.assertEqual([r["init"] for r in seqir["registers"]], ["unknown", "0", "1"])
+                manifest = importer.build_legacy_cut_artifacts(seqir).state_manifest
+                self.assertEqual([(p["signal"], p["bit"]) for p in manifest["cut_dag"]["primary_inputs"]],
+                                 [(f"d[{i}]", i) for i in indices])
+                self.assertEqual([(b["q_signal"], b["init"]) for b in manifest["state_boundaries"]],
+                                 list(zip([f"q[{i}]" for i in indices], ["unknown", "0", "1"])))
+
+    def test_conflicting_init_attributes_on_aliases_are_rejected(self) -> None:
+        doc = _simple_gate_document()
+        nets = doc["modules"]["gate_chain"]["netnames"]
+        nets["q"]["attributes"] = {"init": "0"}
+        nets["q_alias"] = {"bits": [6], "attributes": {"init": "1"}}
+        with self.assertRaisesRegex(importer.SeqirImportError, "conflicting init"):
+            importer.import_yosys_json(doc)
+
     def test_toggle_ff_cuts_state_and_lowers_synchronous_reset(self) -> None:
         result = importer.import_yosys_json(_load_fixture())
 

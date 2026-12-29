@@ -19,6 +19,7 @@ endif()
 foreach(IFCN_RUNTIME_TOOL IN ITEMS
         ifcn_mapping_metrics
         ifcn_large_2ddwave
+        ifcn_large_2ddwave_cuda
         ifcn_combinational_pnr
         ifcn_sequential_pnr
         ifcn_paper_cyclic_pnr
@@ -49,11 +50,13 @@ if(IFCN_BUILD_LAYOUT_BINDINGS)
         PATTERN "tests" EXCLUDE)
     install(FILES "${PROJECT_SOURCE_DIR}/src/layout/backend/requirements.txt"
         DESTINATION src/layout/backend)
-    install(FILES "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/logic.py"
-        "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/layout_validation.py"
-        "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/__init__.py"
-        DESTINATION src/layout/python/ifcn)
 endif()
+
+# Optional local ChatFCN analyses use only the Python standard library.
+foreach(module IN ITEMS __init__ frontend logic layout_validation verify_logic chatfcn chatfcn_waveform)
+    install(FILES "${PROJECT_SOURCE_DIR}/src/layout/python/ifcn/${module}.py"
+            DESTINATION src/layout/python/ifcn)
+endforeach()
 
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/doc/"
     DESTINATION doc FILES_MATCHING PATTERN "*.png" PATTERN "*.md" PATTERN "*.molfcn")

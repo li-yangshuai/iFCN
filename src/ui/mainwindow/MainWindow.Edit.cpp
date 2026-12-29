@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <limits>
 #include <tuple>
+#include <utility>
 
 namespace {
 using Cell = QCADScene::FastCellRecord;
@@ -32,12 +33,6 @@ bool canPasteCells(LayerComboBox *layers)
                               [](int value, const Cell &cell) { return value < cell.layer; });
     }
     return true;
-}
-
-Cell cellRecord(const QCADCellItem &item)
-{
-    return {qRound(item.pos().x()), qRound(item.pos().y()), qRound(item.zValue()),
-            simon::timezone(item), item.getCellType(), QString::fromStdString(simon::name(item))};
 }
 }
 
@@ -69,6 +64,10 @@ void MainWindow::connectEditActions()
 {
     // A menu or toolbar click should act on the editor the user came from.
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *next) {
+        if (next && chatDock && chatDock->isAncestorOf(next)) {
+            updateEditActions();
+            return;
+        }
         if (!next || !isAncestorOf(next) || qobject_cast<QMenu *>(next)
             || qobject_cast<QToolButton *>(next)) return;
         sourceEditTarget = next == verilogSourceEditor || verilogSourceEditor->isAncestorOf(next);
@@ -94,6 +93,13 @@ bool MainWindow::editingSource() const
 void MainWindow::updateEditActions()
 {
     if (isBatchUpdating || restoringSnapshot) return;
+    // The chat inputs have their own native text actions and undo stacks.
+    auto *focus = QApplication::focusWidget();
+    if (focus && chatDock && chatDock->isAncestorOf(focus)) {
+        for (auto *action : {cutAction, copyAction, pasteAction, deleteAction, undoAction, redoAction})
+            action->setEnabled(false);
+        return;
+    }
     const bool source = editingSource();
     const bool writable = source ? !verilogSourceEditor->isReadOnly() : !isGatePreview();
     const auto cursor = verilogSourceEditor->textCursor();
@@ -157,7 +163,7 @@ bool MainWindow::copySelectedCells()
     const auto selection = scene->selectedItems();
     for (auto *item : selection) {
         if (const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item))
-            cells.append(cellRecord(*cell));
+            cells.append(Cell::fromItem(*cell, cell->pos(), qRound(cell->zValue())));
     }
     if (cells.isEmpty()) return false;
     std::sort(cells.begin(), cells.end(), [](const Cell &a, const Cell &b) {
@@ -245,6 +251,17 @@ void MainWindow::slotPasteItems()
     if (!scene->usesFastCells()) {
         for (int i = 0; i < layers.size(); ++i)
             for (auto *item : layers[i]) occupied[i].insert(packSceneCoord(qRound(item->x()), qRound(item->y())));
+    } else {
+        // A translation cannot separate two centers that share a mapped grid
+        // site. Reject the group before changing the scene or its selection.
+        for (int i = 1; i < cellClipboard.size(); ++i) {
+            const auto &a = cellClipboard.at(i - 1);
+            const auto &b = cellClipboard.at(i);
+            if (a.layer == b.layer && a.x == b.x && a.y == b.y) {
+                printToStatusBar(tr("Cannot paste cells that share a grid position in a mapped layout."));
+                return;
+            }
+        }
     }
     // Keep complete tiles aligned. A selection of individual cells still
     // pastes at the nearest free cell pitch.
@@ -268,7 +285,7 @@ void MainWindow::slotPasteItems()
         for (auto it = tileClipboard.cbegin(); !collision && it != tileClipboard.cend(); ++it) {
             const auto &[layer, x, y] = it.key();
             const QPoint center(x + offset, y + offset);
-            scene->visitTileCells(QRectF(center, QSizeF(1, 1)), [&](const Cell &cell) {
+            scene->visitTileCells(QRectF(center, QSizeF(1, 1)), [&](const QCADScene::FastCellRecord &cell) {
                 if (cell.layer == layer + shift) collision = true;
             });
         }
@@ -280,22 +297,27 @@ void MainWindow::slotPasteItems()
     ensureLayerExists(cellClipboard.last().layer + shift);
     for (const auto &cell : cellClipboard)
         scene->forgetTileAt(cell.layer + shift, QPoint(cell.x + offset, cell.y + offset));
-    if (scene->usesFastCells()) {
-        const auto &cells = scene->fastCellsByLayer();
-        const int first = active < cells.size() ? cells.at(active).size() : 0;
-        for (const auto &cell : cellClipboard)
-            scene->addFastCell(cell.x + offset, cell.y + offset, cell.layer + shift, cell.phase, cell.type, cell.name);
+    const bool fast = scene->usesFastCells();
+    const auto &cells = scene->fastCellsByLayer();
+    const int first = active < cells.size() ? cells.at(active).size() : 0;
+    {
+        const QSignalBlocker selection(scene);
+        for (auto cell : std::as_const(cellClipboard)) {
+            cell.x += offset;
+            cell.y += offset;
+            cell.layer += shift;
+            if (fast) {
+                scene->addFastCell(cell);
+            } else {
+                auto *item = cell.createItem();
+                addCellToScene(item, cell.layer);
+                item->setSelected(true);
+            }
+        }
+    }
+    if (fast) {
         scene->finalizeFastRenderBuild();
         scene->selectFastCells(active, first);
-    } else {
-        const QSignalBlocker selection(scene);
-        for (const auto &cell : cellClipboard) {
-            const int layer = cell.layer + shift;
-            auto *item = new QCADCellItem(cell.x + offset, cell.y + offset, layer,
-                                          cell.phase, cell.type, cell.name);
-            addCellToScene(item, layer);
-            item->setSelected(true);
-        }
     }
     scene->transferTiles(tileClipboard, QPoint(offset, offset), shift);
     refreshInputNames();

@@ -37,6 +37,18 @@ if ($LASTEXITCODE -ne 0) { throw 'Packaged Graphviz cannot render a graph' }
 & "$package\runtime\python\bin\python.exe" -c 'import numpy, scipy, scipy.optimize, matplotlib.pyplot, networkx; from lib import iFCN_Lab; print("Bundled Python and native extension imported")'
 if ($LASTEXITCODE -ne 0) { throw 'Bundled classical backend import failed' }
 
+# Use the same isolated interpreter and native tools as the ChatFCN panel.
+$chatDir = Join-Path $evidence ("chatfcn-" + [guid]::NewGuid().ToString('N'))
+$chatRequest = @{ mode = 'run'; lang = 'en'; source = 'module t(input a,b,output y); assign y=a^b; endmodule' }
+$chatRequest | ConvertTo-Json -Compress | & "$package\runtime\python\bin\python.exe" -I -B -X utf8 `
+    "$package\src\layout\python\ifcn\chatfcn.py" --build-dir "$package\bin" --output-dir $chatDir
+if ($LASTEXITCODE -ne 0) { throw 'Bundled ChatFCN physical experiment failed' }
+$chatReport = Get-Content -Raw -Encoding utf8 -LiteralPath "$chatDir\report.json" | ConvertFrom-Json
+if (!$chatReport.ok -or $chatReport.runs[0].status -ne 'passed' -or
+    $chatReport.runs[0].validation.passed_vectors -ne 4) {
+    throw 'Bundled ChatFCN XOR2 failed waveform validation'
+}
+
 $env:IFCN_PULSE_DLL_DIR = "$package\bin"
 Push-Location "$package\src\molecular\pulse"
 try {

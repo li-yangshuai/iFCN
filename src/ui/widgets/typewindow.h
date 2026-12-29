@@ -16,6 +16,7 @@ class Typewindow final : public QMainWindow
     Q_OBJECT
 public:
     explicit Typewindow(QWidget *parent, const QVector<QString> &names);
+    ~Typewindow() override;
     void setInputs(const QVector<QString> &names);
     void setDesignName(const QString &name);
     void setCoherence(bool coherence);

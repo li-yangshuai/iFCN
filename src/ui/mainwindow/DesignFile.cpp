@@ -1,5 +1,6 @@
 #include "DesignFile.h"
 #include "ui/UiScale.h"
+#include <QCryptographicHash>
 #include <QFileDialog>
 #include <QSettings>
 
@@ -16,6 +17,38 @@ bool canOpen(const QFileInfo &file)
            !file.filePath().startsWith(":/") && file.isFile() && file.isReadable();
 }
 } // namespace
+
+// Only needed when the application appends a suffix after the file dialog
+// has already checked the name the user typed.
+bool confirmReplacement(QWidget *parent, const QString &path)
+{
+    return !QFileInfo::exists(path) ||
+        QMessageBox::question(parent, QObject::tr("Save As"),
+                              QObject::tr("Replace the existing file %1?").arg(QDir::toNativeSeparators(path)),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+}
+
+QByteArray fileDigest(const QString &path)
+{
+    QFile file(path);
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    if (path.isEmpty() || !file.open(QIODevice::ReadOnly) || !digest.addData(&file))
+        return {};
+    return digest.result();
+}
+
+bool confirmSave(QWidget *parent, const QString &path, const QByteArray &lastDigest)
+{
+    // A second tab or another program can save within the same timestamp
+    // resolution, even without changing the file size.
+    if (!QFileInfo::exists(path) || (!lastDigest.isEmpty() && fileDigest(path) == lastDigest))
+        return true;
+    return QMessageBox::warning(parent, QObject::tr("File changed"),
+        QObject::tr("%1 has changed on disk. Replace it with this tab's version?\n"
+                    "Choose No to keep both versions and use Save As for your edits.")
+            .arg(QDir::toNativeSeparators(path)),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+}
 
 QStringList recentDesigns()
 {

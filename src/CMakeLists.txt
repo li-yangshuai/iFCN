@@ -40,8 +40,20 @@ endif()
 find_package(Qt5 REQUIRED COMPONENTS Widgets PrintSupport Svg Network)
 find_package(Threads REQUIRED)
 
-qt5_add_resources(SIM7_RCC molecular/sim7.qrc)
-add_library(ifcn_molecular STATIC molecular/MolecularDesign.cpp molecular/MolecularSimulation.cpp ${SIM7_RCC})
+# Ship the very same MolFCN sources with developer builds and frozen packages.
+set(fabric_root "${CMAKE_CURRENT_SOURCE_DIR}/molecular/pnr/fpga_fabric")
+file(GLOB_RECURSE fabric_files CONFIGURE_DEPENDS RELATIVE "${fabric_root}"
+    "${fabric_root}/*.py" "${fabric_root}/experiments/*.json.gz")
+set(fabric_resources "")
+foreach(path IN LISTS fabric_files)
+    string(APPEND fabric_resources "<file alias=\"${path}\">${fabric_root}/${path}</file>\n")
+endforeach()
+configure_file(molecular/fpga_fabric.qrc.in fpga_fabric.qrc @ONLY)
+qt5_add_resources(SIM7_RCC molecular/sim7.qrc molecular/array32.qrc
+    "${CMAKE_CURRENT_BINARY_DIR}/fpga_fabric.qrc")
+add_library(ifcn_molecular STATIC molecular/MolecularDesign.cpp molecular/MolecularSimulation.cpp
+    molecular/Array32.cpp molecular/Array32Logic.cpp molecular/Array32Replay.cpp
+    molecular/Array32Verilog.cpp molecular/Array32Compiler.cpp ${SIM7_RCC})
 target_include_directories(ifcn_molecular PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ifcn_molecular PUBLIC Qt5::Core)
 qt5_add_resources(RES_RCC molecular/pnr.qrc "ui/resources/ui_images/images.qrc"
@@ -49,13 +61,28 @@ qt5_add_resources(RES_RCC molecular/pnr.qrc "ui/resources/ui_images/images.qrc"
                           layout/SequentialLayout.qrc)
 
 add_library(ifcn_ui OBJECT
+    ui/chatfcn/ChatModel.cpp
+    ui/chatfcn/ChatPanel.cpp
+    ui/chatfcn/MolecularReport.cpp
+    ui/chatfcn/Experiment.cpp
     ui/molecular/MolecularPage.cpp
+    ui/molecular/Array32Editor.cpp
+    ui/molecular/Array32Compile.cpp
+    ui/molecular/Array32Plan.cpp
+    ui/molecular/Array32Experiments.cpp
+    ui/molecular/Array32Inspector.cpp
+    ui/molecular/Array32Document.cpp
+    ui/molecular/Array32Canvas.cpp
+    ui/molecular/Array32Schematic.cpp
     ui/molecular/MolecularCanvas.cpp
     ui/molecular/MolecularEditor.cpp
     ui/molecular/ComparisonJob.cpp
     ui/molecular/Db17Model.cpp
     ui/molecular/ComparisonPlot.cpp
     ui/molecular/MolecularComparison.cpp
+    ui/molecular/FabricRouteView.cpp
+    ui/molecular/FabricRouteCanvas.cpp
+    ui/molecular/FabricSchematic.cpp
     ui/molecular/FabricVoltageDialog.cpp
     ui/molecular/MolecularDocument.cpp
     ui/molecular/MolecularAnalysis.cpp
@@ -139,7 +166,7 @@ foreach(tool IN ITEMS ifcn_sequential_pnr ifcn_paper_cyclic_pnr)
     add_dependencies(fcnx_gui ${tool})
 endforeach()
 
-if(IFCN_BUILD_LAYOUT_BINDINGS OR IFCN_BUILD_TOOLS OR IFCN_BUILD_TESTS)
+if(IFCN_BUILD_LAYOUT_BINDINGS OR IFCN_BUILD_TOOLS OR IFCN_BUILD_TESTS OR IFCN_LARGE_CUDA)
     add_executable(ifcn_large_2ddwave layout/large2ddwave/RankOptimizer.cpp)
     # Millions of rank moves are also performed by interactive debug builds.
     if(MSVC)
@@ -147,16 +174,41 @@ if(IFCN_BUILD_LAYOUT_BINDINGS OR IFCN_BUILD_TOOLS OR IFCN_BUILD_TESTS)
     else()
         target_compile_options(ifcn_large_2ddwave PRIVATE -O3)
     endif()
-    add_executable(ifcn_mapping_metrics mapping/ifcn_mapping_metrics.cpp)
-    target_link_libraries(ifcn_mapping_metrics PRIVATE autopr)
+    if(IFCN_LARGE_CUDA)
+        # Keep CUDA optional at runtime. A CPU-only installation and the
+        # original solver remain independent of the CUDA driver and toolkit.
+        add_executable(ifcn_large_2ddwave_cuda
+            layout/large2ddwave/RankOptimizer.cpp
+            layout/large2ddwave/CudaPacking.cu)
+        target_compile_definitions(ifcn_large_2ddwave_cuda PRIVATE IFCN_LARGE_CUDA=1)
+        set_target_properties(ifcn_large_2ddwave_cuda PROPERTIES
+            CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_RUNTIME_LIBRARY Static)
+        target_compile_options(ifcn_large_2ddwave_cuda PRIVATE
+            "$<$<COMPILE_LANGUAGE:CUDA>:-O3>")
+        if(MSVC)
+            target_compile_options(ifcn_large_2ddwave_cuda PRIVATE
+                "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CONFIG:Debug>>>:/O2>")
+        else()
+            target_compile_options(ifcn_large_2ddwave_cuda PRIVATE
+                "$<$<COMPILE_LANGUAGE:CXX>:-O3>")
+        endif()
+        add_dependencies(fcnx_gui ifcn_large_2ddwave_cuda)
+    endif()
+    # The CLI counts millions of physical sites even in an interactive debug
+    # session. Keep its mapper optimized independently of the GUI debug build.
+    add_executable(ifcn_mapping_metrics mapping/ifcn_mapping_metrics.cpp mapping/mapping.cpp)
+    target_include_directories(ifcn_mapping_metrics PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT MSVC)
+        target_compile_options(ifcn_mapping_metrics PRIVATE -O3)
+    endif()
     add_dependencies(fcnx_gui ifcn_mapping_metrics ifcn_large_2ddwave)
 endif()
 
 if(IFCN_BUILD_TOOLS OR IFCN_BUILD_TESTS)
-    # The optional interactive CLI reads its control pipe with POSIX poll().
-    if(NOT WIN32 OR IFCN_BUILD_TESTS)
-        add_executable(ifcn_combinational_pnr layout/ifcn_combinational_pnr.cpp)
-        target_link_libraries(ifcn_combinational_pnr PRIVATE autopr)
+    add_executable(ifcn_combinational_pnr layout/ifcn_combinational_pnr.cpp)
+    target_link_libraries(ifcn_combinational_pnr PRIVATE autopr)
+    if(WIN32)
+        target_compile_definitions(ifcn_combinational_pnr PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
 
     add_executable(ifcn_physical_state_layout layout/ifcn_physical_state_layout.cpp)
@@ -167,4 +219,9 @@ if(IFCN_BUILD_TOOLS OR IFCN_BUILD_TESTS)
 
     add_executable(ifcn_energy_analysis power/ifcn_energy_analysis.cpp)
     target_link_libraries(ifcn_energy_analysis PRIVATE autopr simon)
+endif()
+
+# Physical experiments use the same optional helpers as the research CLI.
+if(TARGET ifcn_combinational_pnr)
+    add_dependencies(fcnx_gui ifcn_combinational_pnr ifcn_energy_analysis ifcn_physical_benchmark)
 endif()

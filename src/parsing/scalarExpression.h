@@ -12,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -31,7 +32,7 @@ inline Expression expressionNode(ExpressionKind kind, std::vector<Expression> op
     return std::make_shared<LogicExpression>(LogicExpression{kind, std::move(signal), std::move(operands)});
 }
 
-// Scalar bitwise Verilog precedence: parentheses/unary ~, &, ^, then |.
+// Scalar bitwise Verilog precedence: parentheses/unary ~, &, ^/^~/~^, then |.
 // Unsupported operators fail instead of silently changing the circuit.
 class LogicExpressionParser {
 public:
@@ -65,7 +66,17 @@ private:
     }
     Expression parseXor() {
         auto left = parseAnd();
-        while (consume('^')) left = expressionNode(ExpressionKind::Xor, {left, parseAnd()});
+        while (true) {
+            skipSpace();
+            // Only adjacent characters form XNOR. "a ^ ~b & c" has a unary
+            // inversion on b, whereas "a ^~ b & c" inverts the whole XOR.
+            const bool xnor = source_.compare(offset_, 2, "^~") == 0 ||
+                              source_.compare(offset_, 2, "~^") == 0;
+            if (xnor) offset_ += 2;
+            else if (!consume('^')) break;
+            left = expressionNode(ExpressionKind::Xor, {left, parseAnd()});
+            if (xnor) left = expressionNode(ExpressionKind::Not, {left});
+        }
         return left;
     }
     Expression parseAnd() {
@@ -95,17 +106,6 @@ private:
     }
 };
 
-inline std::string expressionKey(const Expression& expression)
-{
-    if (expression->kind == ExpressionKind::Signal) return expression->signal;
-    std::vector<std::string> children;
-    for (const auto& child : expression->operands) children.push_back(expressionKey(child));
-    if (expression->kind != ExpressionKind::Not) std::sort(children.begin(), children.end());
-    std::string key = std::to_string(static_cast<int>(expression->kind)) + "(";
-    for (const auto& child : children) key += child + ",";
-    return key + ")";
-}
-
 inline void collectOperands(const Expression& expression, ExpressionKind kind, std::vector<Expression>& terms)
 {
     if (expression->kind == kind) {
@@ -128,11 +128,14 @@ inline Expression recognizeMajority(const Expression& expression)
     if (products.size() != 3) return expression;
     std::map<std::string, Expression> literals;
     std::set<std::pair<std::string, std::string>> pairs;
+    const auto literalKey = [](const Expression& literal) {
+        return literal->kind == ExpressionKind::Not ? "!" + literal->operands[0]->signal : literal->signal;
+    };
     for (const auto& product : products) {
         std::vector<Expression> factors;
         collectOperands(product, ExpressionKind::And, factors);
         if (factors.size() != 2 || !isLiteral(factors[0]) || !isLiteral(factors[1])) return expression;
-        auto a = expressionKey(factors[0]), b = expressionKey(factors[1]);
+        auto a = literalKey(factors[0]), b = literalKey(factors[1]);
         if (a == b) return expression;
         literals[a] = factors[0]; literals[b] = factors[1];
         if (b < a) std::swap(a, b);
@@ -148,20 +151,37 @@ inline Expression recognizeMajority(const Expression& expression)
 
 inline Expression normalizeExpression(const Expression& expression)
 {
-    for (auto& child : expression->operands) child = normalizeExpression(child);
-    if (expression->kind == ExpressionKind::Not && expression->operands[0]->kind == ExpressionKind::Not)
-        return expression->operands[0]->operands[0];
-    if ((expression->kind == ExpressionKind::And || expression->kind == ExpressionKind::Or) &&
-        expressionKey(expression->operands[0]) == expressionKey(expression->operands[1]))
-        return expression->operands[0];
-    if (expression->kind == ExpressionKind::Xor) {
-        const auto& a = expression->operands[0]; const auto& b = expression->operands[1];
-        // XOR = (a | b) & ~(a & b). Shared operands stay shared in the DAG.
-        return normalizeExpression(expressionNode(ExpressionKind::And, {
-            expressionNode(ExpressionKind::Or, {a, b}),
-            expressionNode(ExpressionKind::Not, {expressionNode(ExpressionKind::And, {a, b})})}));
-    }
-    return recognizeMajority(expression);
+    // Intern nodes bottom-up within this assignment. A key only references its
+    // direct children, so using an XOR operand twice never expands its subtree.
+    using Key = std::tuple<ExpressionKind, std::string, std::vector<Expression>>;
+    std::map<Key, Expression> nodes;
+    const auto intern = [&](Expression node) -> Expression {
+        const auto& operands = node->operands;
+        if (node->kind == ExpressionKind::Not && operands[0]->kind == ExpressionKind::Not)
+            return operands[0]->operands[0];
+        if ((node->kind == ExpressionKind::And || node->kind == ExpressionKind::Or) &&
+            operands[0] == operands[1])
+            return operands[0];
+        node = recognizeMajority(node);
+        // Sort only the key for commutative gates. Keep the original fanin
+        // order for deterministic gate emission and placement.
+        auto children = node->operands;
+        std::sort(children.begin(), children.end());
+        return nodes.emplace(Key{node->kind, node->signal, std::move(children)}, node).first->second;
+    };
+    std::function<Expression(const Expression&)> normalize = [&](const Expression& term) {
+        std::vector<Expression> children;
+        for (const auto& child : term->operands) children.push_back(normalize(child));
+        if (term->kind == ExpressionKind::Xor) {
+            // XOR = (a | b) & ~(a & b). Both operands are already normalized.
+            auto sum = intern(expressionNode(ExpressionKind::Or, children));
+            auto product = intern(expressionNode(ExpressionKind::And, std::move(children)));
+            auto inverted = intern(expressionNode(ExpressionKind::Not, {product}));
+            return intern(expressionNode(ExpressionKind::And, {sum, inverted}));
+        }
+        return intern(expressionNode(term->kind, std::move(children), term->signal));
+    };
+    return normalize(expression);
 }
 struct ScalarModule {
     std::string name;
@@ -183,7 +203,7 @@ inline std::string scalarExpressionText(const Expression& expression)
         return "((" + a + "&" + b + ")|(" + a + "&" + c + ")|(" + b + "&" + c + "))";
     }
     const char* token = expression->kind == ExpressionKind::And ? "&" :
-                        expression->kind == ExpressionKind::Or ? "|" : "^";
+                        expression->kind == ExpressionKind::Or ? "|" : " ^ ";
     std::string result = "(";
     for (const auto& operand : expression->operands) {
         if (result.size() > 1) result += token;
@@ -455,7 +475,7 @@ inline void lowerScalarAssignment(const std::string& nodeName, const std::string
                                   OutputBoundaryMode outputBoundaryMode = OutputBoundaryMode::Combinational)
 {
     auto expression = normalizeExpression(LogicExpressionParser(lineString).parse());
-    std::map<std::string, std::string> emitted;
+    std::map<Expression, std::string> emitted;
     unsigned int sequence = 0;
     const auto temporaryName = [&]() {
         std::string name;
@@ -477,8 +497,7 @@ inline void lowerScalarAssignment(const std::string& nodeName, const std::string
             connectAlias(term->signal, preferred);
             return preferred;
         }
-        const auto key = expressionKey(term);
-        const auto found = emitted.find(key);
+        const auto found = emitted.find(term);
         if (found != emitted.end()) {
             if (preferred.empty()) return found->second;
             connectAlias(found->second, preferred);
@@ -493,7 +512,7 @@ inline void lowerScalarAssignment(const std::string& nodeName, const std::string
                 // output identities, including outputs used by later gates.
                 adapter.addNode(preferred, "not");
                 adapter.addEdge(inputs[0], preferred);
-                emitted[key] = preferred;
+                emitted[term] = preferred;
                 return preferred;
             }
             // Stable literal inversion names share one physical NOT across
@@ -501,7 +520,7 @@ inline void lowerScalarAssignment(const std::string& nodeName, const std::string
             const auto name = "~" + inputs[0];
             adapter.addNode(name, "not");
             adapter.addEdge(inputs[0], name);
-            emitted[key] = name;
+            emitted[term] = name;
             if (preferred.empty()) return name;
             connectAlias(name, preferred);
             return preferred;
@@ -522,7 +541,7 @@ inline void lowerScalarAssignment(const std::string& nodeName, const std::string
             adapter.addEdge(inputs[2], carry); adapter.addEdge(aOrB, carry);
             adapter.addNode(name, "or");
             adapter.addEdge(ab, name); adapter.addEdge(carry, name);
-            emitted[key] = name;
+            emitted[term] = name;
             return name;
         }
         if (term->kind == ExpressionKind::And) adapter.addNode(name, "and");
@@ -530,7 +549,7 @@ inline void lowerScalarAssignment(const std::string& nodeName, const std::string
         else if (term->kind == ExpressionKind::Majority) adapter.addNode(name, "maj");
         else throw std::runtime_error("Unsupported lowered scalar expression");
         for (const auto& input : inputs) adapter.addEdge(input, name);
-        emitted[key] = name;
+        emitted[term] = name;
         return name;
     };
     emit(expression, nodeName);

@@ -1,7 +1,7 @@
 """Scalar Boolean expression parsing and exhaustive Verilog truth tables.
 
-Supports scalar continuous assignments with ~, &, ^, |, parentheses, and binary
-constants. This deliberately small oracle is independent of circuit placement,
+Supports scalar continuous assignments with ~, &, ^, ^~, ~^, |, parentheses,
+and binary constants. This small oracle is independent of circuit placement,
 benchmark collections, and physical simulation. Callers must bound the number
 of inputs before requesting an exhaustive truth table.
 """
@@ -95,15 +95,19 @@ def canonicalize_identifiers(source: str) -> tuple[str, dict[str, str]]:
 
 
 def expression_tokens(expr: str) -> list[str]:
-    tokens = re.findall(r"[A-Za-z_]\w*|[~&|^()]|1'b[01]|[01]", expr)
+    # Match XNOR before the single-character operators. A space or comment
+    # between ^ and ~ instead means XOR followed by unary inversion.
+    tokens = re.findall(r"[A-Za-z_]\w*|\^~|~\^|[~&|^()]|1'b[01]|[01]", expr)
     if "".join(tokens) != re.sub(r"\s+", "", expr):
         raise ValueError(f"Unsupported expression: {expr!r}")
     return tokens
 
 
 def expression_tree(expr: str):
+    """Parse scalar Verilog, expressing XNOR in the shared NOT/XOR basis."""
     tokens = expression_tokens(expr)
     position = 0
+    operators = (("|",), ("^", "^~", "~^"), ("&",))
 
     def parse_atom():
         nonlocal position
@@ -119,20 +123,20 @@ def expression_tree(expr: str):
                 raise ValueError(f"Unbalanced expression: {expr!r}")
             position += 1
             return node
-        if token in ("&", "|", "^", ")"):
+        if token in ("&", "|", "^", "^~", "~^", ")"):
             raise ValueError(f"Unexpected token: {token}")
         return ("value", token)
 
     def parse_level(level):
         nonlocal position
-        operators = ("|", "^", "&")
         if level == len(operators):
             return parse_atom()
         node = parse_level(level + 1)
-        while position < len(tokens) and tokens[position] == operators[level]:
+        while position < len(tokens) and tokens[position] in operators[level]:
             op = tokens[position]
             position += 1
-            node = (op, node, parse_level(level + 1))
+            right = parse_level(level + 1)
+            node = ("~", ("^", node, right)) if op in ("^~", "~^") else (op, node, right)
         return node
 
     result = parse_level(0)
@@ -175,6 +179,9 @@ def analyze(data: bytes) -> dict:
     if set(inputs) & set(outputs):
         raise ValueError("Input and output declarations overlap")
     assignments = re.findall(r"\bassign\s+(\w+)\s*=\s*([^;]+);", text)
+    driven_inputs = set(inputs).intersection(name for name, _ in assignments)
+    if driven_inputs:
+        raise ValueError("Cannot drive input ports: " + ", ".join(sorted(driven_inputs)))
     trees = [(name, expression_tree(expr)) for name, expr in assignments]
     if len(trees) != len(set(name for name, _ in trees)):
         raise ValueError("Multiple drivers are unsupported")
@@ -201,7 +208,7 @@ def analyze(data: bytes) -> dict:
         "header_ports": header,
         "header_matches_declarations": set(header) == set(inputs + outputs),
         "assignments": len(assignments),
-        "expression_operators": sum(len(re.findall(r"[~&|^]", expr)) for _, expr in assignments),
+        "expression_operators": sum(len(re.findall(r"\^~|~\^|[~&|^]", expr)) for _, expr in assignments),
         "truth_table": rows,
         "identifier_map": identifier_map,
     }

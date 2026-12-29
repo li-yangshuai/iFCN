@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/molecular">
+        <file>array32/fabric.bin</file>
+    </qresource>
+</RCC>

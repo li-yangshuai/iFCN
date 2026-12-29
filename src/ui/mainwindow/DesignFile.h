@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QTextCodec>
 #include <QUrl>
 #include <optional>
 
@@ -14,6 +15,9 @@ namespace DesignFile {
 void remember(const QString &path);
 QStringList recentDesigns();
 QString chooseDesign(QWidget *parent);
+bool confirmReplacement(QWidget *parent, const QString &path);
+QByteArray fileDigest(const QString &path);
+bool confirmSave(QWidget *parent, const QString &path, const QByteArray &lastDigest);
 
 inline bool isMolecular(const QString &path)
 {
@@ -68,10 +72,12 @@ inline std::optional<QString> readVerilog(QWidget *parent, const QString &fileNa
     if (!opened || file.error() != QFileDevice::NoError) {
         return fail(QObject::tr("Cannot read %1\n%2").arg(path, file.errorString()));
     }
-    if (data.contains('\0')) {
+    // A lossy decode can replace bytes in identifiers and corrupt a later save.
+    QTextCodec::ConverterState state;
+    const QString source = QTextCodec::codecForName("UTF-8")->toUnicode(data.constData(), data.size(), &state);
+    if (data.contains('\0') || state.invalidChars || state.remainingChars) {
         return fail(QObject::tr("Expected a UTF-8 Verilog text file.\n%1").arg(path));
     }
-    const QString source = QString::fromUtf8(data);
     if (source.trimmed().isEmpty()) {
         return fail(QObject::tr("The Verilog file is empty.\n%1").arg(path));
     }

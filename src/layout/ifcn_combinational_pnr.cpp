@@ -24,13 +24,19 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <poll.h>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <poll.h>
 #include <unistd.h>
+#endif
 
 namespace {
 using namespace fcngraph;
@@ -136,7 +142,7 @@ public:
             return finish("output_error_fallback");
         }
         // The caller's model latency counts toward the same search deadline.
-        // poll/read avoids an unbounded getline or unbounded response buffer.
+        // Read only available bytes so a partial reply cannot block the search.
         const double waitSeconds = std::max(0.0, std::min(30.0, context.remainingSeconds));
         const auto deadline = started + std::chrono::duration<double>(waitSeconds);
         std::string response;
@@ -146,6 +152,33 @@ public:
                 disabled = true;
                 return finish("timeout_fallback");
             }
+            char next;
+#ifdef _WIN32
+            // Windows anonymous pipes cannot be passed to poll(). The only
+            // reader is this controller, so a byte seen by PeekNamedPipe
+            // remains available until ReadFile consumes it.
+            const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+            const DWORD kind = GetFileType(input);
+            if (kind == FILE_TYPE_PIPE) {
+                DWORD available = 0;
+                if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr)) {
+                    disabled = true;
+                    return finish(GetLastError() == ERROR_BROKEN_PIPE ? "eof_fallback" : "input_error_fallback");
+                }
+                if (!available) {
+                    Sleep(static_cast<DWORD>(std::min(10.0, std::ceil(remaining * 1000.0))));
+                    continue;
+                }
+            } else if (kind != FILE_TYPE_DISK) {
+                disabled = true;
+                return finish("input_error_fallback");
+            }
+            DWORD count = 0;
+            if (!ReadFile(input, &next, 1, &count, nullptr)) {
+                disabled = true;
+                return finish(GetLastError() == ERROR_BROKEN_PIPE ? "eof_fallback" : "input_error_fallback");
+            }
+#else
             pollfd input{STDIN_FILENO, POLLIN, 0};
             const int ready = ::poll(&input, 1, static_cast<int>(std::ceil(remaining * 1000.0)));
             if (ready < 0 && errno == EINTR) continue;
@@ -157,9 +190,9 @@ public:
                 disabled = true;
                 return finish("input_error_fallback");
             }
-            char next;
             const auto count = ::read(STDIN_FILENO, &next, 1);
             if (count < 0 && errno == EINTR) continue;
+#endif
             if (count <= 0) {
                 disabled = true;
                 return finish(count == 0 ? "eof_fallback" : "input_error_fallback");
@@ -283,24 +316,35 @@ void snapshot(std::ostream& out, Parse& parse, CircuitGraph& graph,
 }
 
 void writeExclusiveSnapshot(const std::filesystem::path& output, const std::string& contents) {
-    const auto temporary = std::filesystem::path(output.string() + ".part");
+    auto temporary = output;
+    temporary += ".part";
+#ifdef _WIN32
+    const int descriptor = ::_wopen(temporary.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                                    _S_IREAD | _S_IWRITE);
+    const auto closeFile = ::_close;
+    const auto writeFile = ::_write;
+#else
     const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+    const auto closeFile = ::close;
+    const auto writeFile = ::write;
+#endif
     if (descriptor < 0)
         throw std::runtime_error("Cannot create candidate snapshot without overwriting: " +
                                  output.string() + ": " + std::strerror(errno));
     std::size_t offset = 0;
     while (offset < contents.size()) {
-        const auto count = ::write(descriptor, contents.data() + offset, contents.size() - offset);
+        const auto size = std::min<std::size_t>(contents.size() - offset, std::numeric_limits<int>::max());
+        const auto count = writeFile(descriptor, contents.data() + offset, size);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) {
             const std::string error = std::strerror(errno);
-            ::close(descriptor);
+            closeFile(descriptor);
             std::filesystem::remove(temporary);
             throw std::runtime_error("Failed writing candidate snapshot: " + error);
         }
         offset += static_cast<std::size_t>(count);
     }
-    if (::close(descriptor) != 0) {
+    if (closeFile(descriptor) != 0) {
         const std::string error = std::strerror(errno);
         std::filesystem::remove(temporary);
         throw std::runtime_error("Failed closing candidate snapshot: " + error);

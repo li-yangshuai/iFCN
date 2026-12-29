@@ -456,6 +456,10 @@ namespace simon {
     GEN_ACCESSING_API(QCADot, spin)
     GEN_ACCESSING_API(QCADot, potential)
 
+    inline constexpr std::array<QCADot, 4> default_dot_offsets() {
+        return {{{4.5, -4.5}, {4.5, 4.5}, {-4.5, 4.5}, {-4.5, -4.5}}};
+    }
+
     struct QCACell {
         std::string name;
         double x = 0.0;
@@ -469,6 +473,7 @@ namespace simon {
         std::array<QCADot, 4> dots;
         std::any extrinsics;
         QCACellMode cellMode = QCACellMode::NORMAL;
+        double dot_diameter = 5.0;
     };
 
     GEN_ACCESSING_API(QCACell, name)

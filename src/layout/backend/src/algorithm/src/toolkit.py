@@ -448,7 +448,13 @@ def generate_gate_level_mapping_file(
                 f.write("#primary output nodes: " + ",".join(map(str, outputs)) + "\n")
         if aligned_cp is not None:
             f.write("#input sync: Aligned\n#input cycle conflicts: 0\n")
-            f.write("#repeat crossings: 0\n#physical output check: not_run\n")
+            objective = getattr(graphDraw, "objective", None)
+            if objective is None:
+                f.write("#repeat crossings: 0\n")
+            else:
+                f.write(f"#objective: {objective}\n")
+                f.write(f"#wire length: {graphDraw.wire_length}\n")
+            f.write("#physical output check: not_run\n")
         elif algorithm_id == "normal_2ddwave" or max_compaction:
             input_conflicts = graphDraw._primary_launch_conflicts()
             f.write(f"#input sync: {'Misaligned' if input_conflicts else 'Aligned'}\n")

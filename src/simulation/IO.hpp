@@ -32,6 +32,7 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <locale>
 #include <filesystem>
 #include <cstdlib>
 #include <cassert>
@@ -137,6 +138,19 @@ namespace x3 = boost::spirit::x3;
         const auto &token = x3::_attr(ctx);
         const char *begin = &*token.begin();
         const char *end = begin + token.size();
+        auto &value = x3::_val(ctx);
+#if defined(_LIBCPP_VERSION)
+        // Apple's libc++ lacks floating-point from_chars. QCA files always
+        // use a decimal point, independent of the user's regional settings.
+        const std::string literal(begin, end);
+        std::istringstream input(literal);
+        input.imbue(std::locale::classic());
+        input >> value;
+        // Some streams silently round an underflowing mantissa to zero.
+        const bool underflow = value == 0.0 &&
+            literal.find_first_of("123456789") < literal.find_first_of("eE");
+        x3::_pass(ctx) = input && input.eof() && std::isfinite(value) && !underflow;
+#else
         if (*begin == '+') {
             ++begin;
             if (begin == end || *begin == '-') {
@@ -144,9 +158,9 @@ namespace x3 = boost::spirit::x3;
                 return;
             }
         }
-        auto &value = x3::_val(ctx);
         const auto result = std::from_chars(begin, end, value);
         x3::_pass(ctx) = result.ec == std::errc{} && result.ptr == end && std::isfinite(value);
+#endif
     };
     auto const QCADecimal_def =
             x3::raw[x3::lexeme[+(x3::digit | x3::char_("+.eE-"))]][parseQCADecimal];

@@ -35,7 +35,7 @@ endif()
 
 # Boost
 set(Boost_USE_MULTITHREADED ON)
-find_package(Boost REQUIRED COMPONENTS filesystem program_options)
+find_package(Boost REQUIRED COMPONENTS filesystem program_options OPTIONAL_COMPONENTS charconv)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(IFCN_GRAPHVIZ REQUIRED IMPORTED_TARGET libgvc libcgraph)
 # Public headers use <graphviz/gvc.h>; pkg-config may advertise the graphviz

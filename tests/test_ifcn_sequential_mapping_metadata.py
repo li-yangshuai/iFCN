@@ -379,6 +379,9 @@ def check_qca_inputs(root: Path, binary: Path, gui: Path, source: Path) -> None:
         "negative_dot_diameter": change(b"diameter", b"-1", dot=True),
         "infinite_dot_charge": change(b"charge", b"inf", dot=True),
         "overflow_dot_potential": change(b"potential", b"1e500", dot=True),
+        "underflow_dot_potential": change(b"potential", b"1e-500", dot=True),
+        "incomplete_exponent": change(b"potential", b"1.5e+", dot=True),
+        "double_sign": change(b"potential", b"++1.0", dot=True),
         "trailing_garbage": raw + b"\ninvalid trailing data\n",
     }
     for name, contents in {

@@ -4,7 +4,7 @@
 
 iFCN is a Qt desktop application for field-coupled nanocircuit design. Choose **FCN** for QCA cells, Verilog placement and routing, simulation and energy analysis. Choose **MolFCN** to design SIM(7) molecular circuits and simulate them with the native DB17 solver or PULSE. Use **File → Start Page** to return at any time. Open **Edit → Preferences…** (`Ctrl+,`) to change the theme, language or interface scale.
 
-The current source tree adds **2DDWave-LGD Large** for large combinational circuits. [Try it with c432](#route-a-large-combinational-circuit).
+**2DDWave-LGD Large** generates an initial layout for large combinational circuits and offers four optimization modes. [Try it with c432](#route-a-large-combinational-circuit).
 
 ## Download and install
 
@@ -28,7 +28,7 @@ Save your work before clicking **Download and Install**. The installed app downl
 
 **Feedback**  Open **Help → Contact Us** to file a [GitHub issue](https://github.com/li-yangshuai/iFCN/issues). Click the [email address](mailto:2023010123@mail.hfut.edu.cn) in the footer to start a draft, or select **Copy email**.
 
-## ChatFCN design assistant (development build)
+## ChatFCN design assistant
 
 In **FCN**, **MolFCN** or **32-lane FPGA**, choose **Tools → ChatFCN** or click the chat icon on the toolbar to toggle the full-height right sidebar. Drag the divider to resize it. Each design tab keeps its own chat and draft when you hide the sidebar. In **Model settings** at the upper right, enter a complete Chat Completions URL, model ID and optional API key. Use HTTPS for remote services. HTTP is available on loopback. All tabs share the active model. Switch models at the lower left of the message box or add a new ID in **Model settings**.
 
@@ -60,17 +60,24 @@ At the top of **Layout Info**, **Nodes** includes inputs and fanouts. **Gates** 
 
 Open [c432.v](benchmarks/ISCAS85/c432.v) in **FCN** and choose **Place & Route → Combinational → 2DDWave-LGD Large**. This mode plans row and column order and assigns ports before routing. All primary inputs start on the same clock wave. The parser accepts scalar combinational netlists with up to 8,255 nodes, including inputs and fanouts.
 
-iFCN opens the initial layout once the route, clock and QCA mapping checks pass. You can keep it or choose **Area first**, **Crossings first** or **Balanced** in **Layout Info** and click **Optimize**. The search runs in the background. The comparison shows initial and current values for area in clock tiles and the total number of crossings. If the sidebar is hidden, use **Place & Route → Optimization goal**.
+iFCN opens the initial layout once the route, clock and QCA mapping checks pass. Keep it or choose a mode in **Layout Info** and click **Optimize** to start a background search. With the sidebar hidden, choose **Place & Route → Optimization goal**.
 
-After choosing an objective, select **Auto**, **CPU** or **GPU** under **Candidate evaluation**. Auto tries CUDA for at least 256 parsed nodes and falls back to CPU when CUDA is unavailable. Selecting GPU explicitly requires a working [CUDA helper](src/layout/backend/README.md#optional-cuda-refinement). An unavailable device leaves the current layout in place.
+| Mode | How it selects a layout |
+| --- | --- |
+| **Crossings first** | Favor fewer crossings, then smaller area. |
+| **Area first** | Favor smaller area, then fewer crossings. |
+| **Balanced** | Reduce crossings within an area limit. By default, iFCN computes the limit from the CPU Area first result. |
+| **High Quality (SA)** | Optimize area, crossings and wire length together with three-stage simulated annealing on the CPU. This can take several minutes. |
 
-GPU mode extends the CPU search by packing additional node orders and port assignments in parallel. iFCN shows the actual device and GPU trial count. Hover over the comparison to see the GPU model and whether refinement improved the selected objective. The extra search can increase elapsed time. Initial placement, rule checks and cell mapping run on the CPU.
+**Balanced** lets you raise the area limit by 0% to 100%. For example, if the CPU Area first layout occupies 10,000 clock tiles, a 5% allowance permits up to 10,500 tiles.
 
-**Balanced** starts with the **CPU Area first** layout and searches for fewer crossings within an area limit. The default allowance is 0%. For example, if Area first uses 10,000 tiles, a 5% allowance permits up to 10,500 tiles. You can select any whole percentage from 0 to 100. Balanced computes its own reference area, so you can run it directly. Each objective selects among the layouts found during search and may return the same layout as another objective.
+For the first three modes, **Candidate evaluation** defaults to **Auto**. For circuits with at least 256 parsed nodes, Auto tries CUDA to evaluate extra candidates in parallel after the CPU search. For smaller circuits or when CUDA is unavailable, Auto selects the CPU. **CPU** skips the extra search. **GPU** reports an error and keeps the current layout if CUDA is unavailable. Initial placement, validation and cell mapping run on the CPU.
 
-The initial layout and each combination of objective, requested device and allowance have separate .ifcn files and JSON reports under `<circuit>_large_2ddwave`. To open an existing result without repeating the search, select it in the same session and click **Show**. Rerun placement and routing after editing the design. Physical simulation is separate.
+Desktop packages omit the Large CUDA solver. To enable **GPU**, [build the solver from source](src/layout/backend/README.md#optional-cuda-refinement) with `-DIFCN_LARGE_CUDA=ON`. The Windows package includes a separate GPU backend for PULSE molecular simulation.
 
-The 8,201-node example on the start page is the [EPFL bar circuit](benchmarks/EPFL/bar.v). Layouts with more than 500,000 cells open in a zoomable gate preview by default.
+The comparison shows the actual device and changes in area and crossings relative to the initial layout. For GPU runs, hover over the comparison to see the GPU model and whether the extra search improved the result. iFCN saves a separate `.ifcn` layout and JSON report for the initial layout and each combination of settings under `<circuit>_large_2ddwave`. To reopen a saved result in the same session, select it and click **Show**. iFCN verifies the result before loading it. Rerun placement and routing after editing the netlist or saving it to a new path. Physical simulation is separate.
+
+The 8,201-node example on the start page is the [EPFL bar circuit](benchmarks/EPFL/bar.v). Layouts with more than 500,000 cells open in a read-only gate preview by default. You can still zoom and switch between layouts.
 
 For smaller circuits, **2DDWave-LGD** compacts rows and columns while keeping inputs synchronized. The two methods save results separately. You can still open archived **LGD Max** files. If **Input sync** reads **Misaligned**, use the layout for geometry inspection only.
 

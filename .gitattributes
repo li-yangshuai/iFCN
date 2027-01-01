@@ -1,5 +1,5 @@
 # Preserve the original line endings of benchmark Verilog sources.
-benchmarks/**/*.v -text
+benchmarks/**/*.v -text whitespace=cr-at-eol
 benchmarks/**/*.sv -text
 
 # Preserve archived circuit files across platforms.

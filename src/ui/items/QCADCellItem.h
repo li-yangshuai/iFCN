@@ -34,6 +34,12 @@ class QCADCellItem : public QGraphicsItem, public QCACell
                      std::shared_ptr<const QCACell> source = {});
         
         QCADCellItem(const QCACell &cell);
+        QCADCellItem(const QCALayer &layer, std::size_t index);
+        // Only deliberate label drags persist. Automatic collision avoidance
+        // is recalculated when a layer is displayed.
+        QPointF labelShift() const { return manualLabelShift; }
+        void setLabelShift(QPointF shift);
+        static QPointF qcaLabelOrigin() { return {0, -20}; }
         //QCADCellItem(const QCADCellItem &cellItem);
         CellType getCellType() const; 
 
@@ -67,6 +73,9 @@ class QCADCellItem : public QGraphicsItem, public QCACell
         // QLabel *nameLabel;
         QString IOName;
         QGraphicsSimpleTextItem* nameLabel;
+
+    private:
+        QPointF manualLabelShift;
 };
 
 QDataStream &operator<<(QDataStream &out, const QCADCellItem &cellItem);

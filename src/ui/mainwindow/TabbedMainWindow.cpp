@@ -22,6 +22,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QStyle>
+#include <QSysInfo>
 #include <QMouseEvent>
 #include <QTabBar>
 #include "ui/UiScale.h"
@@ -38,8 +39,9 @@ void fitMenus(QMenuBar *bar, QMainWindow *editor, int width, int padding)
     // Leave room for the window buttons. The native Qt overflow control
     // can end up underneath them in a very narrow frameless window.
     const int spacing = bar->style()->pixelMetric(QStyle::PM_MenuBarItemSpacing, nullptr, bar);
-    int room = width - bar->cornerWidget(Qt::TopLeftCorner)->width()
-                     - bar->cornerWidget(Qt::TopRightCorner)->width() - 16;
+    int room = width - bar->cornerWidget(Qt::TopLeftCorner)->width() - 16;
+    if (const auto *controls = bar->cornerWidget(Qt::TopRightCorner))
+        room -= controls->width();
     const auto itemWidth = [&](const QString &title) {
         return bar->fontMetrics().size(Qt::TextShowMnemonic, title).width() + 2 * padding + spacing;
     };
@@ -126,7 +128,11 @@ TabbedMainWindow::TabbedMainWindow(InitialPage page, QWidget *parent)
 {
     setWindowTitle(tr("iFCN — FCN and MolFCN"));
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
-    setMenuBar(new WindowMenuBar(this));
+    // With a frameless X11 window, WSLg can include an invisible shadow in
+    // the maximized image but omit it from mouse coordinates. A normal Qt
+    // frame keeps the client origin and the displayed content aligned.
+    if (!WindowMenuBar::needsNativeFrame(QGuiApplication::platformName(), QSysInfo::kernelVersion()))
+        setMenuBar(new WindowMenuBar(this));
 #endif
     auto *logo = new QLabel(menuBar());
     logo->setObjectName("applicationLogo");
@@ -254,7 +260,8 @@ void TabbedMainWindow::updateWindowFont()
         logo->setPixmap(QIcon(":/icons/ifcn-small.png").pixmap(QSize(side, side)));
     }
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
-    static_cast<WindowMenuBar *>(menuBar())->fitControls(height, scale);
+    if (auto *caption = dynamic_cast<WindowMenuBar *>(menuBar()))
+        caption->fitControls(height, scale);
 #endif
     const int vertical = (height - textHeight) / 2;
     const int horizontal = UiScale::px(width() < 540 ? 2 : width() < 700 ? 5 : 10, scale);
@@ -309,6 +316,12 @@ void TabbedMainWindow::closeEvent(QCloseEvent *event)
             event->ignore();
             return;
         }
+    }
+    // A later tab may veto the close. Keep all jobs alive until every
+    // document has accepted it. Hiding to the tray bypasses this handler.
+    for (int index = 0; index < documentTabs->count(); ++index) {
+        if (auto *editor = qobject_cast<MainWindow *>(editorAt(index)))
+            editor->layoutHandler()->cancelLarge2DDWave();
     }
     QMainWindow::closeEvent(event);
 }

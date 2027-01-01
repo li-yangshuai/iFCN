@@ -3,12 +3,13 @@
 //   x y                         (one line per vertex)
 //   source target first_axis    (one line per arc, 0 = right, 1 = down)
 // Without flags, the legacy planner also accepts a trial count and schedules.
-// --objective initial|area|cross|balance reads just the seed and never anneals.
+// The sa objective uses optional schedules to initialize ports, then runs three CPU stages.
 // Optional --area-slack N for balance allows 0..100% growth over the area winner.
 // Output: packed (x,y) rows and a final row of first axes in input arc order.
 #include "RankOptimizer.h"
 #include "LegacySearch.h"
 #include "ObjectiveSearch.h"
+#include "ThreeStageSA.h"
 
 #include <charconv>
 #include <iostream>
@@ -113,8 +114,8 @@ void Optimizer::readSchedules(std::istream &input)
     // also supplies topological orders for the initial track search.
     input >> std::ws;
     if (!input.eof()) {
-        if (objective != Objective::Legacy)
-            throw std::runtime_error("explicit objectives expect a seed without trial schedules");
+        if (objective != Objective::Legacy && objective != Objective::Anneal)
+            throw std::runtime_error("this objective expects a seed without trial schedules");
         int trials;
         if (!(input >> trials) || trials < 1 || trials > 240)
             throw std::runtime_error("invalid number of initial orders");
@@ -167,6 +168,8 @@ void Optimizer::run()
 {
     if (objective == Objective::Legacy)
         optimizeLegacy();
+    else if (objective == Objective::Anneal)
+        optimizeAnnealing();
     else
         optimizeObjective();
 }
@@ -188,7 +191,7 @@ int main(int argc, char **argv)
 
     try {
         Objective mode = Objective::Legacy;
-        constexpr auto usage = "usage: ifcn_large_2ddwave [--objective initial|area|cross|balance "
+        constexpr auto usage = "usage: ifcn_large_2ddwave [--objective initial|cross|area|balance|sa "
                                "[--area-slack 0..100]]";
         std::string name;
         int slack = 0;
@@ -203,6 +206,7 @@ int main(int argc, char **argv)
                 else if (name == "area") mode = Objective::Area;
                 else if (name == "cross") mode = Objective::Cross;
                 else if (name == "balance") mode = Objective::Balance;
+                else if (name == "sa") mode = Objective::Anneal;
                 else throw std::runtime_error(usage);
             } else if (flag == "--area-slack" && !hasSlack) {
                 const auto end = value.data() + value.size();
@@ -217,7 +221,7 @@ int main(int argc, char **argv)
         if (hasSlack && mode != Objective::Balance)
             throw std::runtime_error("--area-slack requires --objective balance");
 #ifdef IFCN_LARGE_CUDA
-        if (mode == Objective::Initial || mode == Objective::Legacy)
+        if (mode == Objective::Initial || mode == Objective::Legacy || mode == Objective::Anneal)
             throw std::runtime_error("CUDA refinement requires area, cross or balance");
 #endif
         Optimizer optimizer(std::cin, mode, slack);

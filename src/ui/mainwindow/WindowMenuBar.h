@@ -4,12 +4,13 @@
 
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && !defined(Q_OS_MACOS)
 class QAbstractButton;
-// The desktop menu doubles as the title bar. macOS keeps its native menu.
+// The desktop menu doubles as the title bar on platforms with custom frames.
 class WindowMenuBar final : public QMenuBar
 {
 public:
     explicit WindowMenuBar(QWidget *host);
     void fitControls(int height, int scale);
+    static bool needsNativeFrame(const QString &platform, const QString &kernel);
     static bool needsMaximizedCorrection(const QRect &client, const QRect &work);
 
 protected:

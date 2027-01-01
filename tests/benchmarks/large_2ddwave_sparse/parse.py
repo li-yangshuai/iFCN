@@ -126,7 +126,6 @@ def prep(row, out):
             peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         )
         write_json(tmp / "audit.json", audit)
-        (tmp / "input.v").unlink()
         tmp.rename(output)
         print(
             "PASS",

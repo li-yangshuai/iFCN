@@ -12,18 +12,7 @@ void Parse::parseVerilog(std::string fileName, bool allowMajority)
     for (const auto& input : module.inputs) insert_input_node(input);
     for (const auto& output : module.outputs) insert_output_node(output);
     vec_wire = module.wires;
-    for (const auto& assignment : module.assignments)
-        parse_logicNode_string(assignment.first, assignment.second, allowMajority);
-    // A direct alias (assign out = input) adds only an edge. It must still
-    // remain an observable output even though no logic gate was inserted.
-    for (const auto& output : module.outputs)
-        outputNodesIndex.insert(graphLink->getVertexIndex(output));
-    layerDivision();
-}
 
-void Parse::parse_logicNode_string(const std::string& nodeName, const std::string& lineString,
-                                 bool allowMajority)
-{
     ifcn::verilog::ScalarDagAdapter adapter;
     adapter.allowMajority = allowMajority;
     adapter.nodeExists = [&](const std::string& name) { return graphLink->is_inserted(name); };
@@ -41,7 +30,13 @@ void Parse::parse_logicNode_string(const std::string& nodeName, const std::strin
     adapter.addEdge = [&](const std::string& source, const std::string& target) {
         insertEdge(source, target);
     };
-    ifcn::verilog::lowerScalarAssignment(nodeName, lineString, adapter);
+    for (const auto& assignment : module.assignments)
+        ifcn::verilog::lowerScalarAssignment(assignment.first, assignment.second, adapter);
+    // A direct alias (assign out = input) adds only an edge. It must still
+    // remain an observable output even though no logic gate was inserted.
+    for (const auto& output : module.outputs)
+        outputNodesIndex.insert(graphLink->getVertexIndex(output));
+    layerDivision();
 }
 
 inline void Parse::insert_input_node(const std::string &_string) {
@@ -273,9 +268,17 @@ void Parse::optimizeBufferNode(){
         // A primary output remains an observable port even when it also
         // drives another gate. Removing this alias silently drops that port.
         if (outputNodesIndex.count(index1)) continue;
-        auto indegree_num = graphLink->m_verticesArray[index1].indegree;
-        auto outdegree_num = graphLink->m_verticesArray[index1].outdegree;
-        if (indegree_num == 1 && outdegree_num == 1) {
+        const auto &alias = graphLink->m_verticesArray[index1];
+        if (alias.indegree == 1 && alias.outdegree == 1) {
+            // For x=a, y=x&a, bypassing x would merge two physical inputs
+            // into one edge. Retain the buffer whenever another port already
+            // uses this driver. Follow live links in case a chain of aliases
+            // was partially contracted in the same pass.
+            const auto &sink = graphLink->m_verticesArray[alias.firstout->headidx];
+            bool duplicate = false;
+            for (auto *edge = sink.firstin; edge; edge = edge->headlink)
+                if (edge->tailidx == alias.firstin->tailidx) duplicate = true;
+            if (duplicate) continue;
             graphLink->deleteNode(index1);
             hideBufferNodeIndex.push_back(index1);
             //隐藏fanout节点，首先断言，这个node有效

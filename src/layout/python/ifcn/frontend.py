@@ -6,7 +6,7 @@ share repeated logic before the native scalar parser performs physical synthesis
 import graphlib
 import re
 
-from ifcn.logic import canonicalize_identifiers, expression_tree
+from ifcn.logic import canonicalize_identifiers, expression_tree, scalar_port_list, validate_port_declarations
 
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
@@ -14,7 +14,7 @@ IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 
 def normalize_verilog(source):
     text, identifier_map = canonicalize_identifiers(source)
-    if re.search(r"\b(always\w*|initial|reg|posedge|negedge|latch)\b", text):
+    if re.search(r"\b(always|initial|reg|posedge|negedge)\b", text):
         raise ValueError("Sequential/behavioral RTL is reserved for the sequential adapter; provide a scalar combinational assign netlist.")
     match = re.fullmatch(rf"\s*module\s+({IDENT})\s*\((.*?)\)\s*;(.*?)\bendmodule\s*", text, re.S)
     if not match:
@@ -24,22 +24,17 @@ def normalize_verilog(source):
     statements = body.split(";")
     if statements[-1].strip():
         raise ValueError("Missing statement semicolon.")
-    # Support scalar ANSI ports as well as the original benchmark declaration style.
-    if re.search(r"\b(input|output)\b", header):
-        direction = None
-        for field in header.split(","):
-            port = re.fullmatch(rf"\s*(?:(input|output)\s+(?:wire\s+)?)?({IDENT})\s*", field)
-            if not port or not (port[1] or direction):
-                raise ValueError("Only scalar input/output ports are supported; synthesize buses/hierarchy first.")
-            direction = port[1] or direction
-            declarations[direction].append(port[2])
+    header_ports, ansi = scalar_port_list(header)
+    if ansi:
+        declarations.update(ansi)
     assignments = {}
     for statement in statements[:-1]:
         statement = statement.strip()
         decl = re.fullmatch(r"(input|output|wire)\s+(.*)", statement, re.S)
         assign = re.fullmatch(rf"assign\s+({IDENT})\s*=\s*(.+)", statement, re.S)
         if decl:
-            names = [part.strip() for part in decl[2].split(",")]
+            fields = re.sub(r"^wire\s+", "", decl[2]) if decl[1] != "wire" else decl[2]
+            names = [part.strip() for part in fields.split(",")]
             if any(not re.fullmatch(IDENT, name) for name in names):
                 raise ValueError("Only scalar declarations are supported; synthesize buses first.")
             declarations[decl[1]].extend(names)
@@ -50,6 +45,7 @@ def normalize_verilog(source):
         else:
             raise ValueError(f"Unsupported Verilog statement: {statement[:100]}")
     ports = declarations["input"] + declarations["output"]
+    validate_port_declarations(header_ports, ports)
     if len(ports) != len(set(ports)) or len(declarations["wire"]) != len(set(declarations["wire"])):
         raise ValueError("Duplicate signal declaration.")
     # A port may legally have a separate wire declaration in scalar Verilog.
@@ -112,17 +108,22 @@ def normalize_verilog(source):
     def majority_literals(node):
         # M(a,b,c) = ab | ac | bc. Only this exact three-pair identity
         # becomes a native majority gate; parentheses alone carry no meaning.
-        def terms(item):
-            if item[0] == "|":
-                return terms(item[1]) + terms(item[2])
-            return [item]
         def literal(item):
             if item[0] == "value":
                 return item[1]
             if item[0] == "~" and item[1][0] == "value":
                 return "~" + item[1][1]
             return None
-        products = terms(node)
+        products = []
+        pending = [node]
+        while pending:
+            if len(products) + len(pending) > 3:
+                return None
+            item = pending.pop()
+            if item[0] == "|":
+                pending.extend(item[1:])
+            else:
+                products.append(item)
         if len(products) != 3:
             return None
         pairs = set()
@@ -138,28 +139,40 @@ def normalize_verilog(source):
             return None
         return names
 
-    def lower(node, target=None):
-        op = node[0]
-        if op == "value":
-            return gate(node[1], target) if target is not None else node[1]
-        if op == "~":
-            return gate("~" + lower(node[1]), target)
-        majority = majority_literals(node)
-        if majority:
-            optimization["majority_gates_preserved"] += 1
-            a, b, c = majority
-            return gate(f"({a} & {b}) | ({a} & {c}) | ({b} & {c})", target)
-        left, right = lower(node[1]), lower(node[2])
-        # All supported binary gates are commutative. Canonical temporary
-        # expressions share repeated NOT/AND/OR subgraphs without merging
-        # separately named primary-output drivers.
-        left, right = sorted((left, right))
-        if op == "^":
-            either = gate(f"{left} | {right}")
-            both = gate(f"{left} & {right}")
-            inverted = gate("~" + both)
-            return gate(f"{either} & {inverted}", target)
-        return gate(f"{left} {op} {right}", target)
+    def lower(root, output):
+        # Visit children in source order. Recognize a complete majority before
+        # emitting its product terms, even inside a long reduction.
+        pending = [(root, output, False)]
+        values = []
+        while pending:
+            node, target, ready = pending.pop()
+            op = node[0]
+            if op == "value":
+                values.append(gate(node[1], target) if target is not None else node[1])
+            elif not ready:
+                if op == "~" and node[1][0] == "~":
+                    pending.append((node[1][1], target, False))
+                    continue
+                majority = majority_literals(node) if op == "|" else None
+                if majority:
+                    optimization["majority_gates_preserved"] += 1
+                    a, b, c = majority
+                    values.append(gate(f"({a} & {b}) | ({a} & {c}) | ({b} & {c})", target))
+                    continue
+                pending.append((node, target, True))
+                pending.extend((child, None, False) for child in reversed(node[1:]))
+            elif op == "~":
+                values[-1] = gate("~" + values[-1], target)
+            else:
+                # Share commuted subexpressions while retaining named drivers.
+                left, right = sorted((values.pop(), values.pop()))
+                if op == "^":
+                    either = gate(f"{left} | {right}")
+                    both = gate(f"{left} & {right}")
+                    inverted = gate("~" + both)
+                    values.append(gate(f"{either} & {inverted}", target))
+                else:
+                    values.append(gate(f"{left} {op} {right}", target))
 
     for target in order:
         lower(assignments[target], target)
@@ -169,23 +182,15 @@ def normalize_verilog(source):
         while dummy in declared:
             dummy += "_"
         wires = [dummy]
-    ports = declarations["input"] + declarations["output"]
     normalized = "\n".join([
-        f"module {module}({', '.join(ports)});",
+        f"module {module}({', '.join(header_ports)});",
         f"input {', '.join(declarations['input'])};",
         f"output {', '.join(declarations['output'])};",
         f"wire {', '.join(wires)};",
         *[f"assign {target} = {expr};" for target, expr in emitted],
         "endmodule", "",
     ])
-    warnings = []
-    if not re.search(r"\b(input|output)\b", header):
-        header_ports = [item.strip() for item in header.split(",")]
-        if any(not re.fullmatch(IDENT, item) for item in header_ports):
-            raise ValueError("Unsupported module port list.")
-        if set(header_ports) != set(ports):
-            warnings.append("Legacy module header differs from input/output declarations; normalized ports follow the declarations. Original source preserved.")
-    return normalized, {"module": module, "inputs": declarations["input"], "warnings": warnings,
+    return normalized, {"module": module, "inputs": declarations["input"], "warnings": [],
                         "outputs": declarations["output"], "assignment_count": len(assignments),
                         "frontend": "scalar-boolean-v2", "optimization": optimization,
                         "identifier_map": identifier_map,

@@ -100,6 +100,27 @@ void runSuite(const std::string& backend)
     expression("parenthesized_and", "(a & b)", [](bool a,bool b,bool){return a&&b;});
     expression("parenthesized_or", "(a) | (b) | (c)", [](bool a,bool b,bool c){return a||b||c;});
     expression("mixed_precedence", "a | b & c", [](bool a,bool b,bool c){return a||(b&&c);});
+    // No parentheses in the source. Three individually short chains used to
+    // create over 256 nested parentheses in the intermediate expression.
+    std::string mixed = "a";
+    for (int i = 1; i < 86; ++i) mixed += " & a";
+    for (int i = 0; i < 87; ++i) mixed += i == 37 ? " ^~ b" : " ^ b";
+    for (int i = 0; i < 86; ++i) mixed += " | c";
+    expression("flat_mixed_precedence", mixed, [](bool a,bool b,bool c){return (a == b) || c;});
+    // The source has only 86 pairs of parentheses but 259 levels of
+    // operators. Fully parenthesizing and reparsing it used to reject it.
+    std::string grouped = "a & b";
+    for (int i = 0; i < 86; ++i) grouped = "a | b ^ a & (" + grouped + ")";
+    expression("nested_mixed_precedence", grouped, [](bool a,bool b,bool){return a || b;});
+    expression("spaced_binary", "a & 1 'B 1 | b & 1'b/*zero*/0", [](bool a,bool,bool){return a;});
+    expression("commented_binary", "c ^ 1/*width*/'b 1", [](bool,bool,bool c){return !c;});
+    for (const int count : {129, 171}) {
+        std::string parity = "a";
+        for (int i = 0; i < count; ++i)
+            parity = "(" + parity + (count == 129 ? " ~^ b)" : " ^ b)");
+        expression("nested_parity_" + std::to_string(count), parity,
+                   [count](bool a,bool b,bool){return (a != b) != (count == 129);});
+    }
     expression("nested", "(a | b) & ~(b | c)", [](bool a,bool b,bool c){return (a||b)&&!(b||c);});
     expression("not_majority", "(a & b) | (a & c) | (b & ~c)",
                [](bool a,bool b,bool c){return (a&&b)||(a&&c)||(b&&!c);});
@@ -323,7 +344,44 @@ void runLargeDeclarationSuite()
     const auto epfl = ifcn::verilog::readScalarModule(escaped);
     std::istringstream plain("module top(a0,y); input a0; output y; assign y=~a0; endmodule");
     const auto reference = ifcn::verilog::readScalarModule(plain);
-    assert(epfl.inputs == reference.inputs && epfl.assignments == reference.assignments);
+    assert(epfl.inputs == reference.inputs);
+    for (const auto* parsed : {&epfl, &reference}) {
+        assert(parsed->assignments.size() == 1 && parsed->assignments.front().first == "y");
+        const auto& driver = parsed->assignments.front().second;
+        assert(driver->kind == ifcn::verilog::ExpressionKind::Not && driver->operands.front()->signal == "a0");
+    }
+
+    std::istringstream adjacent(R"(module\top (input wire\a ,input wire\wirea ,output\y ); assign\y =wirea; endmodule)");
+    const auto portsWithoutSpaces = ifcn::verilog::readScalarModule(adjacent);
+    std::istringstream separated("module top(input a, input wirea, output y); assign y=wirea; endmodule");
+    const auto plainPorts = ifcn::verilog::readScalarModule(separated);
+    assert(portsWithoutSpaces.inputs == plainPorts.inputs && portsWithoutSpaces.outputs == plainPorts.outputs);
+    for (const auto* parsed : {&portsWithoutSpaces, &plainPorts}) {
+        assert(parsed->assignments.size() == 1 && parsed->assignments.front().first == "y");
+        assert(parsed->assignments.front().second->signal == "wirea");
+    }
+
+    std::istringstream reordered("module top(y,a0); output wire y; input a0; assign y=~a0; endmodule");
+    const auto reorderedModule = ifcn::verilog::readScalarModule(reordered);
+    assert(reorderedModule.inputs == reference.inputs && reorderedModule.outputs == reference.outputs);
+    const auto rejectPorts = [](const std::string& declarations, const std::string& expected) {
+        std::istringstream input("module top" + declarations + " endmodule");
+        try {
+            ifcn::verilog::readScalarModule(input);
+        } catch (const std::runtime_error& error) {
+            assert(std::string(error.what()).find(expected) != std::string::npos);
+            return;
+        }
+        assert(false && "Invalid module interface was accepted");
+    };
+    rejectPorts("(a,b,y); input a,b; output z; assign z=a&b;", "Missing input/output declaration for module port: y");
+    rejectPorts("(a,b,y,z); input a,b; output y; assign y=a&b;", "Missing input/output declaration for module port: z");
+    rejectPorts("(a,y); input a,b; output y; assign y=a&b;", "Declared port missing from module header: b");
+    rejectPorts("(a,y); input a; output y,z; assign y=a; assign z=a;", "Declared port missing from module header: z");
+    rejectPorts("(a,a,y); input a; output y; assign y=a;", "Duplicate port in scalar Verilog module header: a");
+    rejectPorts("(a,y); input a,a; output y; assign y=a;", "Duplicate scalar Verilog port declaration: a");
+    rejectPorts("(a,output y); input a; assign y=a;", "Mixed ANSI and non-ANSI module ports");
+    rejectPorts("(input a,output y); input b; assign y=b;", "Input/output declaration outside ANSI module header");
 
     // Generated netlists can put thousands of names in a single statement.
     constexpr int count = 8192;
@@ -344,7 +402,7 @@ void runLargeDeclarationSuite()
     assert(module.inputs.size() == count && module.inputs.count("pi" + last));
     assert(module.wires.size() == count && module.wires.count("n" + last));
     assert(module.outputs.size() == 1 && module.outputs.count("y"));
-    assert(module.assignments.size() == 2 && module.assignments.back().second == "n" + last);
+    assert(module.assignments.size() == 2 && module.assignments.back().second->signal == "n" + last);
 }
 
 void runSequentialBoundarySuite()

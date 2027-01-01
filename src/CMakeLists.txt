@@ -196,7 +196,8 @@ if(IFCN_BUILD_LAYOUT_BINDINGS OR IFCN_BUILD_TOOLS OR IFCN_BUILD_TESTS OR IFCN_LA
     endif()
     # The CLI counts millions of physical sites even in an interactive debug
     # session. Keep its mapper optimized independently of the GUI debug build.
-    add_executable(ifcn_mapping_metrics mapping/ifcn_mapping_metrics.cpp mapping/mapping.cpp)
+    add_executable(ifcn_mapping_metrics mapping/ifcn_mapping_metrics.cpp mapping/mapping.cpp
+                   layout/algorithms/phase_codec.cpp)
     target_include_directories(ifcn_mapping_metrics PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     if(NOT MSVC)
         target_compile_options(ifcn_mapping_metrics PRIVATE -O3)

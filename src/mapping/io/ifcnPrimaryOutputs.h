@@ -1,12 +1,13 @@
 #pragma once
 
 #include <algorithm>
-#include <limits>
+#include <cctype>
+#include <charconv>
 #include <map>
-#include <regex>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <mapping/mapping.h>
@@ -20,22 +21,51 @@ class IfcnPrimaryOutputMetadata
 public:
     bool observeLine(const std::string &line)
     {
-        static const std::regex key(R"(^\s*#\s*primary\s+output\s+nodes\b.*$)", std::regex::icase);
-        static const std::regex value(R"(^\s*#\s*primary\s+output\s+nodes\s*:\s*(\d+(?:\s*,\s*\d+)*)\s*$)", std::regex::icase);
-        if (!std::regex_match(line, key)) return false;
+        // Thousand-output netlists put every ID on this line. Scan in
+        // constant stack space, including malformed or very long records.
+        std::string_view text(line);
+        const auto skipSpace = [&] {
+            const auto before = text.size();
+            while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())))
+                text.remove_prefix(1);
+            return text.size() != before;
+        };
+        const auto consume = [&](std::string_view word) {
+            for (char c : word) {
+                if (text.empty() || std::tolower(static_cast<unsigned char>(text.front())) != c)
+                    return false;
+                text.remove_prefix(1);
+            }
+            return true;
+        };
+        skipSpace();
+        if (!consume("#")) return false;
+        skipSpace();
+        if (!consume("primary") || !skipSpace() || !consume("output") || !skipSpace() ||
+            !consume("nodes")) return false;
+        if (!text.empty() && (std::isalnum(static_cast<unsigned char>(text.front())) || text.front() == '_'))
+            return false;
         if (explicit_) throw std::runtime_error("duplicate IFCN primary output declaration");
-        std::smatch match;
-        if (!std::regex_match(line, match, value))
-            throw std::runtime_error("malformed IFCN primary output nodes declaration");
-        const std::string values = match[1].str();
-        static const std::regex number(R"(\d+)");
-        for (auto it = std::sregex_iterator(values.begin(), values.end(), number);
-             it != std::sregex_iterator(); ++it) {
-            const auto id = std::stoull(it->str());
-            if (id > static_cast<unsigned long long>(std::numeric_limits<int>::max()) ||
-                !nodes_.insert(static_cast<int>(id)).second)
-                throw std::runtime_error("duplicate or out-of-range IFCN primary output node ID");
+
+        constexpr auto malformed = "malformed IFCN primary output nodes declaration";
+        constexpr auto invalidId = "duplicate or out-of-range IFCN primary output node ID";
+        skipSpace();
+        if (!consume(":")) throw std::runtime_error(malformed);
+        std::set<int> parsed;
+        for (;;) {
+            skipSpace();
+            if (text.empty() || text.front() < '0' || text.front() > '9')
+                throw std::runtime_error(malformed);
+            int id;
+            const auto result = std::from_chars(text.data(), text.data() + text.size(), id);
+            if (result.ec != std::errc{} || !parsed.insert(id).second)
+                throw std::runtime_error(invalidId);
+            text.remove_prefix(result.ptr - text.data());
+            skipSpace();
+            if (text.empty()) break;
+            if (!consume(",")) throw std::runtime_error(malformed);
         }
+        nodes_.swap(parsed);
         explicit_ = true;
         return true;
     }

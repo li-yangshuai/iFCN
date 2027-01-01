@@ -20,14 +20,19 @@ using Kind = WaveformTrace::Kind;
 
 const QColor cursorAColor("#ffe456");
 const QColor cursorBColor("#5ce4f7");
-const QColor signalColor("#45ef67");
+const QColor signalColor("#59f576");
 const QColor unknownColor("#ff7474");
-const QColor selectionColor("#1b4775");
-const QColor gridColor("#283442");
-const QColor columnEdge("#405063");
-const QColor headerColor("#202936");
-const QColor headingInk("#e7edf6");
-const QColor mutedInk("#b4c2d5");
+// The live viewer and its PNG/SVG exports share the same waveform palette.
+const QColor canvasColor("#273340");
+const QColor namesColor("#303e4e");
+const QColor groupColor("#39495c");
+const QColor headerColor("#405167");
+const QColor selectionColor("#225c94");
+const QColor timeGridColor("#536476");
+const QColor rowGridColor("#414f60");
+const QColor columnEdge("#65768b");
+const QColor headingInk("#f2f6fb");
+const QColor mutedInk("#cedbea");
 
 bool isLogicSignal(Kind kind) { return kind == Kind::Input || kind == Kind::Output; }
 int level(double value) { return value >= 0.5 ? 1 : value <= -0.5 ? 0 : -1; }
@@ -360,7 +365,7 @@ void PlotWidget::drawTrace(QPainter &p, const WaveformTrace &trace, const QRect 
         return rect.top() + (high - value) / (high - low) * rect.height();
     };
     p.setRenderHint(QPainter::Antialiasing, !digital);
-    const QPen signalPen(signalColor, qMax(1.4, uiScale * 0.015), Qt::SolidLine,
+    const QPen signalPen(signalColor, qMax(1.6, uiScale * 0.018), Qt::SolidLine,
                          Qt::SquareCap, Qt::RoundJoin);
     p.setPen(signalPen);
     if (first == last) {
@@ -418,7 +423,7 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
     const int valueWidth = QFontMetrics(valueFont).horizontalAdvance("-0.000e-00") + px(30);
     const int valueX = qMax(px(65), split - valueWidth);
     const int origin = split + leftInset, pixels = width - origin - rightInset;
-    p.fillRect(QRect(QPoint(), size), Qt::black);
+    p.fillRect(QRect(QPoint(), size), canvasColor);
     if (capture.samples == 0) {
         p.setFont(labelFont);
         p.setPen(Qt::white);
@@ -427,7 +432,7 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
         return;
     }
     if (pixels <= 0) return;
-    p.fillRect(0, 0, split, height, QColor("#101720"));
+    p.fillRect(0, 0, split, height, namesColor);
     p.fillRect(0, 0, width, ruler, headerColor);
 
     QFont heading = labelFont;
@@ -466,7 +471,7 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
         }
         if (tick < first) continue;
         const int tx = qRound(x);
-        p.setPen(gridColor);
+        p.setPen(timeGridColor);
         p.drawLine(tx, ruler, tx, height);
         p.setPen(mutedInk);
         p.drawLine(tx, ruler-px(16), tx, ruler-1);
@@ -490,8 +495,8 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
         const int top = ruler + row.y - scroll, h = row.height, middle = top + h / 2;
         if (top + h < ruler || top >= height) continue;
         if (row.trace < 0) {
-            p.fillRect(0, top, split, h, QColor("#1a2330"));
-            p.setPen(gridColor);
+            p.fillRect(0, top, split, h, groupColor);
+            p.setPen(rowGridColor);
             p.drawLine(split, top + h - 1, width, top + h - 1);
             p.setBrush(mutedInk);
             p.setPen(Qt::NoPen);
@@ -514,7 +519,7 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
             p.fillRect(0, middle-band/2, split, band, selectionColor);
             p.fillRect(0, middle-band/2, px(3), band, QColor("#76baff"));
         }
-        p.setPen(gridColor);
+        p.setPen(rowGridColor);
         p.drawLine(valueX, top, valueX, top + h - 1);
         p.drawLine(0, top + h - 1, width, top + h - 1);
         p.setPen(row.kind == Kind::Clock ? QColor("#ce9ef5") :
@@ -554,7 +559,7 @@ void PlotWidget::draw(QPainter &p, QSize size, int scroll, bool exporting) const
              ? tr("Choose signals from the Signals menu") : tr("No signals match this filter"),
              Qt::AlignCenter | Qt::TextWordWrap);
     } else {
-        p.setPen(gridColor);
+        p.setPen(rowGridColor);
         p.drawLine(0, ruler+contentHeight-scroll, width, ruler+contentHeight-scroll);
     }
     if (drag == Drag::Range && !exporting && std::abs(mouseX-press.x()) >= 5) {

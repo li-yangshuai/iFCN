@@ -7,6 +7,7 @@
 #include "config.h"
 #include <QSet>
 #include <QHash>
+#include <QMap>
 #include <QSharedData>
 #include <functional>
 #include "ui/items/QCADCellItem.h"
@@ -25,10 +26,11 @@ public:
     static constexpr int FastClockRole = 0x1003;
     static constexpr int DisplacedLabelRole = 0x1004;
 
-    // Only pasted off-grid or imported cells need more than the mapped grid
-    // record. Share this data between the clipboard, layers and undo history.
+    // Off-grid and imported cells and manually positioned labels need
+    // additional data shared by the clipboard, layers and undo history.
     struct CellDetails : QSharedData {
         QPointF offset;
+        QPointF labelShift;
         QRectF localBounds;
         std::shared_ptr<const simon::QCACell> importedCell;
     };
@@ -46,6 +48,7 @@ public:
         QPointF center() const {
             return details ? QPointF(x, y) + details->offset : QPointF(x, y);
         }
+        QPointF labelShift() const { return details ? details->labelShift : QPointF(); }
         QCADCellItem *createItem() const;
     };
 
@@ -69,6 +72,7 @@ public:
     void setItemType(CellType type);
     void setCurrentClockIndex(int _clockPhase);
     void setCurrentLayerIndex(int _layer);
+    void updateCellInteraction(QCADCellItem *cell) const;
 
     ~QCADScene();
 
@@ -111,11 +115,12 @@ public:
     bool coveredByTile(const QPointF &position) const;
     void visitTileCells(const QRectF &rect, const std::function<void(const FastCellRecord &)> &visit) const;
     int syncCellPhasesToZones();
-    // int caculateCellatCsPhase(QPointF _cellPos);
+    int clockPhaseAt(const QPointF &pos) const { return clockSchemeAt(pos).phase; }
 
     void clearPhaseRecord();
     void notifyClockRegionsChanged();
     void beginFastRenderBuild(int layerCount);
+    bool tryLoadFastCells(const simon::QCADesign &design);
     bool addFastCell(int x, int y, int layer, int phase, CellType type, const QString &name = QString());
     bool addFastCell(const FastCellRecord &record);
     // Takes ownership of the newly created item, including on a rejected placement.
@@ -127,10 +132,12 @@ public:
     qreal cellLabelScale(qreal lod) const;
     void clearFastRender();
     bool hasFastRender() const;
+    bool isGatePreview() const;
     bool usesFastCells() const { return fastRenderEnabled; }
     quint64 fastCellRevision() const { return cellRevision; }
     QRectF fastRenderBounds() const;
     QRectF exportContentBounds() const;
+    QSet<QString> portNames() const;
     const QVector<QVector<FastCellRecord>>& fastCellsByLayer() const;
     void replaceFastCells(const QVector<QVector<FastCellRecord>> &cellsByLayer);
     void replaceFastClockRegions(const QVector<ClockRegionRecord> &regions);
@@ -138,9 +145,11 @@ public:
     bool isFastLayerVisible(int layer) const;
     bool isFastCellOccupied(int layer, int x, int y) const;
     void selectFastCells(int layer, int firstIndex);
+    void selectTiledCells(const QRectF &rect);
     bool setCellPhase(QCADCellItem *cellItem, int phase);
     void updateFastCellPosition(int layer, int index, int x, int y);
     void updateFastCellPhase(int layer, int index, int phase);
+    void commitLabelMove(QCADCellItem &cell);
     void updateFastCellName(int layer, int index, const QString &name);
     void removeFastCell(int layer, int index);
     bool undoFastInsertion(int layer, const QVector<FastCellRecord> &before);
@@ -150,6 +159,7 @@ public:
     bool isClockGridVisible() const;
     QVector<ClockRegionRecord> clockRegions() const;
     void restoreClockRegions(const QVector<ClockRegionRecord> &regions);
+    bool isExportRenderMode() const { return exportRenderMode; }
     void renderForExport(QPainter *painter,
                          const QRectF &target = QRectF(),
                          const QRectF &source = QRectF(),
@@ -165,7 +175,10 @@ protected:
 
 private:
     static quint64 packTileKey(int x, int y);
-    void appendInteractiveFastCell(QCADCellItem *item);
+    void attachFastCell(QCADCellItem *item, int index);
+    QCADCellItem *tiledCellItem(int index);
+    void visitTiledCells(const QRectF &rect, const std::function<void(int)> &visit) const;
+    void releaseUnselectedCells();
     void rebuildFastLayerIndex(int layer);
     void rebuildInteractiveFastLayer();
     void clearInteractiveFastLayer();
@@ -173,8 +186,9 @@ private:
     void rebuildFastClockOverlay();
     void clearFastClockOverlay();
     void drawFastClockRecords(QPainter *painter, const QRectF &rect);
-    void drawFastCellRecords(QPainter *painter, const QRectF &rect);
+    void drawFastCellRecords(QPainter *painter, const QRectF &rect, int firstLayer, int endLayer);
     void drawFastCell(QPainter *painter, const FastCellRecord &cell, qreal lod);
+    void drawFastCellLabel(QPainter *painter, const FastCellRecord &cell, qreal lod);
     QColor colorForPhase(int phase) const;
     QPointF clockCenterForPosition(const QPointF &pos) const;
     QRectF cellZoneRect(int x, int y) const;
@@ -212,6 +226,9 @@ private:
     bool clockGridVisible = true;
     bool fastRenderEnabled = false;
     QRectF fastBounds;
+    // A moved label can be visible even when its cell is in a distant tile.
+    QMap<QPair<int, int>, QRectF> movedLabelBounds;
+    void indexMovedLabel(int layer, int index, const FastCellRecord &cell);
     QVector<QVector<FastCellRecord>> fastCellsPerLayer;
     QVector<bool> fastLayerVisible;
     struct CellBin {
@@ -230,8 +247,12 @@ private:
     QHash<quint64, QVector<int>> fastClockTiles;
     QSet<quint64> fastClockOccupancy;
     QVector<QGraphicsItem*> fastClockOverlayItems;
+    class LowerLayers;
+    LowerLayers *lowerLayers = nullptr;
     int interactiveFastLayerIndex = -1;
     QVector<QGraphicsItem*> interactiveFastLayerItems;
+    // Above the full-layer item limit, only picks on the current layer need Qt items.
+    QHash<int, QCADCellItem *> pickedFastCells;
     QHash<quint64, QVector<ClockRegionRecord>> hiddenClockTiles;
 
 

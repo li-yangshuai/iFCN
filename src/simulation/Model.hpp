@@ -507,6 +507,9 @@ namespace simon {
         int index = 0;
         std::string description;
         std::vector<QCACell> cells;
+        // Optional label centers relative to their cells. Keep presentation
+        // data out of the per-cell simulation model on large wire layers.
+        std::map<std::size_t, std::pair<double, double>> labelOffsets;
     };
     GEN_ACCESSING_API(QCALayer, index)
     GEN_ACCESSING_API(QCALayer, description)

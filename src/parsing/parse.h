@@ -127,11 +127,6 @@ namespace fcngraph{
         
 
     private:
-        //parse verilog file
-        void parse_logicNode_string(const std::string& nodeName, const std::string& lineString,
-                                    ifcn::verilog::OutputBoundaryMode outputBoundaryMode,
-                                    bool allowMajority);
-        
         // create logic node
         inline void insert_input_node       (const std::string &_string);
         inline void insert_output_node      (const std::string &_string);

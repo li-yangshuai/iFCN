@@ -1,4 +1,4 @@
-module top(in0, in1, out);
+module top(a, b, out);
 input a, b;
 output out;
 

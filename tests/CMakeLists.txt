@@ -758,7 +758,13 @@ add_test(NAME large_2ddwave_sparse_regression COMMAND large_2ddwave_sparse_tests
 if(IFCN_BUILD_LAYOUT_BINDINGS)
     add_test(NAME large_2ddwave_objectives
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/src/layout/backend/tests/test_large_2ddwave.py")
-    set_tests_properties(large_2ddwave_objectives PROPERTIES TIMEOUT 60 ENVIRONMENT
+    add_test(NAME large_2ddwave_parse
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/src/layout/backend/tests/test_large_parse.py")
+    add_test(NAME large_2ddwave_mapping
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_large_2ddwave_mapping.py"
+                $<TARGET_FILE:ifcn_mapping_metrics>)
+    set_tests_properties(large_2ddwave_objectives large_2ddwave_parse large_2ddwave_mapping
+        PROPERTIES TIMEOUT 60 ENVIRONMENT
         "IFCN_LAYOUT_BINDINGS_DIR=$<TARGET_FILE_DIR:iFCN_Lab>;IFCN_MAPPING_METRICS_EXE=$<TARGET_FILE:ifcn_mapping_metrics>")
     add_executable(large_2ddwave_ui_tests Large2DDWaveUiTest.cpp)
     target_include_directories(large_2ddwave_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -774,7 +780,18 @@ if(IFCN_BUILD_LAYOUT_BINDINGS)
     add_test(NAME large_2ddwave_ui_regression COMMAND large_2ddwave_ui_tests
              "${PROJECT_SOURCE_DIR}/benchmarks/ISCAS85/c432.v")
     set_tests_properties(large_2ddwave_ui_regression PROPERTIES TIMEOUT 150)
-    set_property(TEST large_2ddwave_ui_regression PROPERTY ENVIRONMENT
+    set(large_wave_ui_tests large_2ddwave_ui_regression)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(large_2ddwave_run_tests Large2DDWaveRunTest.cpp)
+        target_include_directories(large_2ddwave_run_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(large_2ddwave_run_tests PRIVATE ifcn_ui)
+        add_dependencies(large_2ddwave_run_tests iFCN_Lab ifcn_mapping_metrics ifcn_large_2ddwave)
+        add_test(NAME large_2ddwave_run_regression COMMAND large_2ddwave_run_tests
+                 "${PROJECT_SOURCE_DIR}/benchmarks/TOY/RCA2.v")
+        set_tests_properties(large_2ddwave_run_regression PROPERTIES TIMEOUT 40)
+        list(APPEND large_wave_ui_tests large_2ddwave_run_regression)
+    endif()
+    set_property(TEST ${large_wave_ui_tests} PROPERTY ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen"
         "IFCN_LAYOUT_ROOT=${PROJECT_SOURCE_DIR}/src/layout/backend"
         "IFCN_LAYOUT_PYTHON=${Python3_EXECUTABLE}"

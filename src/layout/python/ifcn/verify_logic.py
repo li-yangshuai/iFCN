@@ -24,7 +24,7 @@ import sys
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ifcn.logic import analyze, expression_tree, canonicalize_identifiers
+from ifcn.logic import analyze, expression_tree, scalar_port_list, validate_port_declarations, verification_source
 
 SCOPE='Exhaustive Boolean equivalence of source assignments and exported routed DAG; excludes device behavior, clock timing/alignment, and power.'
 SEMANTICS={
@@ -50,24 +50,17 @@ def strip_comments(text):
 
 
 def source_analysis(data, max_inputs):
-    text,identifier_map=canonicalize_identifiers(data.decode('utf-8-sig'))
+    text,identifier_map=verification_source(data)
     data=text.encode()
     match=re.fullmatch(r'\s*module\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*;(.*?)\bendmodule\s*',text,re.S)
     if not match:
         raise Unsupported('Expected exactly one old-style scalar assign module')
     body=match[3]
     source_style='old_style_scalar'
-    if re.search(r'\b(input|output)\b',match[2]):
-        declarations={'input':[],'output':[]};direction=None;ports=[]
-        for field in match[2].split(','):
-            port=re.fullmatch(r'\s*(?:(input|output)\s+(?:wire\s+)?)?([A-Za-z_]\w*)\s*',field)
-            if not port or not (port[1] or direction):
-                raise Unsupported('Unsupported ANSI port declaration; only scalar input/output names are accepted')
-            direction=port[1] or direction;declarations[direction].append(port[2]);ports.append(port[2])
-        if not declarations['input'] or not declarations['output'] or len(ports)!=len(set(ports)):
-            raise Unsupported('ANSI ports must include unique scalar inputs and outputs')
+    header_ports,declarations=scalar_port_list(match[2])
+    if declarations:
         body='input '+','.join(declarations['input'])+';\noutput '+','.join(declarations['output'])+';\n'+body
-        text='module '+match[1]+'('+','.join(ports)+');\n'+body+'\nendmodule\n'
+        text='module '+match[1]+'('+','.join(header_ports)+');\n'+body+'\nendmodule\n'
         data=text.encode()
         source_style='scalar_ansi'
     known=re.sub(r'\b(?:input|output|wire)\s+[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*;','',body)
@@ -79,16 +72,16 @@ def source_analysis(data, max_inputs):
     ports=declared['input']+declared['output']
     if len(ports)!=len(set(ports)) or len(declared['wire'])!=len(set(declared['wire'])):
         raise Unsupported('Duplicate source signal or port declaration')
-    names=[]
-    for decl in re.findall(r'\binput\s+([^;]+);',body):
-        names.extend(name.strip() for name in decl.split(','))
+    validate_port_declarations(header_ports,ports)
+    targets=set(re.findall(r'\bassign\s+(\w+)\s*=',body))
+    if not targets.issubset(ports+declared['wire']):
+        raise Unsupported('Undeclared assignment target in scalar source')
+    names=declared['input']
     if not 0<len(names)<=max_inputs:
         raise Unsupported(f'Source input count {len(names)} is outside exhaustive limit 1..{max_inputs}')
     result=analyze(data)
     result['identifier_map']=identifier_map
     result['source_style']=source_style
-    # Declaration names define the interface; retain header mismatches as
-    # diagnostics rather than silently reordering legacy circuit ports.
     assignments={name:expression_tree(expr) for name,expr in re.findall(r'\bassign\s+(\w+)\s*=\s*([^;]+);',body)}
     result['pure_aliases']={name:tree[1] for name,tree in assignments.items()
                             if tree[0]=='value' and re.fullmatch(r'[A-Za-z_]\w*',tree[1])}

@@ -1,5 +1,6 @@
 import os
-import io
+import shutil
+import time
 import subprocess
 import tempfile
 from pathlib import Path
@@ -58,7 +59,7 @@ def _compute_mapping_metrics_from_file(filename, timeout=120):
     return cells, crossings
 
 
-def _insert_or_update_mapping_metrics(filename, verbose=False, timeout=120):
+def _insert_or_update_mapping_metrics(filename, verbose=False, timeout=120, timed_layout=None):
     metrics = _compute_mapping_metrics_from_file(filename, timeout=timeout)
     if metrics is None:
         if verbose:
@@ -66,34 +67,43 @@ def _insert_or_update_mapping_metrics(filename, verbose=False, timeout=120):
         return None
 
     path = Path(filename)
-    lines = path.read_text(encoding="utf-8").splitlines()
-
-    filtered = [
-        line
-        for line in lines
-        if not line.startswith("#cell count:")
-        and not line.startswith("#cross count:")
-        and not line.startswith("#phase cycle:")
-    ]
-    insert_at = None
-    for index, line in enumerate(filtered):
-        if line.startswith("#layout area:"):
-            insert_at = index + 1
-            break
-    if insert_at is None:
-        for index, line in enumerate(filtered):
-            if line.startswith("#total layers:") or line.startswith("#edges number:"):
-                insert_at = index + 1
-    if insert_at is None:
-        insert_at = 0
-
+    # Only the header changes. Never hold several copies of the route table
+    # in memory, even for layouts with tens of millions of coordinates.
     cell_count, cross_count = metrics
-    filtered[insert_at:insert_at] = [
-        f"#cell count: {cell_count}",
-        f"#cross count: {cross_count}",
-    ]
-
-    path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        updated = Path(work) / path.name
+        with path.open("rb") as source, updated.open("wb") as target:
+            header = []
+            insert_at = fallback = 0
+            for line in source:
+                if line.startswith(b"#nodes info"):
+                    header.append(line)
+                    break
+                if line.startswith((b"#cell count:", b"#cross count:", b"#phase cycle:")):
+                    continue
+                header.append(line)
+                if line.startswith(b"#layout area:"):
+                    insert_at = len(header)
+                elif line.startswith((b"#total layers:", b"#edges number:")):
+                    fallback = len(header)
+            at = insert_at or fallback
+            newline = b"\r\n" if header and header[0].endswith(b"\r\n") else b"\n"
+            records = [f"#cell count: {cell_count}", f"#cross count: {cross_count}"]
+            target.writelines(header[:at])
+            target.writelines(item.encode("ascii") + newline for item in records)
+            if timed_layout is not None:
+                # Fill this field after the last route has been written. Use
+                # the very same interval in the .ifcn header and JSON report.
+                target.write(b"#mapping and export time: ")
+                time_offset = target.tell()
+                target.write(b" " * 24 + newline)
+            target.writelines(header[at:])
+            shutil.copyfileobj(source, target, 1024 * 1024)
+            if timed_layout is not None:
+                timed_layout.mapping_export_sec = time.monotonic() - timed_layout.export_started
+                target.seek(time_offset)
+                target.write(f"{timed_layout.mapping_export_sec:.6f} s".encode("ascii"))
+        updated.replace(path)
     return metrics
 
 
@@ -422,7 +432,7 @@ def generate_gate_level_mapping_file(
     # ----------------------------------------
     # 2️⃣ 打开文件写入
     # ----------------------------------------
-    with io.StringIO() as f:
+    def write_layout(f):
         # ----------------------------------------
         # 写电路名
         # ----------------------------------------
@@ -588,15 +598,16 @@ def generate_gate_level_mapping_file(
                     block.append(row)
                 f.write(f"tile({tile_x},{tile_y}):0x{_pack_phase_block(block, phase_cycle)};\n")
         f.write("#phase map\n")
-        content = f.getvalue()
 
     # The native checker reads an IFCN file. Close it first on Windows and
     # only replace the previous result after the mapping has passed.
     with tempfile.TemporaryDirectory(dir=output_dir, prefix=".ifcn-") as work:
         staged = Path(work) / "layout.ifcn"
-        staged.write_text(content, encoding="utf-8")
+        with staged.open("w", encoding="utf-8") as f:
+            write_layout(f)
         metrics = _insert_or_update_mapping_metrics(
-            staged.resolve(), verbose=verbose, timeout=1200 if aligned_cp is not None else 120)
+            staged.resolve(), verbose=verbose, timeout=1200 if aligned_cp is not None else 120,
+            timed_layout=graphDraw if hasattr(graphDraw, "export_started") else None)
         if aligned_cp is not None and metrics is None:
             raise RuntimeError("2DDWave-LGD Large requires the native device mapping check")
         staged.replace(filename)

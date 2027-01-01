@@ -1,29 +1,66 @@
 # iFCN 大规模 2DDWave 布局布线
 
-这里有两个入口。桌面端对单个电路生成可编辑的版图。论文第三章 F 节的稀疏求解器用于大网表实验，按线段保存结果。两条路径共用网表解析、起点构造和门级检查，各自保留搜索预算、数值范围和输出格式。
+这里有两个入口。桌面端对单个电路生成版图，超过交互规模上限时显示只读门级预览。论文第三章 D 节的稀疏求解器用于大网表实验，按线段保存结果。两条路径共用网表解析、起点构造和门级检查，各自保留搜索预算、数值范围和输出格式。
 
 | 用途 | 入口 | 搜索与输出 |
 | --- | --- | --- |
-| iFCN 桌面与命令行 | [large_2ddwave.py](../backend/src/algorithm/main/large_2ddwave.py) → [RankOptimizer.cpp](RankOptimizer.cpp) | 显式扇出后最多 8,255 个节点。支持 initial、area、cross、balance，按需调用 CUDA 精修。输出常规 iFCN 版图。 |
+| iFCN 桌面与命令行 | [large_2ddwave.py](../backend/src/algorithm/main/large_2ddwave.py) → [RankOptimizer.cpp](RankOptimizer.cpp) | 显式扇出后最多 8,255 个节点。支持初始版图和四种优化模式。交叉优先、面积优先、均衡可用 CUDA 精修。高质量（SA）使用 CPU。输出常规 iFCN 版图。 |
 | 论文稀疏实验 | [运行说明](../../../tests/benchmarks/large_2ddwave_sparse/README.md) → [solve.cpp](../../../tests/benchmarks/large_2ddwave_sparse/solve.cpp) | 4 个起点、每个 16 个候选。GPU 批量试排，CPU 复算、压缩和选解。解析上限为 1,000,000 个节点，论文最大实测为 580,667 个节点。 |
+
+## 桌面端使用说明
+
+生成初始版图后，在“版图信息”中选择优化模式。图 8 从左到右依次为（1）初始版图 `initial`、（2）交叉优先 `cross`、（3）面积优先 `area`、（4）均衡 `balance` 和（5）高质量 `sa`。表 II、III 使用模式（5）。表 V 采用模式（4）的均衡目标，使用独立的稀疏求解器，在四个起点中取最小面积作为上限，从满足上限的入围方案中选择交叉最少的版图。
+
+命令行使用 `--objective sa`，结果单独保存为 `*_large_2ddwave_sa.ifcn`。报告中的 `sa_start` 和 `sa_stage` 分别记录获选的起点和阶段。该模式不接受面积放宽参数。
+
+选择标量组合逻辑网表（`.v` 或 `.sv`）。采用旧式端口表时，模块头中的端口名须与正文的 `input`、`output` 声明一一对应。共用前端保留模块头中的端口顺序，并将紧跟关键字的转义标识符单独解析。例如，`input wire\a ` 声明的输入名为 `a`。若模块头与正文声明不一致，真值表和 SAT 验证器将返回 `unsupported`。Large 解析器支持表达式中的 `1'b0` 和 `1'b1`，通过迭代遍历处理长赋值链。单条表达式的源码最多包含 256 层嵌套括号，解析后的表达式树深度上限为 512。后续映射和原理图预览直接使用这棵树。超限时可将表达式拆分为多条线网赋值。
+
+通过软链接选择网表时，输出沿用所选文件名。对于同一目录中的外部网表，`top.v` 的结果仍在 `top_large_2ddwave` 下，`top.sv` 的结果保存在 `top.sv_large_2ddwave` 下。不同目录下的同名文件应分别指定输出目录。已有结果只能由同一路径或指向同一文件的别名更新。旧版图仍在，但报告缺失、损坏或指向其他网表时，程序保留原件。请将原结果移到其他目录，或为新任务指定其他输出目录。
+
+若桌面端无法在只读工程中创建结果或生成目录，会改用应用本地数据目录下的 `runs/<源路径摘要>/`，按源路径隔离同名工程。Verilog 另存为新路径后，旧版图仍可查看，需从新文件重新运行布局布线才能切换优化目标。
+
+每次计算都使用独立的临时目录。发布前，后端在写入锁内重新核对网表的内容摘要。网表被修改或删除时，旧任务会停止发布。同一目标的版图和报告按顺序成对更新，写入失败时恢复旧结果。任一已有文件只读时，两者都保留原样。POSIX 系统上重算会分别保留两个文件原有的读、写、执行权限位。在 Linux 上，命令行任务收到 SIGTERM 时会清理子进程和临时目录。SIGKILL 或断电可能留下临时文件。若替换期间发生中断，下次运行同一目标时会先恢复未完成的更新。
+
+桌面端从每次运行的独立副本中读取结果，核对运行编号、网表和版图的内容摘要，避免并发任务读到其他窗口的报告。切换优化目标时会重新校验已保存的结果。若另一窗口或命令行刚更新了结果，桌面端会重新读取并校验。网表、参数相同且版图仅有两项耗时不同的结果可直接复用。只要报告仍能确认网表来源，版图丢失或校验失败时就能单独重算该方案。网表发生变化后需重新启动布局布线。关闭设计会取消仍在运行的任务，隐藏到托盘时继续运行。
+
+默认超过 500,000 个元胞时，画布提供只读门级预览，可缩放和切换优化方案。导入时先检查文件头，再按布线几何复核规模，防止低报元胞数绕过上限。在布线图中选择连线，画布会高亮整条路径，状态栏显示经过的网格步数。元胞模式下，单层超过 20,000 个元胞时按需创建交互图元。手动打开 8 MiB 及以上的 `.qca` 或 `.ifcn` 时，程序在后台读取文件。等待期间可以看到进度提示，加载结束后恢复编辑。多层同时可见时，点选、框选、拖动和删除只作用于当前层。选中轮廓显示在所有可见层上方，导出 PDF 或 SVG 时隐藏。插入或粘贴端口会自动避开重名，手动改名时会检查名称冲突。拖动端口标签后可撤销、重做，保存为 .qca 后保留相对位置。取消 I/O 收缩预览会恢复原设计的撤销和重做记录。
+
+导入 Large 版图时，桌面端、映射统计和能耗工具都会检查端口重名、声明尺寸、节点扇入、连线完整性、显式输出编号和不同信号源的走线重叠。门级预览同样执行这些检查。声明了绝对边界时，起点和终点均为非负网格坐标，宽高包含两端。若末端 wire 或 fanout 是主输出，映射器会把末端元胞标为输出。主输出以显式编号为准，缺少编号时才根据节点类型和出边推断。同源分支可以共享线段，不同源可以沿水平和竖直方向直线交叉。周期、分块和逐点时钟图均须满足每向右或向下移动一格，相位前进一拍，允许整体相位偏移。若文件还包含物理相位表，相位表须覆盖所有映射元胞并与各自所在的 5 × 5 区块一致。标记为 `layer_aware_xyz` 时，坐标和层号必须与映射结果逐一匹配。旧版 Large 文件同时省略相位数和相位表时，按四相模板和原点偏移恢复时钟。仅缺相位表的文件按不完整导出处理。
+
+桌面端编辑时钟后，信息栏分别显示当前方案及原始方案，原校验结果暂停显示。跨区粘贴时，跟随源区时钟的元胞采用目标区相位。相位与源区不同或源区、目标区缺失时，副本保留原值。
+
+映射器对满足条件的单弯走线直接统计元胞和交叉，遇到共享线段等情况会回退到常规映射。器件映射检查与波形仿真分别执行。
+
+### 如何读耗时
+
+| 结果字段 | 计时范围 |
+| --- | --- |
+| `run_time_sec` | 沿用原有口径，从读取网表前到布局布线完成并通过门级检查。 |
+| `mapping_export_sec` | 门级检查之后的指标计算、版图写出和器件映射检查。 |
+| `backend_time_sec` | 上述两项之和。进程启动、桌面端结果摘要校验和界面显示另计。 |
+| 界面中的“版图加载耗时” | 后台核对结果、读取版图和准备显示数据的时间。画布绘制另计。 |
 
 ## 对照论文读代码
 
 | 内容 | 对应实现 |
 | --- | --- |
-| A 节的输入对齐与端口，D 节的起点 | [large_wave_plan.py](../backend/src/algorithm/src/large_wave_plan.py) 保留 ALAP 排序、端口和连线编号。[WaveOrders.h](WaveOrders.h) 执行两次反向 DFS，用反转数选择两个深度加权起点，并构造反向优先起点。稀疏版用 128 位整数计算深度得分。 |
+| A 节的输入对齐与端口，C 节的起点 | [large_wave_plan.py](../backend/src/algorithm/src/large_wave_plan.py) 保留 ALAP 排序、端口和连线编号。[WaveOrders.h](WaveOrders.h) 执行两次反向 DFS，用反转数选择两个深度加权起点，并构造反向优先起点。稀疏版用 128 位整数计算深度得分。 |
 | B 节的交叉更新 | [RankMoves.h](RankMoves.h) 维护桌面端的交叉计数。[Candidates.cpp](sparse/Candidates.cpp) 直接计算相邻换序的交叉增量，避免先枚举全部线对。 |
-| C 节的轨道分配 | [TrackPacking.h](TrackPacking.h) 处理输入同步、试排和压缩。[Packing.cpp](sparse/Packing.cpp) 用区间最大值查询分配轨道，在压缩后按列扫描复核交叉。 |
-| E 节的搜索与桌面端的关系 | [LegacySearch.h](LegacySearch.h) 保留未指定目标时的兼容搜索。显式目标由 [ObjectiveSearch.h](ObjectiveSearch.h) 和 [CrossingRefinement.h](CrossingRefinement.h) 处理。论文的三阶段 SA 由论文实验工程的 `crossing_optimization/plan.py` 调度，不能从桌面默认目标复现其预算。 |
-| F 节的稀疏并行搜索 | [Seed.cpp](sparse/Seed.cpp) 读取并检查种子和端口组。[SparseSearch.h](sparse/SparseSearch.h) 定义网表、候选和评分接口。[trial_gpu.cu](sparse/trial_gpu.cu) 并行试排。[Selection.cpp](sparse/Selection.cpp) 筛选候选并按面积、交叉或均衡目标选解。 |
+| B 节的轨道分配 | [TrackPacking.h](TrackPacking.h) 处理输入同步、试排和压缩。[Packing.cpp](sparse/Packing.cpp) 用区间最大值查询分配轨道，在压缩后按列扫描复核交叉。 |
+| C 节的三阶段模拟退火 | [ThreeStageSA.h](ThreeStageSA.h) 先对三个起点分别进行块移动和第一阶段退火，再对获选起点执行第二、三阶段退火。各阶段共用同一准则选择最终版图。 |
+| 其他桌面端模式 | [ObjectiveSearch.h](ObjectiveSearch.h) 和 [CrossingRefinement.h](CrossingRefinement.h) 处理前面三种优化模式。[LegacySearch.h](LegacySearch.h) 保留未指定目标时的兼容搜索。 |
+| D 节的稀疏并行搜索 | [Seed.cpp](sparse/Seed.cpp) 读取并检查种子和端口组。[SparseSearch.h](sparse/SparseSearch.h) 定义网表、候选和评分接口。[trial_gpu.cu](sparse/trial_gpu.cu) 并行试排。[Selection.cpp](sparse/Selection.cpp) 筛选候选并按面积、交叉或均衡目标选解。 |
 
 桌面端的 [CudaRefinement.h](CudaRefinement.h) 和 [CudaPacking.cu](CudaPacking.cu) 只在启用 CUDA 的可执行文件中使用。稀疏实验使用独立内核，面积、线长和交叉数均按 64 位整数处理。
 
 ## 复核结果
 
-在配置好 iFCN 的仓库根目录运行。第一组检查无需 GPU，第二组需要已有的 CUDA 和 iFCN Python 环境。
+在配置好 iFCN 的仓库根目录运行。桌面端回归测试需要启用 Python 绑定并构建测试目标。稀疏求解器的独立回归测试无需 GPU，复现实验需要 CUDA 和 iFCN Python 环境。
 
 ```bash
+cmake --build build --parallel 4
+ctest --test-dir build -R '^large_2ddwave_' --output-on-failure
+
 cmake --build build --target large_2ddwave_sparse_tests
 ctest --test-dir build -R '^large_2ddwave_sparse_regression$' --output-on-failure
 

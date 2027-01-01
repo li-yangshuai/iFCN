@@ -9,6 +9,8 @@ import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "src/layout/python"))
 from ifcn.verify_logic import verify_bytes
+from ifcn.verify_sat import verify_sat_bytes
+from ifcn.frontend import normalize_verilog
 
 SOURCE=b'module top(a,b,z); input a,b; output z; wire n; assign n=a & b; assign z=n; endmodule\n'
 DAG={'schema':'ifcn.dag.v1','input_count':2,'output_count':1,'nodes':[
@@ -27,6 +29,38 @@ class RoutedLogicAuditTests(unittest.TestCase):
         self.assertEqual(result['vectors_checked'],4)
         self.assertEqual(result['output_mapping'][0]['alias_chain'],['z','n'])
         self.assertEqual(result['source_truth_sha256'],result['dag_truth_sha256'])
+
+    def test_invalid_port_list_cannot_certify_a_matching_body(self):
+        for header in (b"a,b", b"a,b,y", b"a,b,z,z", b"{a,b},z", b"a,b,,z", b"a,b,z!"):
+            source = SOURCE.replace(b"(a,b,z)", b"(" + header + b")")
+            with self.subTest(header=header):
+                with self.assertRaises(ValueError):
+                    normalize_verilog(source.decode())
+                for verify in (verify_bytes, verify_sat_bytes):
+                    result = verify(source, json.dumps(DAG).encode())
+                    self.assertEqual(result["status"], "unsupported", result)
+                    self.assertIsNone(result["equivalent"])
+                    self.assertRegex(result["reason"], "port|header")
+
+    def test_implicit_output_alias_is_not_a_declared_driver(self):
+        source = SOURCE.replace(b"wire n;", b"")
+        for verify in (verify_bytes, verify_sat_bytes):
+            result = verify(source, json.dumps(DAG).encode())
+            self.assertEqual(result["status"], "unsupported", result)
+            self.assertIn("Undeclared", result["reason"])
+
+    def test_keyword_fused_to_escaped_input_cannot_pass_verification(self):
+        source = rb"module top(input wire\a , input wire\wirea , output y); assign y=wirea; endmodule"
+        dag = copy.deepcopy(DAG)
+        dag["nodes"][0]["name"] = "wirea"
+        dag["nodes"][1]["name"] = "wirewirea"
+        dag["nodes"][2].update(name="y", type="output")
+        dag["edges"] = [[0, 2]]
+        for verify in (verify_bytes, verify_sat_bytes):
+            with self.subTest(verify=verify):
+                result = verify(source, json.dumps(dag).encode())
+                self.assertEqual(result["status"], "unsupported", result)
+                self.assertIn("Input name mismatch", result["reason"])
 
     def test_rejects_assignments_to_externally_driven_inputs(self):
         for header in (b"module top(a,b,z); input a,b; output z;",
@@ -57,6 +91,15 @@ class RoutedLogicAuditTests(unittest.TestCase):
         self.assertEqual(result['status'],'equivalent')
         self.assertEqual(result['input_ports'],['a','b'])
         self.assertEqual(result['output_ports'],['z'])
+
+    def test_non_ansi_wire_ports_and_spaced_binary_digits(self):
+        source = (b"module top(a,b,z); input wire a,b; output wire z; wire n; "
+                  b"assign n=(a & 1 'B 1) & (b | 1'b/*zero*/0); assign z=n; endmodule")
+        result = self.audit(source=source)
+        self.assertEqual(result["status"], "equivalent", result)
+        self.assertEqual(result["vectors_checked"], 4)
+        changed = source.replace(b"1 'B 1", b"1 'B 0")
+        self.assertEqual(self.audit(source=changed)["status"], "not_equivalent")
 
     def test_named_numeric_interface_is_audited_without_boolean_rewriting(self):
         source=b'module top(1,2,22); input 1,2; output 22; wire 22; assign 22=1 & 2; endmodule'

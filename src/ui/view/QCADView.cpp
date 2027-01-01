@@ -162,6 +162,24 @@ void QCADView::drawForeground(QPainter *painter, const QRectF &rect)
         drawGrid(painter, rect);
     if (canvas && canvas->tileOverlay)
         drawTileOverview(painter, canvas, rect);
+    // Other layers and opaque tile previews can cover the selected cell.
+    // Keep its outline above them and out of the document's vector exports.
+    if (canvas) {
+        const auto selected = canvas->selectedItems();
+        if (!selected.isEmpty()) {
+            painter->save();
+            QPen outline(Qt::red, 2);
+            outline.setCosmetic(true);
+            painter->setPen(outline);
+            painter->setBrush(Qt::NoBrush);
+            for (auto *item : selected) {
+                if (item->type() != QCADCellItem::Type || !item->isVisible()) continue;
+                const auto bounds = item->sceneBoundingRect();
+                if (rect.intersects(bounds)) painter->drawRect(bounds.adjusted(1, 1, -1, -1));
+            }
+            painter->restore();
+        }
+    }
     if (canvas && !canvas->tileSites().isEmpty() && clockMenuTarget.isEmpty() && !clockHighlight.isEmpty()) {
         if (!placedHere) canvas->drawTilePreview(painter, clockHighlight);
     } else if (!clockHighlight.isEmpty() && (!cellBrush || !clockMenuTarget.isEmpty())) {
@@ -385,8 +403,12 @@ qreal QCADView::minimumCanvasScale() const
     // A routed circuit can already fit below 5%. Keep a stable lower bound
     // after zooming in, independent of scroll range and prior wheel events.
     auto *canvas = qobject_cast<QCADScene *>(scene());
-    if (!canvas || !canvas->hasFastRender()) return 0.05;
-    const auto size = canvas->fastRenderBounds().size();
+    if (!canvas) return 0.05;
+    // A gate preview uses a single overview item rather than fast cell records.
+    // Its extent remains stable while zooming and panning.
+    const auto size = canvas->hasFastRender() ? canvas->fastRenderBounds().size()
+                    : canvas->isGatePreview() ? canvas->itemsBoundingRect().size() : QSizeF();
+    if (size.isEmpty()) return 0.05;
     // Keep at least a thumbnail visible even on the smallest workspace.
     return qMin<qreal>(0.05, 160.0 / qMax(size.width(), size.height()));
 }
@@ -426,5 +448,12 @@ void QCADView::mouseReleaseEvent(QMouseEvent *event){
         return;
     }
 
+    // Qt's rubber band only sees instantiated items. Resolve the final region
+    // against the tile index once, after Qt finishes its own selection update.
+    const QRect band = rubberBandRect();
     QGraphicsView::mouseReleaseEvent(event);
+    if (!band.isEmpty() && event->button() == Qt::LeftButton) {
+        if (auto *canvas = qobject_cast<QCADScene *>(scene()))
+            canvas->selectTiledCells(mapToScene(band).boundingRect());
+    }
 }

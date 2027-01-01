@@ -63,7 +63,7 @@ public:
         bool loadFile(const QString &fileName,
                       bool showStatusMessages = true);    //加载.qca文件
         bool mapIfcnFile(const QString &fileName,
-                         bool showStatusMessage = true); //加载.ifcn并映射
+                         bool showStatusMessage = true, GateLevelMapping *prepared = nullptr); //加载.ifcn并映射
         bool exportCellLevelLayout(const QString &outputPath);
         bool exportStructure3DLayout(const QString &outputPath);
         VerilogHandler *graphLayoutHandler() const { return verilogHandler; }
@@ -387,6 +387,7 @@ private:
             CellType type = CellType::NormalCell;
             QString name;
             std::shared_ptr<const simon::QCACell> importedCell;
+            QPointF labelShift;
         };
 
         struct DesignSnapshot {
@@ -412,6 +413,9 @@ private:
         QVector<QVector<QCADScene::FastCellRecord>> ioContractionOriginalFastCells;
         QVector<QCADScene::ClockRegionRecord> ioContractionOriginalClockRegions;
         DesignSnapshot ioContractionOriginalSnapshot;
+        QVector<DesignSnapshot> ioContractionOriginalHistory;
+        int ioContractionOriginalUndoIndex = -1;
+        int ioContractionOriginalSavedIndex = -1;
 
         bool sourceEditTarget = false;
         int savedSnapshotIndex = -1;

@@ -14,15 +14,7 @@ void Parse::parseVerilog(std::string fileName, ifcn::verilog::OutputBoundaryMode
     for (const auto& input : module.inputs) insert_input_node(input);
     for (const auto& output : module.outputs) insert_output_node(output);
     vec_wire = module.wires;
-    for (const auto& assignment : module.assignments)
-        parse_logicNode_string(assignment.first, assignment.second, outputBoundaryMode, allowMajority);
-    layerDivision();
-}
 
-void Parse::parse_logicNode_string(const std::string& nodeName, const std::string& lineString,
-                                  ifcn::verilog::OutputBoundaryMode outputBoundaryMode,
-                                  bool allowMajority)
-{
     ifcn::verilog::ScalarDagAdapter adapter;
     adapter.allowMajority = allowMajority;
     adapter.nodeExists = [&](const std::string& name) { return graphLink->is_inserted(name); };
@@ -40,7 +32,9 @@ void Parse::parse_logicNode_string(const std::string& nodeName, const std::strin
     adapter.addEdge = [&](const std::string& source, const std::string& target) {
         insertEdge(source, target);
     };
-    ifcn::verilog::lowerScalarAssignment(nodeName, lineString, adapter, outputBoundaryMode);
+    for (const auto& assignment : module.assignments)
+        ifcn::verilog::lowerScalarAssignment(assignment.first, assignment.second, adapter, outputBoundaryMode);
+    layerDivision();
 }
 
 inline void Parse::insert_input_node(const std::string &_string) {

@@ -383,84 +383,98 @@ bool crossingAtPathTerminal(const QPointF &crossing, const QPainterPath &path)
     return nearPoint(crossing, start, 8.0) || nearPoint(crossing, end, 8.0);
 }
 
+// Index wires once, then enumerate only the crossings that can be seen.
+// A large layout can have millions of crossings even with just 10k edges.
 class SchematicJumpLayer final : public QGraphicsItem
 {
+    struct Segment {
+        QLineF line;
+        int edge;
+    };
+    QVector<DrawnEdgeRecord> edges;
+    QVector<Segment> vertical, horizontal;
+    QColor ink;
+    QRectF bounds;
+
 public:
-    SchematicJumpLayer(const QPainterPath &bridges, bool logicOnly)
-        : path(bridges), ink(wireColor(logicOnly))
+    SchematicJumpLayer(QVector<DrawnEdgeRecord> drawnEdges, bool logicOnly)
+        : edges(std::move(drawnEdges)), ink(wireColor(logicOnly))
     {
         setAcceptedMouseButtons(Qt::NoButton);
+        setFlag(ItemUsesExtendedStyleOption);
         setZValue(1.8);
+        for (int i = 0; i < edges.size(); ++i) {
+            const auto &path = edges[i].path;
+            bounds |= path.controlPointRect().adjusted(-9, -9, 9, 9);
+            for (int j = 1; j < path.elementCount(); ++j) {
+                const QLineF segment(path.elementAt(j - 1), path.elementAt(j));
+                if (segment.length() <= 1.0) continue;
+                if (qAbs(segment.dx()) <= 0.5) vertical.append({segment, i});
+                else if (qAbs(segment.dy()) <= 0.5) horizontal.append({segment, i});
+            }
+        }
+        std::sort(vertical.begin(), vertical.end(), [](const Segment &a, const Segment &b) {
+            return a.line.x1() < b.line.x1();
+        });
+        std::sort(horizontal.begin(), horizontal.end(), [](const Segment &a, const Segment &b) {
+            return a.line.y1() < b.line.y1();
+        });
     }
 
-    QRectF boundingRect() const override { return path.controlPointRect().adjusted(-1.2, -1.2, 1.2, 1.2); }
+    QRectF boundingRect() const override { return bounds; }
 
-    void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *) override
     {
         // The 12-unit bridge is subpixel at overview scale.
         if (QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform()) < 0.12)
             return;
         painter->setPen(QPen(ink, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter->setBrush(Qt::NoBrush);
-        painter->drawPath(path);
+        constexpr qreal tolerance = 1.0;
+        constexpr qreal radius = 6.0;
+        const QRectF view = option->exposedRect.adjusted(-8, -8, 8, 8);
+        QPainterPath bridges;
+        QSet<int> seen;
+        int row = 0;
+        auto h = std::lower_bound(horizontal.cbegin(), horizontal.cend(), view.top(),
+                                  [](const Segment &s, qreal y) { return s.line.y1() < y; });
+        for (; h != horizontal.cend() && h->line.y1() <= view.bottom(); ++h) {
+            const qreal xMin = qMax(view.left(), qMin(h->line.x1(), h->line.x2()) - tolerance);
+            const qreal xMax = qMin(view.right(), qMax(h->line.x1(), h->line.x2()) + tolerance);
+            if (xMin > xMax) continue;
+            const qreal y = h->line.y1();
+            if (row != qRound(y * 10)) {
+                row = qRound(y * 10);
+                seen.clear();
+            }
+            auto it = std::lower_bound(vertical.cbegin(), vertical.cend(), xMin,
+                                       [](const Segment &v, qreal x) { return v.line.x1() < x; });
+            for (; it != vertical.cend() && it->line.x1() <= xMax; ++it) {
+                if (y < qMin(it->line.y1(), it->line.y2()) - tolerance ||
+                    y > qMax(it->line.y1(), it->line.y2()) + tolerance) continue;
+                const auto &a = edges.at(h->edge);
+                const auto &b = edges.at(it->edge);
+                if (a.source == b.source || a.sink == b.sink) continue;
+                const qreal x = it->line.x1();
+                if (crossingAtPathTerminal({x, y}, a.path) || crossingAtPathTerminal({x, y}, b.path))
+                    continue;
+                const int key = qRound(x * 10);
+                if (seen.contains(key)) continue;
+                seen.insert(key);
+                bridges.moveTo(x - radius, y);
+                bridges.cubicTo(x - radius * 0.55, y - radius * 0.95,
+                                x + radius * 0.55, y - radius * 0.95,
+                                x + radius, y);
+                // Export may request the whole scene in one paint call.
+                if (bridges.elementCount() >= 4096) {
+                    painter->drawPath(bridges);
+                    bridges = QPainterPath();
+                }
+            }
+        }
+        if (!bridges.isEmpty()) painter->drawPath(bridges);
     }
-
-private:
-    QPainterPath path;
-    QColor ink;
 };
-
-void addCrossingJumpMarkers(QGraphicsScene *scene, const QVector<DrawnEdgeRecord> &edges, bool logicOnly)
-{
-    // Only vertical wires in a horizontal segment's x range can cross it.
-    struct Segment {
-        QLineF line;
-        int edge;
-    };
-    QVector<Segment> vertical, horizontal;
-    for (int i = 0; i < edges.size(); ++i) {
-        const auto &path = edges[i].path;
-        for (int j = 1; j < path.elementCount(); ++j) {
-            const QLineF segment(path.elementAt(j - 1), path.elementAt(j));
-            if (segment.length() <= 1.0) continue;
-            if (qAbs(segment.dx()) <= 0.5) vertical.append({segment, i});
-            else if (qAbs(segment.dy()) <= 0.5) horizontal.append({segment, i});
-        }
-    }
-    std::sort(vertical.begin(), vertical.end(), [](const Segment &a, const Segment &b) {
-        return a.line.x1() < b.line.x1();
-    });
-
-    constexpr qreal tolerance = 1.0;
-    constexpr qreal radius = 6.0;
-    QPainterPath bridges;
-    QSet<QPair<int, int>> seen;
-    for (const Segment &h : std::as_const(horizontal)) {
-        const qreal xMin = qMin(h.line.x1(), h.line.x2()) - tolerance;
-        const qreal xMax = qMax(h.line.x1(), h.line.x2()) + tolerance;
-        const qreal y = h.line.y1();
-        auto it = std::lower_bound(vertical.cbegin(), vertical.cend(), xMin,
-                                   [](const Segment &v, qreal x) { return v.line.x1() < x; });
-        for (; it != vertical.cend() && it->line.x1() <= xMax; ++it) {
-            if (y < qMin(it->line.y1(), it->line.y2()) - tolerance ||
-                y > qMax(it->line.y1(), it->line.y2()) + tolerance) continue;
-            const auto &a = edges[h.edge];
-            const auto &b = edges[it->edge];
-            if (a.source == b.source || a.sink == b.sink) continue;
-            const qreal x = it->line.x1();
-            if (crossingAtPathTerminal({x, y}, a.path) || crossingAtPathTerminal({x, y}, b.path))
-                continue;
-            const auto key = qMakePair(qRound(x * 10), qRound(y * 10));
-            if (seen.contains(key)) continue;
-            seen.insert(key);
-            bridges.moveTo(x - radius, y);
-            bridges.cubicTo(x - radius * 0.55, y - radius * 0.95,
-                            x + radius * 0.55, y - radius * 0.95,
-                            x + radius, y);
-        }
-    }
-    if (!bridges.isEmpty()) scene->addItem(new SchematicJumpLayer(bridges, logicOnly));
-}
 } // namespace
 
 class CircuitSchematicNodeItem : public QGraphicsItem
@@ -913,8 +927,8 @@ void CircuitSchematicView::setCircuit(const QString &circuitName,
         }
     }
     // Keep the existing limit on decorations for live Verilog previews.
-    if (!logicOnly || drawnEdges.size() <= 512)
-        addCrossingJumpMarkers(schematicScene, drawnEdges, logicOnly);
+    if (!drawnEdges.isEmpty() && (!logicOnly || drawnEdges.size() <= 512))
+        schematicScene->addItem(new SchematicJumpLayer(std::move(drawnEdges), logicOnly));
 
     schematicScene->setSceneRect(schematicScene->itemsBoundingRect().adjusted(-28.0, -28.0, 28.0, 28.0));
     emit circuitAvailable(true);

@@ -84,7 +84,6 @@ private:
     //分层算法：分层算法需要获取电路所有输入节点的index和输出节点的index
     void layerDivision(std::set<std::string> &_inputNode,std::set<std::string> &_outputNode);
     void caculateVertexDegree();
-    void layerRecursive(std::set<int> &_vertex, std::vector<bool>& _is_traversed, int &_currentLevel);
     const int getVertexLayer(const int& _index)const;
 
 private:
@@ -97,7 +96,7 @@ private:
     std::set<int> inputVertexIndexVec;
     std::set<int> outputVertexIndexVec;
 
-    std::map<uint8_t, std::vector<std::pair<uint64_t,uint64_t>>> sameIndegreeLayerNode;
+    std::map<int, std::vector<std::pair<uint64_t,uint64_t>>> sameIndegreeLayerNode;
     std::vector<std::pair<unsigned int ,unsigned int>> differIndegreeLayerNodePair;
 
     uint64_t m_numVertices;   
@@ -352,10 +351,27 @@ void CrossGraphLink<T>::layerDivision(std::set<std::string> &_inputNode,std::set
     caculateVertexDegree();
     std::vector<bool> is_traversed(m_verticesArray.size(), false);
     int currentLevel = 0;
-    // 递归, 第一次传入所有的输入节点
-    layerRecursive(inputVertexIndexVec, is_traversed, currentLevel);
+    // Visit each layer iteratively. Only terminal outputs wait for the final
+    // layer, since an observed output can also be the driver of a later gate.
+    std::vector<uint64_t> pending;
+    pending.reserve(m_verticesArray.size());
+    for (const auto& vertex : m_verticesArray) pending.push_back(vertex.indegree);
+    std::set<int> ready(inputVertexIndexVec);
+    while (!ready.empty()) {
+        layerNodeDivVec.push_back(std::move(ready));
+        ready.clear();
+        for (int v : layerNodeDivVec.back()) {
+            is_traversed[v] = true;
+            m_verticesArray[v].layer = currentLevel;
+            for (int sink : outDegreeIndex.at(v)) {
+                if (--pending[sink] != 0) continue;
+                if (outputVertexIndexVec.count(sink) && outDegreeIndex.at(sink).empty()) continue;
+                ready.insert(sink);
+            }
+        }
+        ++currentLevel;
+    }
 
-    // currentLevel ++;
     std::set<int> lastLayerIndex;
     for (int i = 0; i < is_traversed.size(); ++i) {
         if (!is_traversed[i] ) {
@@ -377,62 +393,6 @@ void CrossGraphLink<T>::layerDivision(std::set<std::string> &_inputNode,std::set
         layerNodeDivVec.push_back(lastLayerIndex);
     }
     max_layer = layerNodeDivVec.size();
-}
-
-template<typename T>
-void CrossGraphLink<T>::layerRecursive(std::set<int> &_vertex, std::vector<bool>& _is_traversed, int &_currentLevel){
-
-    // 获取每一层的节点，进行保存
-    layerNodeDivVec.push_back(_vertex);
-
-    // 该层所有节点层级赋值为, 该层节点的所有出度节点放入容器。
-    std::set<int> nextLayerIndex;
-    // nextLayerIndex.clear();
-    for(auto &v : _vertex){
-        _is_traversed[v] = true;
-        m_verticesArray[v].layer = _currentLevel;
-        if(outDegreeIndex.find(v) != outDegreeIndex.end()){
-            auto vec = outDegreeIndex[v];
-            //节点不一定会有出度
-            if(!vec.empty()){
-                for(auto &i : vec){
-                    // _is_traversed[i] = true;
-                    nextLayerIndex.insert(i);
-                }
-            }
-        }
-    }
-
-    _currentLevel ++;
-
-    //对该层节点的所有出度节点的入度进行检查， 如果有入度是上一个函数未曾访问过的，则放入errorIndex中，
-    //如果该节点的所有入度都是上一个层级,则该节点层级+1.
-    std::set<int> errorIndex;
-    for(auto &i :nextLayerIndex){
-        auto vec = inDegreeIndex[i];
-        for(auto &v : vec){
-            //这里格外注意v是当前节点的入读index， i才是当前节点，不要弄混淆了，有的电路的输出会有出度，所以这里还得加上出度为空的限制
-            if(_is_traversed[v] == false || ((outputVertexIndexVec.find(i) != outputVertexIndexVec.end()) && outDegreeIndex.at(i).empty()))
-            // if(_is_traversed[v] == false)
-                errorIndex.insert(i);
-        }
-        m_verticesArray[i].layer = _currentLevel;
-    }
-
-    //纠正，不放入下一层节点容器中，设置为未访问节点。
-    if(!errorIndex.empty()){
-        for(auto & i: errorIndex){
-            nextLayerIndex.erase(i);
-            _is_traversed[i] = false;
-        }
-    }
-
-    //递归终止条件：只要下一层节点不为空，说明出度还有节点，当该层节点的所有出度全部为0时，证明全部遍历完成
-    if(!nextLayerIndex.empty()){
-        layerRecursive(nextLayerIndex, _is_traversed, _currentLevel);
-    }
-
-    return;
 }
 
 template<typename T>

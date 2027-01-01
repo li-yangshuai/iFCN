@@ -47,6 +47,13 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(parsed["input_ports"], ["a", "b"])
         self.assertEqual(parsed["assignments"]["y"][0], "|")
 
+    def test_literal_digit_is_not_a_numeric_port(self):
+        source = (b"module m(1,y); input wire 1; output wire y; "
+                  b"assign y=1 ^ 1/*width*/'B 1; endmodule")
+        parsed = source_structure(source)
+        self.assertEqual(parsed["assignments"]["y"],
+                         ("^", ("value", "ifcn_name_31"), ("value", "1'b1")))
+
     def test_rejects_invalid_source(self):
         for source in (b"module m(a,y); input a; output y; assign y=z; endmodule",
                        b"module m(a,y); input a; output y; assign y=~y; endmodule",
@@ -58,6 +65,22 @@ class StructureTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_Z3, "Optional Z3 unavailable; set IFCN_TEST_Z3_ROOT for SAT regressions")
 class SatTests(unittest.TestCase):
+    def test_nested_parity_at_scalar_depth_limit(self):
+        _, dag = chain(3)
+        expr = "(" * 256 + "a0 & a1 & a2" + " ~^ a1)" * 256
+        source = f"module m(input a0,a1,a2,output y); assign y={expr}; endmodule".encode()
+        report = verify_sat_bytes(source, json.dumps(dag).encode(), z3_root=Z3_ROOT)
+        self.assertEqual(report["status"], "equivalent", report)
+
+    def test_non_ansi_wire_ports_and_uppercase_binary(self):
+        _, dag = chain(3)
+        source = (b"module m(a0,a1,a2,y); input wire a0,a1,a2; output wire y; "
+                  b"assign y=(a0 & a1 & a2) | 1'B /*zero*/ 0; endmodule")
+        for digit, expected in ((b"0", "equivalent"), (b"1", "not_equivalent")):
+            modified = source.replace(b"*/ 0", b"*/ " + digit)
+            report = verify_sat_bytes(modified, json.dumps(dag).encode(), z3_root=Z3_ROOT)
+            self.assertEqual(report["status"], expected, report)
+
     def test_numeric_source_names_and_port_wire_redeclaration_are_audited(self):
         source = b'module m(1,2,22); input 1,2; output 22; wire 22; assign 22=1 & 2; endmodule'
         dag = {'schema': 'ifcn.dag.v1', 'input_count': 2, 'output_count': 1,

@@ -10,7 +10,14 @@ from __future__ import annotations
 
 import itertools
 import keyword
+import operator
 import re
+
+
+def _binary_literals(text: str) -> str:
+    # Width, base and digit are separate tokens. Preserve one canonical
+    # spelling so a legacy port named 0 or 1 cannot capture a literal digit.
+    return re.sub(r"\b1\s*'[bB]\s*([01])\b", r"1'b\1", text)
 
 
 def canonicalize_identifiers(source: str) -> tuple[str, dict[str, str]]:
@@ -21,6 +28,7 @@ def canonicalize_identifiers(source: str) -> tuple[str, dict[str, str]]:
     based literals are never names. The returned original-name -> safe-name
     map is injective and exposes every nonidentity rename to the audit trail.
     """
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
     token = re.compile(r"\\[^\s]+|//[^\n]*|/\*.*?\*/|[0-9]+'[sS]?[bBoOdDhH][0-9a-fA-F_xXzZ?]+|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+", re.S)
     plain, escaped_plain = set(), set()
     for match in token.finditer(source):
@@ -33,7 +41,10 @@ def canonicalize_identifiers(source: str) -> tuple[str, dict[str, str]]:
     reserved = set(plain)
     # Escaped keywords are legal signal names; emitting them without the
     # escape would change their token class in the scalar parser.
-    keywords = set("""always always_comb always_ff always_latch and assign automatic begin buf bufif0 bufif1
+    # These SystemVerilog keywords are ordinary Verilog-2005 identifiers.
+    # Rename both spellings so an escaped reference still names its driver.
+    sv_keywords = {"always_comb", "always_ff", "always_latch"}
+    keywords = sv_keywords | set("""always and assign automatic begin buf bufif0 bufif1
         case casex casez cell cmos config deassign default defparam design disable edge else end endcase
         endconfig endfunction endgenerate endmodule endprimitive endspecify endtable endtask event for
         force forever fork function generate genvar highz0 highz1 if ifnone incdir include initial inout
@@ -63,18 +74,20 @@ def canonicalize_identifiers(source: str) -> tuple[str, dict[str, str]]:
         if word.startswith(("//", "/*")):
             return "\n" * word.count("\n") or " "
         if word.startswith("\\"):
-            return safe(word[1:])
-        if "$" in word:
+            # The backslash itself starts a token. Removing it without a
+            # separator would turn "input wire\a " into one port named wirea.
+            return " " + safe(word[1:])
+        if "$" in word or word in sv_keywords:
             return safe(word)
         if keyword.iskeyword(word) and word not in keywords:
             return safe(word)
         return word
 
-    text = token.sub(first, source)
+    text = _binary_literals(token.sub(first, source))
     # This pass sees only plain scalar spellings. It deliberately does not
     # infer declarations from assignment operands or numbers in literals.
     numeric = set()
-    for declaration in re.finditer(r"\b(?:input|output|wire)\s+([^;]+);", text):
+    for declaration in re.finditer(r"\b(?:(?:input|output)\s+(?:wire\s+)?|wire\s+)([^;]+);", text):
         for name in declaration[1].split(","):
             name = name.strip()
             if re.fullmatch(r"[0-9]+", name):
@@ -94,9 +107,43 @@ def canonicalize_identifiers(source: str) -> tuple[str, dict[str, str]]:
     return text, mapping
 
 
+def verification_source(data: bytes) -> tuple[str, dict[str, str]]:
+    """Read scalar port directions with or without their optional wire type."""
+    text, aliases = canonicalize_identifiers(data.decode("utf-8-sig"))
+    return re.sub(r"\b(input|output)\s+wire(?=\s)", r"\1", text), aliases
+
+
+def scalar_port_list(header: str):
+    """Keep positional port order separate from the input and output lists."""
+    ports = []
+    directions = {"input": [], "output": []}
+    direction = None
+    ansi = re.search(r"\b(?:input|output)\b", header)
+    for field in header.split(","):
+        match = re.fullmatch(r"\s*(?:(input|output)\s+(?:wire\s+)?)?([A-Za-z_][A-Za-z0-9_]*)\s*", field)
+        if not match or (ansi and not (match[1] or direction)):
+            raise ValueError(f"Unsupported scalar module port: {field.strip()!r}")
+        direction = match[1] or direction
+        ports.append(match[2])
+        if direction:
+            directions[direction].append(match[2])
+    if len(set(ports)) != len(ports):
+        raise ValueError("Duplicate port in scalar module header")
+    if ansi and not all(directions.values()):
+        raise ValueError("ANSI ports must include both inputs and outputs")
+    return ports, directions if ansi else None
+
+
+def validate_port_declarations(ports, declarations):
+    """An audit can only certify the interface actually exposed by the module."""
+    if len(ports) != len(declarations) or set(ports) != set(declarations):
+        raise ValueError("Module header does not match its input/output declarations")
+
+
 def expression_tokens(expr: str) -> list[str]:
     # Match XNOR before the single-character operators. A space or comment
     # between ^ and ~ instead means XOR followed by unary inversion.
+    expr = _binary_literals(expr)
     tokens = re.findall(r"[A-Za-z_]\w*|\^~|~\^|[~&|^()]|1'b[01]|[01]", expr)
     if "".join(tokens) != re.sub(r"\s+", "", expr):
         raise ValueError(f"Unsupported expression: {expr!r}")
@@ -105,63 +152,93 @@ def expression_tokens(expr: str) -> list[str]:
 
 def expression_tree(expr: str):
     """Parse scalar Verilog, expressing XNOR in the shared NOT/XOR basis."""
-    tokens = expression_tokens(expr)
-    position = 0
-    operators = (("|",), ("^", "^~", "~^"), ("&",))
+    # Operator and operand stacks keep the native parser's 256-parenthesis
+    # budget independent of Python's interpreter recursion limit.
+    precedence = {"|": 1, "^": 2, "^~": 2, "~^": 2, "&": 3, "~": 4}
+    operators, operands = [], []
+    depth = 0
+    need_operand = True
 
-    def parse_atom():
-        nonlocal position
-        if position >= len(tokens):
-            raise ValueError(f"Incomplete expression: {expr!r}")
-        token = tokens[position]
-        position += 1
-        if token == "~":
-            return ("~", parse_atom())
-        if token == "(":
-            node = parse_level(0)
-            if position >= len(tokens) or tokens[position] != ")":
+    def reduce_top():
+        op = operators.pop()
+        right = operands.pop()
+        if op == "~":
+            operands.append(("~", right))
+        else:
+            left = operands.pop()
+            operands.append(("~", ("^", left, right)) if op in ("^~", "~^") else (op, left, right))
+
+    for token in expression_tokens(expr):
+        if need_operand:
+            if token == "(":
+                depth += 1
+                if depth > 256:
+                    raise ValueError("Scalar expression nesting is too deep")
+                operators.append(token)
+            elif token == "~":
+                operators.append(token)
+            elif token in precedence or token == ")":
+                raise ValueError(f"Unexpected token: {token}")
+            else:
+                operands.append(("value", token))
+                need_operand = False
+        elif token == ")":
+            if not depth:
                 raise ValueError(f"Unbalanced expression: {expr!r}")
-            position += 1
-            return node
-        if token in ("&", "|", "^", "^~", "~^", ")"):
+            while operators[-1] != "(":
+                reduce_top()
+            operators.pop()
+            depth -= 1
+        elif token in precedence and token != "~":
+            while operators and precedence.get(operators[-1], 0) >= precedence[token]:
+                reduce_top()
+            operators.append(token)
+            need_operand = True
+        else:
             raise ValueError(f"Unexpected token: {token}")
-        return ("value", token)
+    if need_operand or depth:
+        raise ValueError(f"Incomplete expression: {expr!r}")
+    while operators:
+        reduce_top()
+    return operands[0]
 
-    def parse_level(level):
-        nonlocal position
-        if level == len(operators):
-            return parse_atom()
-        node = parse_level(level + 1)
-        while position < len(tokens) and tokens[position] in operators[level]:
-            op = tokens[position]
-            position += 1
-            right = parse_level(level + 1)
-            node = ("~", ("^", node, right)) if op in ("^~", "~^") else (op, node, right)
-        return node
 
-    result = parse_level(0)
-    if position != len(tokens):
-        raise ValueError(f"Unused tokens in {expr!r}")
-    return result
+def expression_postorder(tree):
+    """Visit the original operator tree without recursion, even for flat reductions."""
+    pending = [(tree, False)]
+    while pending:
+        node, ready = pending.pop()
+        if ready or node[0] == "value":
+            yield node
+        else:
+            pending.append((node, True))
+            for child in reversed(node[1:]):
+                pending.append((child, False))
+
+
+_BINARY_OPERATORS = {"&": operator.and_, "|": operator.or_, "^": operator.xor}
 
 
 def evaluate(tree, signals):
-    op = tree[0]
-    if op == "value":
-        token = tree[1]
-        if token in ("0", "1'b0"):
-            return 0
-        if token in ("1", "1'b1"):
-            return 1
-        return signals[token]
-    if op == "~":
-        return 1 ^ evaluate(tree[1], signals)
-    left, right = evaluate(tree[1], signals), evaluate(tree[2], signals)
-    return {"&": lambda: left & right, "|": lambda: left | right, "^": lambda: left ^ right}[op]()
+    values = []
+    for node in expression_postorder(tree):
+        op = node[0]
+        if op == "value":
+            token = node[1]
+            if token in ("0", "1", "1'b0", "1'b1"):
+                values.append(int(token[-1]))
+            else:
+                values.append(signals[token])
+        elif op == "~":
+            values[-1] ^= 1
+        else:
+            right = values.pop()
+            values[-1] = _BINARY_OPERATORS[op](values[-1], right)
+    return values[0]
 
 
 def analyze(data: bytes) -> dict:
-    text, identifier_map = canonicalize_identifiers(data.decode("utf-8-sig"))
+    text, identifier_map = verification_source(data)
     module = re.search(r"\bmodule\s+(\w+)\s*\(([^)]*)\)\s*;", text)
     if not module or len(re.findall(r"\bmodule\b", text)) != 1:
         raise ValueError("Exactly one old-style scalar module is required")
@@ -176,6 +253,8 @@ def analyze(data: bytes) -> dict:
         return result
 
     inputs, outputs = ports("input"), ports("output")
+    header, _ = scalar_port_list(module[2])
+    validate_port_declarations(header, inputs + outputs)
     if set(inputs) & set(outputs):
         raise ValueError("Input and output declarations overlap")
     assignments = re.findall(r"\bassign\s+(\w+)\s*=\s*([^;]+);", text)
@@ -200,13 +279,12 @@ def analyze(data: bytes) -> dict:
                 raise ValueError("Undefined input or cyclic assign dependency")
             pending = remaining
         rows.append([signals[name] for name in outputs])
-    header = [part.strip() for part in module.group(2).split(",")]
     return {
         "module": module.group(1),
         "input_ports": inputs,
         "output_ports": outputs,
         "header_ports": header,
-        "header_matches_declarations": set(header) == set(inputs + outputs),
+        "header_matches_declarations": True,
         "assignments": len(assignments),
         "expression_operators": sum(len(re.findall(r"\^~|~\^|[~&|^]", expr)) for _, expr in assignments),
         "truth_table": rows,

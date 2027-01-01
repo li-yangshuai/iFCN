@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from contextlib import suppress
 import errno
+import hashlib
 from itertools import chain
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -23,11 +26,12 @@ from ifcn.layout_validation import route_check_names
 from ifcn.logic import canonicalize_identifiers
 from src.circuit_parse import CircuitParser
 from src.large_wave_plan import compact, initial_orders, make_plan
+from src.large_wave_output import file_sha256, publish, recover_interrupted, result_basename
 from src.toolkit import _mapping_metrics_executable, generate_gate_level_mapping_file
 
 
 ALGORITHM = "2ddwave_lgd_large"
-OBJECTIVES = ("initial", "area", "cross", "balance")
+OBJECTIVES = ("initial", "cross", "area", "balance", "sa")
 DEVICES = ("auto", "cpu", "gpu")
 AUTO_GPU_MIN_NODES = 256
 SPARSE_NODE_LIMIT = 1_000_000
@@ -47,7 +51,9 @@ def solver_executable():
 def _parse_compact_circuit(source, work):
     # The native gate basis has no constant-output primitive. Expand standalone
     # scalar constants using one of the circuit's own inputs, in a private copy.
-    text, aliases = canonicalize_identifiers(source.read_text(encoding="utf-8-sig"))
+    data = source.read_bytes()
+    source_text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    text, aliases = canonicalize_identifiers(source_text)
     constant = re.compile(r"\bassign\s+([A-Za-z_]\w*)\s*=\s*1'[bB]([01])\s*;")
     first = re.search(r"\binput\s+(?:wire\s+)?([A-Za-z_]\w*)\b", text)
     if first:
@@ -58,10 +64,13 @@ def _parse_compact_circuit(source, work):
             return f"assign {match[1]} = {signal} {operator} ~{signal};"
 
         text = constant.sub(lower, text)
-    canonical = work / "input.v"
-    canonical.write_text(text, encoding="utf-8")
-    parser = CircuitParser(str(canonical), "compact", keep_fanout=True)
+    # Direct callers may pass the directory containing their own input.v.
+    with tempfile.TemporaryDirectory(dir=work) as scratch:
+        canonical = Path(scratch) / "input.v"
+        canonical.write_text(text, encoding="utf-8")
+        parser = CircuitParser(str(canonical), "compact", keep_fanout=True)
     parser.fileName, parser.filePath = source.name, str(source)
+    parser.source_sha256 = hashlib.sha256(data).hexdigest()
     return parser, aliases
 
 
@@ -118,6 +127,10 @@ def _balance_metrics(messages, area_slack, coords):
 
 def _checked_device(objective, device):
     if device is None:
+        return "cpu"
+    if objective == "sa":
+        if device != "cpu":
+            raise ValueError("Three-stage SA runs on the CPU. Use --device cpu or omit --device.")
         return "cpu"
     if device not in DEVICES or objective not in ("area", "cross", "balance"):
         raise ValueError("--device auto|cpu|gpu requires --objective area, cross or balance.")
@@ -195,11 +208,11 @@ def optimize(solver, parser, objective=None, area_slack=None, *, device=None, me
     lines.extend(f"{x} {y}" for x, y in xy)
     lines.extend(f"{u} {v} {a}" for (u, v), a in zip(links, axes, strict=True))
     command = [solver]
-    if objective is None:
+    if objective in (None, "sa"):
+        # SA starts from the port assignment of the original scheduling pass.
+        # Its three node orders are generated independently in the solver.
         lines.extend(initial_orders(len(ids), parser.InputNodesNum, links))
-    else:
-        # Share the deterministic ALAP seed with the initial view. The native
-        # optimizer constructs its own additional TopoWave orders.
+    if objective is not None:
         command.extend(["--objective", objective])
         if objective == "balance":
             command.extend(["--area-slack", str(area_slack)])
@@ -217,6 +230,13 @@ def optimize(solver, parser, objective=None, area_slack=None, *, device=None, me
         raise RuntimeError(f"2DDWave optimizer did not confirm objective '{objective}'. "
                            "Update ifcn_large_2ddwave and the Python backend together.")
     gpu = _gpu_metrics(messages, actual)
+    if objective == "sa":
+        records = [line for line in messages if line.startswith("IFCN_SA")]
+        match = re.fullmatch(r"IFCN_SA ([123]) ([123])", records[0]) if len(records) == 1 else None
+        if not match:
+            raise RuntimeError("Three-stage SA did not confirm its selected start and stage.")
+        if metrics is not None:
+            metrics.update(sa_start=("D_L", "D_H", "R")[int(match[1]) - 1], sa_stage=int(match[2]))
     rows = result.stdout.splitlines()
     if len(rows) != len(ids) + 1:
         raise ValueError("Missing coordinates from 2DDWave optimizer")
@@ -325,28 +345,38 @@ def mapped_crossings(path):
     raise ValueError("Missing crossover count from device mapping")
 
 
-def generate(source, output_dir, objective=None, area_slack=None, device=None):
+def generate(source, output_dir, objective=None, area_slack=None, device=None, *,
+             gui_work=None, source_sha256=None):
     area_slack = _checked_area_slack(objective, area_slack)
     requested = _checked_device(objective, device)
-    solver = solver_executable()
-    started = time.monotonic()
-    stem = source.stem + "_large_2ddwave"
+    stem = result_basename(source) + "_large_2ddwave"
     if objective is not None:
         stem += "_" + objective
     if area_slack:
         stem += "_" + str(area_slack)
     if requested != "cpu":
         stem += "_" + requested
+    destination = output_dir / (stem + ".ifcn")
+    report_path = output_dir / (stem + "_summary.json")
+    recover_interrupted(destination, report_path)
+    solver = solver_executable()
     output_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output_dir, prefix=".large-") as tmp:
+    started = time.monotonic()
+    # A GUI run owns a separate parent directory. The window can clean it
+    # even if the Python interpreter or one of its native helpers crashes.
+    scratch = output_dir if gui_work is None else gui_work
+    with tempfile.TemporaryDirectory(dir=scratch, prefix=".large-") as tmp:
         work = Path(tmp)
         parser, aliases = parse_circuit(source, work)
+        if source_sha256 is not None and source_sha256 != parser.source_sha256:
+            raise ValueError(f"Input changed before layout: {source}. Run Place & Route again.")
         metrics = {}
         coords, edges, axes = optimize(solver, parser, objective, area_slack,
                                        device=device, metrics=metrics)
         print("IFCN_STAGE validate", flush=True)
         drc = validate(parser, coords, edges, axes)
-        elapsed = time.monotonic() - started
+        routed = time.monotonic()
+        elapsed = routed - started
         width = 1 + max(x for x, _ in coords.values())
         height = 1 + max(y for _, y in coords.values())
         # Right/down routes use exactly the wave difference in tiles. Compute
@@ -364,44 +394,80 @@ def generate(source, output_dir, objective=None, area_slack=None, device=None):
             algorithm_id=ALGORITHM, algorithm_description="2DDWave-LGD Large",
             clock_scheme_name="2DDWave", clock_template_ok=True, phase_cycle=4,
             objective=objective, wire_length=wire_length,
-            run_time_sec=elapsed, aligned_wave_cp=cp,
+            run_time_sec=elapsed, aligned_wave_cp=cp, export_started=routed,
         )
         staged = Path(generate_gate_level_mapping_file(layout, work, stem, verbose=False))
-        destination = output_dir / staged.name
-        report = dict(algorithm=ALGORITHM, ifcn=str(destination), benchmark=str(source),
+        report = dict(algorithm=ALGORITHM, ifcn=str(destination), benchmark=str(source.absolute()),
                       nodes=len(coords), edges=len(edges), width=width, height=height,
                       area=width*height, critical_path=cp, clocks=cp/4,
                       layout_legal=True, input_sync_ok=True,
                       physical_output_check="not_run", checks=drc["checks"],
-                      identifiers=aliases, run_time_sec=elapsed, **metrics)
+                      identifiers=aliases, run_time_sec=elapsed,
+                      mapping_export_sec=layout.mapping_export_sec,
+                      backend_time_sec=elapsed + layout.mapping_export_sec, **metrics)
+        # A CLI rerun can replace the same output as another desktop window.
+        # Bind both to the input and layout bytes for cache verification.
+        report.update(run_id=(gui_work or work).name, source_sha256=parser.source_sha256,
+                      ifcn_sha256=file_sha256(staged))
         if objective is None:
             report["repeat_crossings"] = 0
         else:
             report.update(objective=objective, crossings=mapped_crossings(staged),
                           wire_length=wire_length)
-        summary = work / (stem + "_summary.json")
+        summary = work / report_path.name
         summary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        staged.replace(destination)
-        summary.replace(output_dir / summary.name)
+        publish(staged, summary, output_dir, gui_work, source=source, source_sha256=parser.source_sha256)
         return destination
 
 
+def _report_result(path):
+    result_line = f"IFCN_RESULT {path}"
+    try:
+        print(result_line, flush=True)
+    except BrokenPipeError:
+        # The reader stopped after a progress line. Both files are already
+        # committed. Do not retry the failed flush during interpreter exit.
+        with suppress(BrokenPipeError):
+            sys.stdout.close()
+        with suppress(OSError):
+            os.write(2, (result_line + "\n").encode("utf-8", "backslashreplace"))
+
+
+def _terminate(signum, _frame):
+    # Unwind subprocess.run and TemporaryDirectory on a scheduler timeout.
+    # Ignore a repeated TERM while killing/reaping the child or rolling back.
+    signal.signal(signum, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    # The machine-readable result line includes the original filename, even
+    # when a redirected Windows stdout defaults to a legacy code page.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--benchmark", type=Path, required=True)
     cli.add_argument("--output-dir", type=Path, required=True)
     cli.add_argument("--objective", choices=OBJECTIVES,
-                     help="Save the initial plan or optimize area, crossings, or their balance.")
+                     help="Save the initial plan, prioritize crossings or area, balance both, or run three-stage SA.")
     cli.add_argument("--area-slack", type=int, metavar="N",
                      help="For balance only, allow 0 to 100 percent more area than the "
                           "area-first layout (default 0).")
     cli.add_argument("--device", choices=DEVICES,
-                     help="For area, cross or balance only. Default CPU. Auto tries CUDA "
+                     help="SA uses CPU only. For area, cross or balance, auto tries CUDA "
                           f"from {AUTO_GPU_MIN_NODES} nodes. GPU requires CUDA.")
+    cli.add_argument("--gui-work", type=Path, help=argparse.SUPPRESS)
+    cli.add_argument("--source-sha256", help=argparse.SUPPRESS)
     args = cli.parse_args()
+    if os.name == "posix":
+        signal.signal(signal.SIGTERM, _terminate)
     try:
-        path = generate(args.benchmark.resolve(), args.output_dir.resolve(),
-                        args.objective, args.area_slack, args.device)
+        if args.gui_work is not None and os.name == "nt" and sys.stdin.readline().strip() != "start":
+            sys.exit("The layout window closed before the run started.")
+        # Keep the selected name even when the input is a symbolic link.
+        path = generate(args.benchmark.absolute(), args.output_dir.resolve(),
+                        args.objective, args.area_slack, args.device, gui_work=args.gui_work,
+                        source_sha256=args.source_sha256)
     except (RuntimeError, ValueError, OSError) as exc:
         sys.exit(f"2DDWave-LGD Large: {exc}")
-    print(f"IFCN_RESULT {path}", flush=True)
+    _report_result(path)

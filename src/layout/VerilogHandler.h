@@ -3,9 +3,11 @@
 
 #include "layout/LayoutOptions.h"
 #include <QObject>
+#include <QPointer>
 #include <QMap>
 #include <QString>
 #include <map>
+#include <memory>
 #include <parsing/parse.h>
 #include <layout/algorithms/genetic.h>
 #include <layout/grid/grid.h>
@@ -17,8 +19,10 @@
 #include "ui/items/QCADCellItem.h"
 
 using namespace fcngraph;
+namespace ifcn::large2ddwave { class WaveProcess; }
 class MainWindow;
 class QProcess;
+class QTemporaryDir;
 class QThread;
 namespace fcngraph { struct IrregularLayoutResult; }
 
@@ -35,7 +39,12 @@ public:
     void generateSVG();
 
     void selectWaveGoal(const QString &goal, int areaSlack = 0, const QString &device = QStringLiteral("auto"));
+    static bool waveDeviceSelectable(const QString &goal)
+    {
+        return goal == "cross" || goal == "area" || goal == "balance";
+    }
     void clearWaveChoices();
+    void cancelLarge2DDWave();
     QString waveGoal() const { return wave.current; }
     QString waveDevice() const { return wave.requestedDevice; }
     QString waveDeviceNote() const;
@@ -61,6 +70,8 @@ private:
         int area, crossings;
         QString device, note;
         int gpuCandidates;
+        QString runId;
+        QByteArray layoutFingerprint;
     };
     struct WaveSession {
         QString source, current;
@@ -72,8 +83,8 @@ private:
     } wave;
     quint64 designRevision = 0;
     void runLarge2DDWave(const QString &filePath, const QString &goal, int areaSlack = 0,
-                         const QString &device = QStringLiteral("cpu"));
-    void showWaveResult(WaveSession session);
+                         const QString &devicePreference = QStringLiteral("auto"), bool reuseSession = false);
+    void showWaveResult(WaveSession session, std::shared_ptr<QTemporaryDir> scratch = {});
     void runGraphRender(const QString &filePath, const LayoutOptions &options);
 
     void finishGraphRender(const QString &filePath, const LayoutOptions &settings,
@@ -85,6 +96,8 @@ private:
     bool heuristicLayoutRunning = false;
     bool sequentialLayoutRunning = false;
     bool largeWaveRunning = false;
+    QPointer<ifcn::large2ddwave::WaveProcess> waveProcess;
+    QPointer<QThread> waveLoader;
     int optimizeNOTNode_time = 1;
 
     void mappingCellItem(std::map<unsigned int, position>& _node_pos, 

@@ -18,10 +18,11 @@
 
 namespace ifcn::verilog {
 struct LogicExpression {
-    enum class Kind { Signal, Not, And, Or, Xor, Majority };
+    enum class Kind { Signal, Constant, Not, And, Or, Xor, Majority };
     Kind kind;
     std::string signal;
     std::vector<std::shared_ptr<LogicExpression>> operands;
+    unsigned depth = 0;
 };
 using Expression = std::shared_ptr<LogicExpression>;
 using ExpressionKind = LogicExpression::Kind;
@@ -29,7 +30,13 @@ using ExpressionKind = LogicExpression::Kind;
 inline Expression expressionNode(ExpressionKind kind, std::vector<Expression> operands = {},
                           std::string signal = {})
 {
-    return std::make_shared<LogicExpression>(LogicExpression{kind, std::move(signal), std::move(operands)});
+    // The per-expression visitors and shared_ptr teardown recurse through
+    // operators. Netlist depth is handled independently by the iterative DFS.
+    unsigned depth = 0;
+    for (const auto& operand : operands) depth = std::max(depth, operand->depth + 1);
+    if (depth > 512)
+        throw std::runtime_error("Scalar expression nesting is too deep, split it into wire assignments");
+    return std::make_shared<LogicExpression>(LogicExpression{kind, std::move(signal), std::move(operands), depth});
 }
 
 // Scalar bitwise Verilog precedence: parentheses/unary ~, &, ^/^~/~^, then |.
@@ -38,14 +45,14 @@ class LogicExpressionParser {
 public:
     explicit LogicExpressionParser(const std::string& source) : source_(source) {}
     Expression parse() {
-        auto result = parseOr();
+        auto result = parseBinary(0);
         skipSpace();
         if (offset_ != source_.size()) fail("unexpected token");
         return result;
     }
 private:
     const std::string& source_;
-    std::size_t offset_ = 0;
+    std::size_t offset_ = 0, nesting_ = 0;
     [[noreturn]] void fail(const char* reason) const {
         throw std::runtime_error(std::string("Invalid scalar Verilog expression '") + source_ +
                                  "' at offset " + std::to_string(offset_) + ": " + reason);
@@ -59,40 +66,94 @@ private:
         ++offset_;
         return true;
     }
-    Expression parseOr() {
-        auto left = parseXor();
-        while (consume('|')) left = expressionNode(ExpressionKind::Or, {left, parseXor()});
-        return left;
-    }
-    Expression parseXor() {
-        auto left = parseAnd();
+    // Keep the original left-to-right gate order for ordinary expressions.
+    // Bound the depth of a left fold across precedence levels. Group deep
+    // chains pairwise, allowing room for XOR expansion into primitive gates.
+    Expression parseBinary(int level) {
+        if (level == 3) return parseUnary();
+        constexpr ExpressionKind kinds[] = {ExpressionKind::Or, ExpressionKind::Xor, ExpressionKind::And};
+        auto first = parseBinary(level + 1);
+        auto leftDepth = first->depth;
+        std::vector<std::pair<Expression, bool>> terms;
         while (true) {
             skipSpace();
             // Only adjacent characters form XNOR. "a ^ ~b & c" has a unary
             // inversion on b, whereas "a ^~ b & c" inverts the whole XOR.
-            const bool xnor = source_.compare(offset_, 2, "^~") == 0 ||
-                              source_.compare(offset_, 2, "~^") == 0;
+            const bool xnor = level == 1 && (source_.compare(offset_, 2, "^~") == 0 ||
+                                            source_.compare(offset_, 2, "~^") == 0);
             if (xnor) offset_ += 2;
-            else if (!consume('^')) break;
-            left = expressionNode(ExpressionKind::Xor, {left, parseAnd()});
-            if (xnor) left = expressionNode(ExpressionKind::Not, {left});
+            else if (!consume("|^&"[level])) break;
+            if (terms.empty()) terms.emplace_back(first, false);
+            terms.emplace_back(parseBinary(level + 1), xnor);
+            leftDepth = std::max(leftDepth, terms.back().first->depth) + (xnor ? 2u : 1u);
         }
-        return left;
-    }
-    Expression parseAnd() {
-        auto left = parseUnary();
-        while (consume('&')) left = expressionNode(ExpressionKind::And, {left, parseUnary()});
-        return left;
+        if (terms.empty()) return first;
+        const auto combine = [&](Expression left, const auto& right) {
+            auto result = expressionNode(kinds[level], {left, right.first});
+            return right.second ? expressionNode(ExpressionKind::Not, {result}) : result;
+        };
+        if (leftDepth < 128) {
+            for (std::size_t i = 1; i < terms.size(); ++i) first = combine(first, terms[i]);
+            return first;
+        }
+        if (level == 1) {
+            // Parentheses can hide a long XOR chain inside a single operand.
+            // Expose it before balancing, since each XOR expands into three
+            // levels of gates. Each XNOR negates the parity exactly once.
+            auto pending = std::move(terms);
+            std::reverse(pending.begin(), pending.end());
+            terms.clear();
+            while (!pending.empty()) {
+                auto [term, inverted] = pending.back();
+                pending.pop_back();
+                if (term->kind == ExpressionKind::Not && term->operands[0]->kind == ExpressionKind::Xor) {
+                    term = term->operands[0];
+                    inverted = !inverted;
+                }
+                if (term->kind == ExpressionKind::Xor) {
+                    pending.emplace_back(term->operands[1], inverted);
+                    pending.emplace_back(term->operands[0], false);
+                } else terms.emplace_back(term, inverted);
+            }
+        }
+        while (terms.size() > 1) {
+            for (std::size_t i = 0; i < terms.size(); i += 2) {
+                auto term = terms[i];
+                if (i + 1 < terms.size()) term.first = combine(term.first, terms[i + 1]);
+                terms[i / 2] = std::move(term);
+            }
+            terms.resize((terms.size() + 1) / 2);
+        }
+        return terms.front().first;
     }
     Expression parseUnary() {
-        if (consume('~')) return expressionNode(ExpressionKind::Not, {parseUnary()});
+        bool inverted = false;
+        while (consume('~')) inverted = !inverted;
+        auto term = parseAtom();
+        return inverted ? expressionNode(ExpressionKind::Not, {term}) : term;
+    }
+    Expression parseAtom() {
         if (consume('(')) {
-            auto nested = parseOr();
+            if (++nesting_ > 256) fail("expression nesting is too deep, split it into wire assignments");
+            auto nested = parseBinary(0);
             if (!consume(')')) fail("missing closing parenthesis");
+            --nesting_;
             return nested;
         }
         skipSpace();
         const auto start = offset_;
+        if (consume('1')) {
+            // Width, base and value are separate Verilog tokens. A comment
+            // between them has already been replaced with whitespace.
+            skipSpace();
+            if (source_.compare(offset_, 2, "'b") != 0 && source_.compare(offset_, 2, "'B") != 0)
+                fail("expected one-bit binary literal");
+            offset_ += 2;
+            skipSpace();
+            if (offset_ == source_.size() || (source_[offset_] != '0' && source_[offset_] != '1'))
+                fail("expected binary digit 0 or 1");
+            return expressionNode(ExpressionKind::Constant, {}, source_.substr(offset_++, 1));
+        }
         if (offset_ == source_.size() ||
             !(std::isalpha(static_cast<unsigned char>(source_[offset_])) || source_[offset_] == '_'))
             fail("expected a scalar signal name");
@@ -105,6 +166,47 @@ private:
         return expressionNode(ExpressionKind::Signal, {}, source_.substr(start, offset_ - start));
     }
 };
+
+// Push dependencies in reverse source order so a LIFO traversal retains
+// the existing deterministic order of drivers and hence circuit node IDs.
+template<class Push>
+inline void pushScalarDependencies(const Expression& expression, Push push)
+{
+    std::vector<Expression> pending{expression};
+    while (!pending.empty()) {
+        const auto current = pending.back();
+        pending.pop_back();
+        if (current->kind == ExpressionKind::Signal) push(current->signal);
+        else pending.insert(pending.end(), current->operands.begin(), current->operands.end());
+    }
+}
+
+// The DAG has no constant primitive. Fold one-bit constants after validating
+// all source dependencies, even those eliminated by a controlling 0 or 1.
+inline Expression foldScalarConstant(const Expression& expression)
+{
+    const auto& operands = expression->operands;
+    if (operands.empty()) return expression;
+    const auto invert = [](const Expression& term) {
+        if (term->kind == ExpressionKind::Constant)
+            return expressionNode(ExpressionKind::Constant, {}, term->signal == "0" ? "1" : "0");
+        return expressionNode(ExpressionKind::Not, {term});
+    };
+    if (expression->kind == ExpressionKind::Not)
+        return operands[0]->kind == ExpressionKind::Constant ? invert(operands[0]) : expression;
+    if (operands.size() != 2) return expression;
+    const int bit = operands[0]->kind == ExpressionKind::Constant ? 0 : 1;
+    const auto& constant = operands[bit];
+    if (constant->kind != ExpressionKind::Constant) return expression;
+    const auto& other = operands[1 - bit];
+    const bool one = constant->signal == "1";
+    switch (expression->kind) {
+    case ExpressionKind::And: return one ? other : constant;
+    case ExpressionKind::Or: return one ? constant : other;
+    case ExpressionKind::Xor: return one ? invert(other) : other;
+    default: return expression;
+    }
+}
 
 inline void collectOperands(const Expression& expression, ExpressionKind kind, std::vector<Expression>& terms)
 {
@@ -186,41 +288,17 @@ inline Expression normalizeExpression(const Expression& expression)
 struct ScalarModule {
     std::string name;
     std::set<std::string> inputs, outputs, wires;
-    std::vector<std::pair<std::string, std::string>> assignments;
+    // Keep the parsed tree through lowering. Printing an extra pair of
+    // parentheses for each binary gate can exceed the source nesting limit.
+    std::vector<std::pair<std::string, Expression>> assignments;
 };
-
-inline std::string scalarExpressionText(const Expression& expression)
-{
-    if (expression->kind == ExpressionKind::Signal) return expression->signal;
-    if (expression->kind == ExpressionKind::Not)
-        return "~(" + scalarExpressionText(expression->operands[0]) + ")";
-    if (expression->kind == ExpressionKind::Majority) {
-        const auto a = scalarExpressionText(expression->operands[0]);
-        const auto b = scalarExpressionText(expression->operands[1]);
-        const auto c = scalarExpressionText(expression->operands[2]);
-        // Keep the reader/lowerer interface as ordinary scalar Verilog. The
-        // existing exact SOP recognizer emits the single majority node.
-        return "((" + a + "&" + b + ")|(" + a + "&" + c + ")|(" + b + "&" + c + "))";
-    }
-    const char* token = expression->kind == ExpressionKind::And ? "&" :
-                        expression->kind == ExpressionKind::Or ? "|" : " ^ ";
-    std::string result = "(";
-    for (const auto& operand : expression->operands) {
-        if (result.size() > 1) result += token;
-        result += scalarExpressionText(operand);
-    }
-    return result + ")";
-}
 
 // A structural fold, not Boolean expansion: follow OR/alias assignments to
 // three products, then follow each product to one two-literal AND. A factor
 // naming another gate remains an atom, so MAJ(M1, M2, ~Cin) keeps both gates.
 // Call only after the original module has passed dependency/cycle validation.
-inline void foldScalarMajorityAssignments(ScalarModule& module)
+inline void foldScalarMajorityAssignments(ScalarModule& module, std::map<std::string, Expression>& drivers)
 {
-    std::map<std::string, Expression> drivers;
-    for (const auto& assignment : module.assignments)
-        drivers.emplace(assignment.first, LogicExpressionParser(assignment.second).parse());
     const auto resolveAlias = [&](Expression expression) {
         while (expression->kind == ExpressionKind::Signal) {
             const auto driver = drivers.find(expression->signal);
@@ -229,38 +307,38 @@ inline void foldScalarMajorityAssignments(ScalarModule& module)
         }
         return expression;
     };
-    std::function<Expression(const Expression&)> resolveLiteral;
-    resolveLiteral = [&](const Expression& expression) -> Expression {
-        if (expression->kind == ExpressionKind::Signal) {
-            const auto driver = drivers.find(expression->signal);
-            if (driver == drivers.end() ||
-                (driver->second->kind != ExpressionKind::Signal && driver->second->kind != ExpressionKind::Not))
-                return expression;
-            const auto literal = resolveLiteral(driver->second);
-            return literal ? literal : expression;
+    // Resolve literal aliases in topological order. Following long chains
+    // recursively here can exhaust the stack before any gates are emitted.
+    std::map<std::string, Expression> literals;
+    const auto resolveLiteral = [&](Expression expression) -> Expression {
+        bool inverted = false;
+        while (expression->kind == ExpressionKind::Not) {
+            inverted = !inverted;
+            expression = expression->operands[0];
         }
-        if (expression->kind == ExpressionKind::Not) {
-            const auto literal = resolveLiteral(expression->operands[0]);
-            if (!literal) return {};
-            if (literal->kind == ExpressionKind::Not) return literal->operands[0];
-            return expressionNode(ExpressionKind::Not, {literal});
-        }
-        return {};
-    };
-    std::function<void(const Expression&, std::vector<Expression>&)> sumTerms;
-    sumTerms = [&](const Expression& expression, std::vector<Expression>& terms) {
-        if (terms.size() > 3) return; // Large OR cones cannot match this pattern.
-        const auto resolved = resolveAlias(expression);
-        if (resolved->kind == ExpressionKind::Or)
-            for (const auto& child : resolved->operands) sumTerms(child, terms);
-        else terms.push_back(resolved);
+        if (expression->kind != ExpressionKind::Signal) return {};
+        const auto found = literals.find(expression->signal);
+        if (found != literals.end()) expression = found->second;
+        if (!inverted) return expression;
+        if (expression->kind == ExpressionKind::Not) return expression->operands[0];
+        return expressionNode(ExpressionKind::Not, {expression});
     };
     std::function<Expression(const Expression&)> fold;
     fold = [&](const Expression& expression) -> Expression {
         for (auto& child : expression->operands) child = fold(child);
-        if (expression->kind != ExpressionKind::Or) return expression;
-        std::vector<Expression> terms;
-        sumTerms(expression, terms);
+        const auto simplified = foldScalarConstant(expression);
+        if (simplified != expression || expression->kind != ExpressionKind::Or) return simplified;
+        std::vector<Expression> terms, pending{expression};
+        while (!pending.empty()) {
+            // Each pending subtree contributes at least one product. Stop
+            // before descending a long OR chain that cannot be a majority.
+            if (pending.size() + terms.size() > 3) return expression;
+            const auto term = resolveAlias(pending.back());
+            pending.pop_back();
+            if (term->kind == ExpressionKind::Or)
+                pending.insert(pending.end(), term->operands.rbegin(), term->operands.rend());
+            else terms.push_back(term);
+        }
         if (terms.size() != 3) return expression;
         std::vector<Expression> products;
         for (const auto& term : terms) {
@@ -277,27 +355,31 @@ inline void foldScalarMajorityAssignments(ScalarModule& module)
     };
     // The reader has topologically ordered assignments. Fold producers before
     // consumers, retaining original product drivers until every match is done.
-    for (const auto& assignment : module.assignments)
-        drivers[assignment.first] = fold(drivers.at(assignment.first));
+    for (const auto& assignment : module.assignments) {
+        auto& driver = drivers.at(assignment.first);
+        driver = fold(driver);
+        if (const auto literal = resolveLiteral(driver)) literals.emplace(assignment.first, literal);
+    }
 
-    // Keep every observed output, including equal signals and output taps used
-    // by later gates. Remove only assignments outside all output dependency cones.
-    std::set<std::string> live;
-    std::function<void(const Expression&)> visitExpression;
-    std::function<void(const std::string&)> visitSignal;
-    visitSignal = [&](const std::string& name) {
-        const auto driver = drivers.find(name);
-        if (driver != drivers.end() && live.insert(name).second) visitExpression(driver->second);
-    };
-    visitExpression = [&](const Expression& expression) {
-        if (expression->kind == ExpressionKind::Signal) visitSignal(expression->signal);
-        else for (const auto& operand : expression->operands) visitExpression(operand);
-    };
-    for (const auto& output : module.outputs) visitSignal(output);
-    std::vector<std::pair<std::string, std::string>> retained;
-    for (const auto& assignment : module.assignments)
-        if (live.count(assignment.first))
-            retained.emplace_back(assignment.first, scalarExpressionText(drivers.at(assignment.first)));
+    // One reverse topological pass marks each output dependency exactly once.
+    // Output taps retain their individual names even if later gates use them.
+    std::set<std::string> live = module.outputs;
+    for (auto it = module.assignments.rbegin(); it != module.assignments.rend(); ++it) {
+        if (live.count(it->first))
+            pushScalarDependencies(drivers.at(it->first), [&](const std::string& name) { live.insert(name); });
+    }
+    std::vector<std::pair<std::string, Expression>> retained;
+    for (const auto& assignment : module.assignments) {
+        if (!live.count(assignment.first)) continue;
+        auto& driver = drivers.at(assignment.first);
+        if (driver->kind == ExpressionKind::Constant) {
+            // A whole constant output still needs an observable gate.
+            const auto input = expressionNode(ExpressionKind::Signal, {}, *module.inputs.begin());
+            const auto kind = driver->signal == "1" ? ExpressionKind::Or : ExpressionKind::And;
+            driver = expressionNode(kind, {input, expressionNode(ExpressionKind::Not, {input})});
+        }
+        retained.emplace_back(assignment.first, std::move(driver));
+    }
     module.assignments = std::move(retained);
 }
 
@@ -339,11 +421,15 @@ inline ScalarModule readScalarModule(std::istream& stream)
             const auto name = raw.substr(i + 1, end - (i + 1));
             if (end == std::string::npos || !validIdentifier(name))
                 throw std::runtime_error("Unsupported escaped scalar identifier: " + name);
+            // The backslash starts a new token even in "wire\a ".
+            source += ' ';
             source += name;
             i = end - 1;
         } else source += std::isspace(static_cast<unsigned char>(raw[i])) ? ' ' : raw[i];
     }
     ScalarModule module;
+    std::set<std::string> headerPorts; // Non-ANSI headers declare directions in the body.
+    bool ansi = false;
     // Matching a complete port or wire list with std::regex can use one stack
     // frame per character. Whitespace is normalized above, so scan delimiters
     // and validate one scalar identifier at a time.
@@ -368,7 +454,8 @@ inline ScalarModule readScalarModule(std::istream& stream)
         if (!validIdentifier(name))
             throw std::runtime_error("Unsupported scalar Verilog declaration: " + name);
         auto& names = direction == "input" ? module.inputs : direction == "output" ? module.outputs : module.wires;
-        names.insert(name);
+        if (!names.insert(name).second && direction != "wire")
+            throw std::runtime_error("Duplicate scalar Verilog port declaration: " + name);
     };
     bool moduleEnded = false;
     std::size_t start = 0;
@@ -392,14 +479,20 @@ inline ScalarModule readScalarModule(std::istream& stream)
                 const auto kind = declarationKind(field);
                 if (!kind.empty()) {
                     if (kind == "wire") throw std::runtime_error("Module port requires input/output direction");
+                    if (!headerPorts.empty()) throw std::runtime_error("Mixed ANSI and non-ANSI module ports");
+                    ansi = true;
                     direction = kind;
                     addDeclaration(direction, field.substr(kind.size()));
                 } else if (!direction.empty()) addDeclaration(direction, field);
                 else if (!validIdentifier(field))
                     throw std::runtime_error("Invalid scalar Verilog module port: " + field);
+                else if (!headerPorts.insert(field).second)
+                    throw std::runtime_error("Duplicate port in scalar Verilog module header: " + field);
             });
         } else if (const auto kind = declarationKind(statement); !kind.empty()) {
             if (module.name.empty()) throw std::runtime_error("Declaration before module header");
+            if (ansi && kind != "wire")
+                throw std::runtime_error("Input/output declaration outside ANSI module header");
             forEachField(statement.substr(kind.size()), [&](const std::string& name) {
                 addDeclaration(kind, name);
             });
@@ -409,7 +502,8 @@ inline ScalarModule readScalarModule(std::istream& stream)
             const auto target = trimScalarText(statement.substr(7, equal - 7));
             if (equal == std::string::npos || equal + 1 == statement.size() || !validIdentifier(target))
                 throw std::runtime_error("Invalid scalar Verilog assignment: " + statement);
-            module.assignments.emplace_back(target, trimScalarText(statement.substr(equal + 1)));
+            const auto rhs = trimScalarText(statement.substr(equal + 1));
+            module.assignments.emplace_back(target, LogicExpressionParser(rhs).parse());
         } else if (statement == "endmodule") {
             moduleEnded = true;
         } else {
@@ -427,7 +521,16 @@ inline ScalarModule readScalarModule(std::istream& stream)
         throw std::runtime_error("Scalar Verilog module requires a name, primary inputs, and primary outputs");
     for (const auto& input : module.inputs)
         if (module.outputs.count(input)) throw std::runtime_error("Scalar port cannot be both input and output: " + input);
-    std::map<std::string, std::string> drivers;
+    if (!ansi) {
+        for (const auto& name : headerPorts)
+            if (!module.inputs.count(name) && !module.outputs.count(name))
+                throw std::runtime_error("Missing input/output declaration for module port: " + name);
+        for (const auto* ports : {&module.inputs, &module.outputs})
+            for (const auto& name : *ports)
+                if (!headerPorts.count(name))
+                    throw std::runtime_error("Declared port missing from module header: " + name);
+    }
+    std::map<std::string, Expression> drivers;
     for (const auto& assignment : module.assignments) {
         if ((!module.wires.count(assignment.first) && !module.outputs.count(assignment.first)) ||
             module.inputs.count(assignment.first))
@@ -438,26 +541,34 @@ inline ScalarModule readScalarModule(std::istream& stream)
     // Verilog continuous assignments are unordered. Resolve dependencies before
     // constructing either graph, and report combinational cycles explicitly.
     std::map<std::string, int> states;
-    std::vector<std::pair<std::string, std::string>> ordered;
-    std::function<void(const std::string&)> visit;
-    visit = [&](const std::string& signal) {
-        if (module.inputs.count(signal) || states[signal] == 2) return;
-        if (states[signal] == 1) throw std::runtime_error("Cyclic scalar Verilog assignment: " + signal);
-        const auto driver = drivers.find(signal);
-        if (driver == drivers.end()) throw std::runtime_error("Undriven scalar Verilog signal: " + signal);
-        states[signal] = 1;
-        std::function<void(const Expression&)> dependencies = [&](const Expression& expression) {
-            if (expression->kind == ExpressionKind::Signal) visit(expression->signal);
-            else for (const auto& operand : expression->operands) dependencies(operand);
-        };
-        dependencies(LogicExpressionParser(driver->second).parse());
-        states[signal] = 2;
-        ordered.push_back(*driver);
+    std::vector<std::pair<std::string, Expression>> ordered;
+    std::vector<std::pair<std::string, bool>> stack;
+    const auto visit = [&](const std::string& root) {
+        stack.emplace_back(root, false);
+        while (!stack.empty()) {
+            auto [signal, finishing] = std::move(stack.back());
+            stack.pop_back();
+            if (module.inputs.count(signal)) continue;
+            auto& state = states[signal];
+            if (finishing) {
+                state = 2;
+                ordered.push_back(*drivers.find(signal));
+                continue;
+            }
+            if (state == 2) continue;
+            if (state == 1) throw std::runtime_error("Cyclic scalar Verilog assignment: " + signal);
+            const auto driver = drivers.find(signal);
+            if (driver == drivers.end()) throw std::runtime_error("Undriven scalar Verilog signal: " + signal);
+            state = 1;
+            stack.emplace_back(std::move(signal), true);
+            pushScalarDependencies(driver->second,
+                                   [&](const std::string& child) { stack.emplace_back(child, false); });
+        }
     };
     for (const auto& assignment : module.assignments) visit(assignment.first);
     for (const auto& output : module.outputs) visit(output);
     module.assignments = std::move(ordered);
-    foldScalarMajorityAssignments(module);
+    foldScalarMajorityAssignments(module, drivers);
     return module;
 }
 
@@ -470,11 +581,11 @@ struct ScalarDagAdapter {
     std::function<void(const std::string&, const std::string&)> addEdge;
 };
 
-inline void lowerScalarAssignment(const std::string& nodeName, const std::string& lineString,
+inline void lowerScalarAssignment(const std::string& nodeName, const Expression& driver,
                                   const ScalarDagAdapter& adapter,
                                   OutputBoundaryMode outputBoundaryMode = OutputBoundaryMode::Combinational)
 {
-    auto expression = normalizeExpression(LogicExpressionParser(lineString).parse());
+    auto expression = normalizeExpression(driver);
     std::map<Expression, std::string> emitted;
     unsigned int sequence = 0;
     const auto temporaryName = [&]() {

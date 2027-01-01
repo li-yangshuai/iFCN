@@ -52,7 +52,7 @@ struct Move {
     int axis, from, to, group;
 };
 
-enum class Objective { Legacy, Initial, Area, Cross, Balance };
+enum class Objective { Legacy, Initial, Area, Cross, Balance, Anneal };
 
 class Optimizer {
 public:
@@ -116,7 +116,14 @@ private:
     vector<int> wall, launchOrder, sorted, offsets;
     void allocatePacking();
     void prepareIntervals();
-    double pack();
+    double pack(double wireWeight = 0.24, double crossingWeight = 0.67);
+
+    // Three-stage SA operates on ranks and evaluates packed coordinates per batch.
+    void scanBlock(int axis, int position, int width);
+    void sweepPorts();
+    void sweepRanks(unsigned seed, int rounds);
+    int annealStage(int stage);
+    void optimizeAnnealing();
     void compactTracks();
     using CrossingCost = std::tuple<int, int, int>; // crossings, area, packed wire length
     CrossingCost packedCost();

@@ -1,5 +1,6 @@
 #include "ui/mainwindow/MainWindow.h"
 #include "ui/mainwindow/TabbedMainWindow.h"
+#include "layout/FixedClock.h"
 #include "ui/UiScale.h"
 #include "ui/widgets/LayoutDialog.h"
 #include <QFileInfo>
@@ -8,6 +9,7 @@
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QTableWidgetItem>
+#include <algorithm>
 
 namespace {
 constexpr auto registerCutFlow = "sequential register-cut p&r v0";
@@ -199,6 +201,8 @@ void MainWindow::setLayoutInfoRows(const QVector<QPair<QString, QString>> &rows)
             tooltip = tr("AND, OR, MAJ and NOT gates in the mapped circuit.");
         } else if (metric == tr("Current cells") && raw == tr("Gate preview")) {
             tooltip = tr("Only the gate-level preview is available for this large layout. Individual cells are not loaded.");
+        } else if (metric == tr("Clock check") && raw.startsWith(tr("Tile template"))) {
+            tooltip = tr("Checks clock regions against the imported template. Individual cell overrides are excluded.");
         } else if (metric == tr("Clock matrix")) {
             tooltip = tr("The file stores one matrix that repeats across the layout.");
         } else if (metric == tr("Repeat crossings")) {
@@ -302,6 +306,36 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
         QStringLiteral("algorithm"), QStringLiteral("flow"), QStringLiteral("designed by")
     }));
     const bool sequential = mapping.resolvedMappingMode() == MappingMode::Sequential;
+    // Only clock changes invalidate the file's phase check. Compare the
+    // actual zones so unrelated edits and undo preserve valid results.
+    const bool inspectClocks = !sequential && !mapping.overviewOnly() && scene
+                           && mapping.metadata.value("algorithm") == "2ddwave_lgd_large";
+    const auto regions = inspectClocks ? scene->clockRegions() : QVector<QCADScene::ClockRegionRecord>{};
+    const bool edited = inspectClocks && (regions.size() != mapping.coordPhaseMap.size()
+        || std::any_of(regions.cbegin(), regions.cend(), [&](const auto &zone) {
+            const auto tile = clockRegionGridCoord(zone) - GateLevelMapping::clockGridOrigin();
+            return mapping.coordPhaseMap.value(tile, -1) != zone.phase;
+        }));
+    const auto currentScheme = [&]() -> QString {
+        if (regions.isEmpty()) return tr("None");
+        const auto *button = clockSchemeGroup->checkedButton();
+        const auto name = button ? button->text() : QString();
+        const auto preset = FixedClock::scheme(name);
+        if (!preset && name != tr("ONE-D")) return tr("Custom");
+        // A manually edited zone can leave the previous preset selected.
+        int pattern[4][4];
+        if (preset) {
+            GridChessboard board(*preset, {0,0}, {4,4});
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) pattern[y][x] = board.getCoorPos_Phase(x, y) - 1;
+        }
+        for (const auto &zone : regions) {
+            const auto pos = clockRegionGridCoord(zone);
+            const int x = (pos.x() % 4 + 4) % 4, y = (pos.y() % 4 + 4) % 4;
+            if (zone.phase != (preset ? pattern[y][x] : x)) return tr("Custom");
+        }
+        return name;
+    };
     int feedbackRoutes = 0;
     for (auto distance : mapping.routeIterationDistances)
         if (distance > 0) ++feedbackRoutes;
@@ -310,21 +344,28 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
     if (sequential) appendSequentialInfo(rows, mapping.metadata, feedbackRoutes);
     appendIfPresent(rows, tr("Area"), mappingMetadataValue(mapping.metadata, {QStringLiteral("layout area")}));
     appendIfPresent(rows, tr("Area reduction"), mapping.metadata.value("area reduction"));
-    appendIfPresent(rows, tr("Input sync"), mapping.metadata.value("input sync"));
+    if (!edited) appendIfPresent(rows, tr("Input sync"), mapping.metadata.value("input sync"));
     appendIfPresent(rows, tr("Physical check"), mapping.metadata.value("physical output check"));
     rows.push_back({tr("Current cells"), mapping.overviewOnly()
                     ? tr("Gate preview") : QString::number(currentSceneCellCount())});
-    if (!sequential) appendIfPresent(rows, tr("Clock scheme"), mapping.metadata.value("clock scheme"));
-    if (const int period = mapping.clockPeriodSize())
+    if (edited) {
+        rows.push_back({tr("Clock scheme"), currentScheme()});
+        appendIfPresent(rows, tr("Source clock scheme"), mapping.metadata.value("clock scheme"));
+    } else if (!sequential) {
+        appendIfPresent(rows, tr("Clock scheme"), mapping.metadata.value("clock scheme"));
+    }
+    if (const int period = mapping.clockPeriodSize(); !edited && period)
         rows.push_back({tr("Clock matrix"), tr("%1 × %1").arg(period)});
     appendIfPresent(rows, tr("Grid mode"), mappingMetadataValue(mapping.metadata, {"grid mode"}));
     appendIfPresent(rows, tr("Search grid"), mappingMetadataValue(mapping.metadata, {"search grid"}));
     appendIfPresent(rows, tr("Pattern offset"), mappingMetadataValue(mapping.metadata, {"pattern offset", "use pattern offset"}));
     appendIfPresent(rows, tr("Grid trials"), mappingMetadataValue(mapping.metadata, {"grid trials"}));
-    if (!sequential) appendIfPresent(rows, tr("Phase count"), mapping.metadata.value("phase count"));
-    appendIfPresent(rows, tr("Run time"), mappingMetadataValue(mapping.metadata, {
-        QStringLiteral("run time"), QStringLiteral("runtime")
-    }));
+    if (!sequential && !edited) appendIfPresent(rows, tr("Phase count"), mapping.metadata.value("phase count"));
+    const auto mappingTime = mapping.metadata.value("mapping and export time");
+    appendIfPresent(rows, mappingTime.isEmpty() ? tr("Run time") : tr("Placement and routing"),
+                    mappingMetadataValue(mapping.metadata, {"run time", "runtime"}));
+    appendIfPresent(rows, tr("Mapping and export"), mappingTime);
+    appendIfPresent(rows, tr("Layout loading"), mapping.metadata.value("load time"));
     rows.push_back({tr("Mode"), tr("Mapped .ifcn")});
     QString mappingMode = sequential ? tr("Sequential") : tr("Combinational");
     if (!mapping.hasExplicitMappingMode()) {
@@ -342,8 +383,10 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
     }));
     appendIfPresent(rows, tr("Cross"), mappingMetadataValue(mapping.metadata, {QStringLiteral("cross count")}));
     appendIfPresent(rows, tr("Repeat crossings"), mapping.metadata.value("repeat crossings"));
-    appendIfPresent(rows, tr("Critical path"), mappingMetadataValue(mapping.metadata, {QStringLiteral("critical path")}));
-    appendIfPresent(rows, tr("Clocks"), mappingMetadataValue(mapping.metadata, {QStringLiteral("clocks")}));
+    if (!edited) {
+        appendIfPresent(rows, tr("Critical path"), mappingMetadataValue(mapping.metadata, {QStringLiteral("critical path")}));
+        appendIfPresent(rows, tr("Clocks"), mappingMetadataValue(mapping.metadata, {QStringLiteral("clocks")}));
+    }
 
     const QString consistency = mappingMetadataValue(mapping.metadata, {
         QStringLiteral("clock scheme consistency"),
@@ -355,7 +398,9 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
         QStringLiteral("random phase scheme conflicts"),
         QStringLiteral("2ddwave template conflicts"),
     });
-    if (!consistency.isEmpty()) {
+    if (edited) {
+        rows.push_back({tr("Clock check"), tr("Not run")});
+    } else if (!consistency.isEmpty()) {
         QString value = consistency;
         if (consistency == "success") value = tr("success");
         else if (consistency == "failed") value = tr("failed");
@@ -363,12 +408,14 @@ void MainWindow::updateLayoutInfoFromMapping(const GateLevelMapping &mapping)
         if (!conflicts.isEmpty()) {
             value += tr(" (%1 conflicts)").arg(conflicts);
         }
+        if (mapping.metadata.contains("2ddwave template consistency"))
+            value = tr("Tile template") + QStringLiteral(" · ") + value;
         rows.push_back({tr("Clock check"), value});
     }
 
     rows.push_back({tr("Routes"), QString::number(mapping.routes.size())});
     if (!mapping.overviewOnly() || !mapping.clockPeriodSize())
-        rows.push_back({tr("Clock tiles"), QString::number(mapping.coordPhaseMap.size())});
+        rows.push_back({tr("Clock tiles"), QString::number(inspectClocks ? regions.size() : mapping.coordPhaseMap.size())});
 
     setLayoutInfoRows(rows);
 }
@@ -480,7 +527,11 @@ void MainWindow::setDirty(bool on)
 
 void MainWindow::updateUi()
 {
-    saveAction->setEnabled(isWindowModified() || verilogSourceEditor->document()->isModified());
+    // A saved gate layout can still be exported as a cell-level QCA file.
+    const bool canExportMapping = gateLevelMapping && !isGatePreview() && !curFile.isEmpty() &&
+                                  gateLevelMapping->currentMappingFilePath == curFile;
+    saveAction->setEnabled(canExportMapping || isWindowModified() ||
+                           verilogSourceEditor->document()->isModified());
     if (tabHost) tabHost->updateTabTitle(this, curFile.isEmpty() ? verilogSourceFilePath : curFile);
 }
 void MainWindow::toggleStatusBar(bool checked)

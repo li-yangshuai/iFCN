@@ -691,10 +691,15 @@ QWidget* MainWindow::createLayoutInfoPanel()
     goal->setObjectName("waveGoal");
     goal->setAccessibleName(tr("Optimization goal"));
     goal->addItem(tr("Initial layout"), "initial");
-    goal->addItem(tr("Area first"), "area");
     goal->addItem(tr("Crossings first"), "cross");
+    goal->addItem(tr("Area first"), "area");
     goal->addItem(tr("Balanced"), "balance");
-    goal->setToolTip(tr("Each goal starts from the initial layout. Saved results can be reopened."));
+    goal->addItem(tr("High Quality (SA)"), "sa");
+    goal->setToolTip(tr("Choose a search or reopen a saved layout. High Quality runs three-stage simulated annealing on the CPU."));
+    auto *saHint = new QLabel(tr("Three-stage SA optimizes area, crossings and wire length on the CPU. This can take several minutes."), choices);
+    saHint->setWordWrap(true);
+    saHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    saHint->hide();
     auto *device = new QComboBox(choices);
     device->setObjectName("waveDevice");
     device->setAccessibleName(tr("Candidate evaluation"));
@@ -727,18 +732,20 @@ QWidget* MainWindow::createLayoutInfoPanel()
     choiceLayout->addWidget(apply, 0, 1);
     choiceLayout->addWidget(deviceLabel, 1, 0);
     choiceLayout->addWidget(device, 1, 1);
+    choiceLayout->addWidget(saHint, 1, 0, 1, 2);
     choiceLayout->addWidget(limit, 2, 0);
     choiceLayout->addWidget(slack, 2, 1);
     choiceLayout->addWidget(summary, 3, 0, 1, 2);
     choiceLayout->setColumnStretch(0, 1);
     layout->addWidget(choices);
     choices->hide();
-    const auto updateAction = [this, goal, apply, slack, limit, device, deviceLabel] {
+    const auto updateAction = [this, goal, apply, slack, limit, device, deviceLabel, saHint] {
         const auto selected = goal->currentData().toString();
         const auto backend = device->currentData().toString();
         const bool initial = selected == "initial";
-        device->setVisible(!initial);
-        deviceLabel->setVisible(!initial);
+        const bool selectable = VerilogHandler::waveDeviceSelectable(selected);
+        device->setVisible(selectable);
+        deviceLabel->setVisible(selectable);
         const bool balanced = selected == "balance";
         slack->setVisible(balanced);
         limit->setVisible(balanced);
@@ -749,11 +756,13 @@ QWidget* MainWindow::createLayoutInfoPanel()
                                      : tr("Increase over CPU Area first"));
         }
         const bool current = selected == verilogHandler->waveGoal()
-                          && (initial || backend == verilogHandler->waveDevice())
+                          && (!selectable || backend == verilogHandler->waveDevice())
                           && (!balanced || pct == verilogHandler->waveAreaSlack());
+        const bool saved = !current && verilogHandler->hasWaveLayout(selected, pct, backend);
+        saHint->setVisible(selected == "sa" && !current && !saved);
         apply->setEnabled(!current);
-        apply->setText(current ? tr("Current") :
-                       verilogHandler->hasWaveLayout(selected, pct, backend) ? tr("Show") : tr("Optimize"));
+        apply->setText(current ? tr("Current") : saved ? tr("Show") :
+                       initial ? tr("Rebuild") : tr("Optimize"));
     };
     connect(slack, QOverload<int>::of(&QSpinBox::valueChanged), choices, updateAction);
     connect(goal, QOverload<int>::of(&QComboBox::currentIndexChanged), choices, updateAction);
@@ -820,8 +829,9 @@ QWidget* MainWindow::createLayoutInfoPanel()
             selected->setChecked(true);
         for (auto *action : waveMenu->actions()) {
             if (!action->isCheckable()) continue;
-            const bool current = action->data().toString() == verilogHandler->waveGoal()
-                              && (action->data() == "initial" || sameDevice);
+            const auto mode = action->data().toString();
+            const bool current = mode == verilogHandler->waveGoal()
+                              && (!VerilogHandler::waveDeviceSelectable(mode) || sameDevice);
             action->setChecked(current);
             action->setEnabled(!current || action->menu());
         }
@@ -860,7 +870,10 @@ QWidget* MainWindow::createLayoutInfoPanel()
     });
     connect(verilogHandler, &VerilogHandler::operationStarted, choices, [choices] { choices->setEnabled(false); });
     connect(verilogHandler, &VerilogHandler::operationFinished, choices, [choices] { choices->setEnabled(true); });
-    connect(verilogHandler, &VerilogHandler::operationFailed, choices, [choices] { choices->setEnabled(true); });
+    connect(verilogHandler, &VerilogHandler::operationFailed, choices, [choices, updateAction] {
+        choices->setEnabled(true);
+        updateAction();
+    });
     layout->addWidget(layoutInfoTable, 1);
 
     connect(closeButton, &QToolButton::clicked, this, [this]() {
@@ -1056,18 +1069,18 @@ QString MainWindow::writeVerilogSourceRunFile(QString *errorMessage) const
         sourceStem.chop(QStringLiteral("_source").size());
         baseDir.cdUp();
     }
-    const QString outputDirPath = baseDir.filePath(sourceStem + QStringLiteral("_source_generate"));
-    if (!QDir().mkpath(outputDirPath)) {
+    QDir output(baseDir.filePath(sourceStem + QStringLiteral("_source_generate")));
+    if (!ensureLayoutDirectory(output, sourceInfo)) {
         if (errorMessage != nullptr) {
             *errorMessage = tr("Cannot create source run directory: %1")
-                .arg(QDir::toNativeSeparators(outputDirPath));
+                .arg(QDir::toNativeSeparators(output.absolutePath()));
         }
         return QString();
     }
 
     // Each asynchronous run owns its source and outputs, even when two tabs
     // edit the same file or start different algorithms at the same time.
-    QTemporaryDir run(QDir(outputDirPath).filePath(QStringLiteral("run-XXXXXX")));
+    QTemporaryDir run(output.filePath(QStringLiteral("run-XXXXXX")));
     if (!run.isValid()) {
         if (errorMessage) *errorMessage = run.errorString();
         return {};
@@ -1517,8 +1530,21 @@ bool MainWindow::saveCellLevelLayoutGraphic(const QString &filePath)
     const QSizeF figureSize(exportSize);
     const QString suffix = QFileInfo(filePath).suffix().toLower();
 
+    if (suffix != QStringLiteral("pdf") && suffix != QStringLiteral("svg")) return false;
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    const auto paint = [&](QPaintDevice &device) {
+        QPainter painter(&device);
+        if (!painter.isActive()) return false;
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+        scene->renderForExport(&painter, QRectF(QPointF(0.0, 0.0), figureSize),
+                               sourceRect, Qt::IgnoreAspectRatio);
+        return painter.end();
+    };
+
     if (suffix == QStringLiteral("pdf")) {
-        QPdfWriter writer(filePath);
+        QPdfWriter writer(&file);
         writer.setResolution(72);
         writer.setTitle(QStringLiteral("iFCN cell-level layout"));
         writer.setCreator(QStringLiteral("iFCN"));
@@ -1531,42 +1557,18 @@ bool MainWindow::saveCellLevelLayoutGraphic(const QString &filePath)
                                QPageLayout::Point);
         pageLayout.setMode(QPageLayout::FullPageMode);
         writer.setPageLayout(pageLayout);
-
-        QPainter painter(&writer);
-        if (!painter.isActive()) {
-            return false;
-        }
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setRenderHint(QPainter::TextAntialiasing, true);
-        scene->renderForExport(&painter,
-                               QRectF(QPointF(0.0, 0.0), figureSize),
-                               sourceRect,
-                               Qt::IgnoreAspectRatio);
-        return painter.end();
-    }
-
-    if (suffix == QStringLiteral("svg")) {
+        if (!paint(writer)) return false;
+    } else {
         QSvgGenerator generator;
-        generator.setFileName(filePath);
+        generator.setOutputDevice(&file);
         generator.setSize(exportSize);
         generator.setViewBox(QRect(QPoint(0, 0), exportSize));
         generator.setTitle(QStringLiteral("iFCN cell-level layout"));
         generator.setDescription(QStringLiteral("Vector cell-level layout exported by iFCN."));
-
-        QPainter painter(&generator);
-        if (!painter.isActive()) {
-            return false;
-        }
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setRenderHint(QPainter::TextAntialiasing, true);
-        scene->renderForExport(&painter,
-                               QRectF(QPointF(0.0, 0.0), figureSize),
-                               sourceRect,
-                               Qt::IgnoreAspectRatio);
-        return painter.end();
+        if (!paint(generator)) return false;
     }
-
-    return false;
+    // Both writers must have finalized their output before replacing a file.
+    return file.commit();
 }
 
 void MainWindow::centerViewOnItems(bool fitToView)
@@ -2687,7 +2689,7 @@ bool MainWindow::snapshotCellsEqual(const SnapshotCell &lhs, const SnapshotCell 
 {
     return lhs.x == rhs.x && lhs.y == rhs.y && lhs.layer == rhs.layer &&
            lhs.phase == rhs.phase && lhs.type == rhs.type && lhs.name == rhs.name &&
-           lhs.importedCell == rhs.importedCell;
+           lhs.importedCell == rhs.importedCell && lhs.labelShift == rhs.labelShift;
 }
 
 bool MainWindow::clockRegionsEqual(const QCADScene::ClockRegionRecord &lhs,
@@ -2781,6 +2783,7 @@ MainWindow::DesignSnapshot MainWindow::captureDesignSnapshot(int insertedLayer) 
             cell.x = simon::x(*cellItem);
             cell.y = simon::y(*cellItem);
             cell.importedCell = cellItem->importedCell;
+            cell.labelShift = cellItem->labelShift();
             cell.layer = layer;
             cell.phase = qBound(0, simon::timezone(*cellItem), 3);
             cell.type = cellItem->getCellType();
@@ -2846,6 +2849,7 @@ void MainWindow::restoreDesignSnapshot(const DesignSnapshot &snapshot, bool mark
             for (const SnapshotCell &cell : snapshot.cellsByLayer[layer]) {
                 auto *cellItem = new QCADCellItem(cell.x, cell.y, layer, cell.phase, cell.type,
                                                   cell.name, cell.importedCell);
+                cellItem->setLabelShift(cell.labelShift);
                 addCellToScene(cellItem, layer);
                 cellItem->setVisible(visible.value(layer, true));
             }

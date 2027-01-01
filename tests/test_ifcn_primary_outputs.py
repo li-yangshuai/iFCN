@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
+from test_large_2ddwave_mapping import check_large_netlist
+
 SOURCE = b'''module observe(a, b, x, y);
 input a, b;
 output x, y;
@@ -128,10 +130,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ifcn-primary-outputs-') as temporary:
         directory = args.output_dir.resolve() if args.output_dir else Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
+        check_large_netlist(args.energy_binary, directory, energy=True)
         mapped = {}
         for name, header, expected in (
             ('legacy', '', {'y'}),
             ('both', '#primary output nodes: 2,4', {'x', 'y'}),
+            ('spaced', '# PriMaRy\toutput  nodes :  2 , 4  ', {'x', 'y'}),
             ('internal_only', '#primary output nodes: 2', {'x'}),
         ):
             layout = directory / f'{name}.ifcn'
@@ -144,6 +148,13 @@ def main():
         invalid = {
             'missing_node': '#primary output nodes: 2,99',
             'duplicate_id': '#primary output nodes: 2,2',
+            'negative': '#primary output nodes: -1',
+            'overflow': '#primary output nodes: 2147483648',
+            'long_overflow': '#primary output nodes: ' + '9' * 100,
+            'missing_id': '#primary output nodes: 2,,4',
+            'trailing_comma': '#primary output nodes: 2,4,',
+            'trailing_junk': '#primary output nodes: 2,4x',
+            'wide': '#primary output nodes: 2,4,' + ','.join(map(str, range(5, 8003))),
             'empty': '#primary output nodes:',
             'duplicate_header': '#primary output nodes: 2\n#primary output nodes: 4',
             'input_observation': '#primary output nodes: 0,4',
@@ -151,7 +162,10 @@ def main():
         for name, header in invalid.items():
             layout = directory/f'{name}.ifcn'; layout.write_text(LAYOUT.format(header=header))
             result = run([args.energy_binary, layout, directory/name, '--qca-only'], directory, name)
-            assert result.returncode != 0, (name, 'Invalid output metadata was accepted')
+            assert result.returncode > 0, (name, result.returncode, result.stderr)
+            if name == 'wide':
+                # All 8,000 IDs must parse before resolving them against this five-node fixture.
+                assert 'unknown node 5' in result.stdout + result.stderr, result.stderr
             assert not (directory/f'{name}_energy_input.qca').exists()
         # A pure alias stays an observable output while forwarding its
         # value through a different physical port into an AND gate.

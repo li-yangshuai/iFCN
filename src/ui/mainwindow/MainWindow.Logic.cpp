@@ -10,6 +10,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QDockWidget>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -17,6 +18,8 @@
 #include <QPdfWriter>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPointer>
+#include <QProgressDialog>
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QSettings>
@@ -26,11 +29,14 @@
 #include <QTextStream>
 #include <QSaveFile>
 #include <QTemporaryFile>
+#include <QThread>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <memory>
+#include <utility>
 
 void MainWindow::initialDesign()
 {
@@ -49,17 +55,55 @@ void MainWindow::initialDesign()
     setDirty(true);
 }
 
+namespace {
+constexpr qint64 backgroundReadThreshold = 8 * 1024 * 1024;
+
+// File-open callers need the result synchronously. Keep repaints and timers
+// running while the worker prepares a private model. Only the UI thread can
+// install it, and only if the editor still exists after the nested event loop.
+template<class Reader>
+bool readLargeLayout(MainWindow *editor, bool showStatus, Reader read)
+{
+    QPointer<MainWindow> owner(editor);
+    auto *progress = new QProgressDialog(MainWindow::tr("Loading saved layout"), QString(), 0, 0, editor);
+    progress->setObjectName("layoutLoadProgress");
+    progress->setWindowModality(Qt::ApplicationModal);
+    progress->setWindowFlag(Qt::WindowCloseButtonHint, false);
+    if (showStatus) progress->show();
+    QEventLoop loop;
+    const std::unique_ptr<QThread> worker(QThread::create(std::move(read)));
+    QObject::connect(worker.get(), &QThread::finished, &loop, &QEventLoop::quit);
+    worker->start();
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    worker->wait();
+    if (!owner) return false;
+    delete progress;
+    return true;
+}
+}
+
 bool MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
 {
+    if (findChild<QProgressDialog *>("layoutLoadProgress", Qt::FindDirectChildrenOnly)) return false;
     const QString suffix = QFileInfo(fileName).suffix().toLower();
     if (suffix == "ifcn" && shouldMapIfcnFile(fileName)) {
         return mapIfcnFile(fileName, showStatusMessages);
     }
 
     // Keep the current design and its analysis history until parsing succeeds.
-    const auto digest = suffix == "ifcn" ? QByteArray{} : DesignFile::fileDigest(fileName);
+    QByteArray digest;
     QCADesign design;
-    if (!parse_design(fileName.toStdString(), design) || !simon::size(design)) {
+    bool loaded = false;
+    const auto readLayout = [path = fileName, suffix, &digest, &design, &loaded] {
+        if (suffix != "ifcn") digest = DesignFile::fileDigest(path);
+        loaded = parse_design(path.toStdString(), design) && simon::size(design);
+    };
+    if (QFileInfo(fileName).size() >= backgroundReadThreshold) {
+        if (!readLargeLayout(this, showStatusMessages, readLayout)) return false;
+    } else {
+        readLayout();
+    }
+    if (!loaded) {
         const auto message = tr("Could not read QCA layout %1").arg(fileName);
         printToStatusBar(message);
         if (showStatusMessages && !qEnvironmentVariableIntValue("IFCN_NONINTERACTIVE"))
@@ -84,17 +128,16 @@ bool MainWindow::loadFile(const QString &fileName, bool showStatusMessages)
     clockSchemeGroup->setExclusive(true);
     gateLevelMapping->resetForCellLayout(layerNames);
     beginSceneBatchUpdate();
-    for (int i = 0; i < layerNames.size(); ++i) {
-        auto &layer = simon::layers(design)[i];
-        for(auto &cell : layer)
-        {
-            QCADCellItem *cellItem = new QCADCellItem(cell);
-            cellItem->setPos(simon::x(*cellItem), simon::y(*cellItem));     //在scene层添加
-            cellItem->setZValue(i);     //由layerComboBox的索引号决定
-            cellItem->setVisible(true);
-            scene->addItem(cellItem);
-            layers[i].push_back(cellItem);
-            
+    if (!scene->tryLoadFastCells(design)) {
+        for (const auto &layer : design.layers) {
+            for (std::size_t index = 0; index < layer.cells.size(); ++index) {
+                const auto &cell = layer.cells[index];
+                auto *item = new QCADCellItem(layer, index);
+                item->setPos(cell.x, cell.y);
+                item->setZValue(layer.index);
+                scene->addItem(item);
+                layers[layer.index].push_back(item);
+            }
         }
     }
 
@@ -144,16 +187,41 @@ bool MainWindow::shouldMapIfcnFile(const QString &fileName) const
 }
 
 bool MainWindow::mapIfcnFile(const QString &fileName,
-                             bool showStatusMessage)
+                             bool showStatusMessage, GateLevelMapping *prepared)
 {
+    // Manually reopening a large IFCN file should remain as responsive as
+    // loading an optimizer result, which already arrives prepared.
+    std::unique_ptr<GateLevelMapping> candidate;
+    if (!prepared) {
+        if (findChild<QProgressDialog *>("layoutLoadProgress", Qt::FindDirectChildrenOnly)) return false;
+        if (QFileInfo(fileName).size() >= backgroundReadThreshold) {
+            const auto read = [path = fileName, gui = thread(), &candidate] {
+                candidate = std::make_unique<GateLevelMapping>();
+                candidate->prepareFile(path);
+                candidate->moveToThread(gui);
+            };
+            if (!readLargeLayout(this, showStatusMessage, read)) return false;
+            if (!candidate->preparationError().isEmpty()) {
+                printToStatusBar(candidate->preparationError());
+                if (showStatusMessage && !qEnvironmentVariableIntValue("IFCN_NONINTERACTIVE"))
+                    QMessageBox::warning(this, tr("Open"), candidate->preparationError());
+                return false;
+            }
+            prepared = candidate.get();
+        }
+    }
     clearCircuitNodeHighlight();
-    if (!gateLevelMapping->parseGateLevelMappingFile(fileName, showStatusMessage)) {
+    const bool loaded = prepared
+        ? prepared->currentMappingFilePath == fileName && gateLevelMapping->installPrepared(*prepared, showStatusMessage)
+        : gateLevelMapping->parseGateLevelMappingFile(fileName, showStatusMessage);
+    if (!loaded) {
         return false;
     }
     clearAnalysisResults();
+    // The IFCN file already stores this mapping. Keep it as the clean undo
+    // baseline so closing an untouched result never opens a save dialog.
     setCurrentFile(fileName);
     QCADView::rememberDesign(fileName);
-    setDirty(!gateLevelMapping->overviewOnly());
     resetUndoHistory();
     if (showStatusMessage) {
         customStatusBar->addMessage(tr("Mapped %1").arg(fileName));
@@ -180,8 +248,24 @@ const QMap<QString, Kind> tileKinds{
 void MainWindow::loadLayoutAnnotations(const QString &fileName)
 {
     QFile file(fileName);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         return;
+    }
+
+    // iFCN comments follow the QCADesigner document. Find its closing line
+    // from the end so a large layout does not decode millions of cell lines
+    // a second time. Overlap chunks in case the marker crosses a boundary.
+    const QByteArray marker("\n[#TYPE:DESIGN]");
+    constexpr qint64 chunkSize = 1024 * 1024;
+    for (qint64 offset = file.size(); offset > 0;) {
+        offset = qMax<qint64>(0, offset - chunkSize);
+        if (!file.seek(offset)) return;
+        if (offset == 0) break;
+        const auto index = file.read(chunkSize + marker.size()).lastIndexOf(marker);
+        if (index >= 0) {
+            if (!file.seek(offset + index)) return;
+            break;
+        }
     }
 
     QVector<QCADScene::ClockRegionRecord> regions;
@@ -226,8 +310,10 @@ void MainWindow::loadLayoutAnnotations(const QString &fileName)
 
     // Third-party editors can retain comments after changing the actual cells.
     // Reject stale declarations before they can enter the document's history.
-    if (!declarations.isEmpty())
-        scene->declaredTiles = scene->matchingTiles(scene->items(), declarations);
+    if (!declarations.isEmpty()) {
+        if (scene->usesFastCells()) scene->transferTiles(declarations, {});
+        else scene->declaredTiles = scene->matchingTiles(scene->items(), declarations);
+    }
 }
 
 void MainWindow::writeLayoutAnnotations(QTextStream &out) const
@@ -351,7 +437,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
     };
     auto writeCellData = [&](double x, double y, double width, double height, FCNCellFunction function,
                              QCACellMode mode, int phase, const QString &name,
-                             double dotDiameter, const std::array<simon::QCADot, 4> &dots) {
+                             double dotDiameter, const std::array<simon::QCADot, 4> &dots, QPointF labelShift) {
         out << "[TYPE:QCADCell]\n";
         out << "[TYPE:QCADDesignObject]\n";
         out << "x=" << x << "\n";
@@ -421,12 +507,15 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
             out << "[TYPE:QCADLabel]\n";
             out << "[TYPE:QCADStretchyObject]\n";
             out << "[TYPE:QCADDesignObject]\n";
-            out << "x=" << x << "\n";
-            out << "y=" << y - 20 << "\n";
+            // Translate the QCA label center and its box together. A zero
+            // shift preserves the original QCADesigner anchor.
+            const QPointF label = QPointF(x, y) + QCADCellItem::qcaLabelOrigin() + labelShift;
+            out << "x=" << label.x() << "\n";
+            out << "y=" << label.y() << "\n";
             out << "bSelected=FALSE\n";
             writeCellColor(function, phase);
-            out << "bounding_box.xWorld=" << x - 10 << "\n";
-            out << "bounding_box.yWorld=" << y - 31 << "\n";
+            out << "bounding_box.xWorld=" << label.x() - 10 << "\n";
+            out << "bounding_box.yWorld=" << label.y() - 11 << "\n";
             out << "bounding_box.cxWorld=20\n";
             out << "bounding_box.cyWorld=22\n";
             out << "[#TYPE:QCADDesignObject]\n";
@@ -455,7 +544,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
                     const auto &model = *cell.details->importedCell;
                     writeCellData(center.x(), center.y(), model.width, model.height,
                                   model.function, model.cellMode, cell.phase, cell.name,
-                                  model.dot_diameter, model.dots);
+                                  model.dot_diameter, model.dots, cell.labelShift());
                     continue;
                 }
                 FCNCellFunction function = FCNCellFunction::NORMAL;
@@ -490,7 +579,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
                         dots[j].charge = charges[j];
                 }
                 writeCellData(center.x(), center.y(), 18.0, 18.0, function, mode, cell.phase, name,
-                              dots.front().diameter, dots);
+                              dots.front().diameter, dots, cell.labelShift());
             }
         }
         else
@@ -507,7 +596,7 @@ void MainWindow::writeQcaDesign(QTextStream &out) const
                     simon::function(*cell),
                     simon::cellMode(*cell),
                     simon::timezone(*cell),
-                    QString::fromStdString(simon::name(*cell)), cell->dot_diameter, cell->dots
+                    QString::fromStdString(simon::name(*cell)), cell->dot_diameter, cell->dots, cell->labelShift()
                 );
             }
         }
@@ -561,6 +650,7 @@ bool MainWindow::saveFile(const QString &fileName, bool updateCurrentFile, bool 
 void MainWindow::closeEvent(QCloseEvent *event) {
     // 调用保存文件的操作
     if (maybeSave()) {
+        verilogHandler->cancelLarge2DDWave();
         QSettings settings;
         // 保存窗口的设置
         settings.setValue(kMostRecentFile, windowFilePath());
@@ -578,26 +668,29 @@ bool MainWindow::hasModifiedVectors() const
 bool MainWindow::maybeSave()
 {
     if (hasModifiedVectors() && !vectorEditor->maybeSave()) return false;
+    // The editor is a child of the tab stack. Attach the confirmation to
+    // its actual window so the window manager can keep it above that window.
+    const auto confirm = [this](const QString &title, const QString &question, const QString &path) {
+        QMessageBox prompt(QMessageBox::Warning, title, question,
+                           QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, window());
+        prompt.setWindowModality(Qt::WindowModal);
+        prompt.setDefaultButton(QMessageBox::Save);
+        prompt.setEscapeButton(QMessageBox::Cancel);
+        if (!path.isEmpty()) prompt.setInformativeText(QFileInfo(path).fileName());
+        prompt.exec();
+        return prompt.standardButton(prompt.clickedButton());
+    };
     if (verilogSourceEditor && verilogSourceEditor->document()->isModified()) {
-        const auto choice = QMessageBox::warning(this, tr("Unsaved Verilog"),
-            tr("Save changes to the Verilog source?"),
-            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
-        if (choice == QMessageBox::Cancel) return false;
-        if (choice == QMessageBox::Save && !saveVerilogSource(true)) return false;
+        const auto choice = confirm(tr("Unsaved Verilog"), tr("Save changes to the Verilog source?"),
+                                    verilogSourceFilePath);
+        if (choice == QMessageBox::Save) {
+            if (!saveVerilogSource(true)) return false;
+        } else if (choice != QMessageBox::Discard) return false;
     }
     if (!isWindowModified()) return true;
-    const QMessageBox::StandardButton ret 
-        = QMessageBox::warning(this, tr("Unsaved Changes"), tr("Save changes to this design?"),
-                QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
-    switch (ret) {
-        case QMessageBox::Save :
-            return saveLayout();
-        case QMessageBox::Cancel :
-            return false;
-        default :
-            break;
-    }
-    return true;
+    const auto choice = confirm(tr("Unsaved Changes"), tr("Save changes to this design?"), curFile);
+    if (choice == QMessageBox::Save) return saveLayout();
+    return choice == QMessageBox::Discard;
 }
 
 void MainWindow::setCurrentFile(const QString &fileName)
@@ -672,7 +765,10 @@ void MainWindow::openLayoutFilePath(const QString &fileName)
         return;
     }
 
-    if ((layers.size() == 0) || (layers.size() == 1 && layers[0].isEmpty())) {
+    // A tiled layout can have no ordinary graphics items at all. Reuse only
+    // a blank editor. Existing documents keep their own window and history.
+    if (curFile.isEmpty() && !isWindowModified() && !hasModifiedVectors() &&
+        !verilogSourceEditor->document()->isModified() && !currentCanvasHasItemsOrData()) {
         loadFile(fileName);
         return;
     }
@@ -734,6 +830,9 @@ bool MainWindow::saveVerilogSource(bool saveAs)
             .arg(QDir::toNativeSeparators(path), file.errorString()));
         return false;
     }
+    // Save As changes the owner of future layouts without editing the text.
+    // Invalidate old goals and any load still in flight only after commit.
+    if (verilogSourceFilePath != path) verilogHandler->clearWaveChoices();
     verilogSourceFilePath = path;
     verilogFileDigest = QCryptographicHash::hash(content, QCryptographicHash::Sha256);
     QCADView::rememberDesign(path);

@@ -1,9 +1,11 @@
 #include "VerilogHandler.h"
 #include "LayoutPaths.h"
+#include "large2ddwave/WaveProcess.h"
 #include "FixedClock.h"
 #include "SequentialLayout.h"
 #include "ui/widgets/LayoutDialog.h"
 #include "ui/mainwindow/MainWindow.h"
+#include "ui/mainwindow/DesignFile.h"
 #include <QFileDialog>
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -13,10 +15,7 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QMessageBox>
-#include <QPageLayout>
-#include <QPageSize>
 #include <QPainter>
-#include <QPdfWriter>
 #include <QTextStream>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -815,7 +814,7 @@ namespace {
 // Keep the cache key identical to the suffix used by the backend.
 QString waveVariant(QString goal, int slack, const QString &device)
 {
-    if (goal == "initial") return goal;
+    if (!VerilogHandler::waveDeviceSelectable(goal)) return goal;
     if (goal == "balance" && slack > 0) goal += "_" + QString::number(slack);
     if (device != "cpu") goal += "_" + device;
     return goal;
@@ -828,6 +827,66 @@ QByteArray waveFingerprint(const QString &path)
     if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file)) return {};
     return hash.result();
 }
+
+// Different runs of the same layout have different elapsed times. Bind a
+// second digest to the exact bytes covered by the report, omitting only the
+// two timing values in the header. Never normalize nodes, routes or phases.
+QByteArray waveLayoutFingerprint(const QString &path, const QByteArray &expected)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash full(QCryptographicHash::Sha256), layout(QCryptographicHash::Sha256);
+    static const QRegularExpression timing(
+        QStringLiteral(R"(^(#(?:mapping and export time|run time): )[0-9]+\.[0-9]{6} s *\r?\n$)"));
+    while (!file.atEnd()) {
+        const auto line = file.readLine(64 * 1024);
+        if (line.isEmpty()) return {};
+        full.addData(line);
+        const auto match = timing.match(QString::fromLatin1(line));
+        layout.addData(match.hasMatch() ? match.captured(1).toLatin1() : line);
+        if (line.startsWith("#nodes info")) break;
+    }
+    while (!file.atEnd()) {
+        const auto block = file.read(1024 * 1024);
+        if (block.isEmpty()) return {};
+        full.addData(block);
+        layout.addData(block);
+    }
+    return full.result() == expected ? layout.result() : QByteArray{};
+}
+
+QJsonObject waveReport(const QString &layout)
+{
+    const QFileInfo file(layout);
+    const auto stem = file.completeBaseName();
+    QFile report(file.dir().filePath(stem + "_summary.json"));
+    // The publisher removes the old report first and installs the new
+    // one last. Only wait in the loader thread and only during this gap.
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        if (report.open(QIODevice::ReadOnly))
+            return QJsonDocument::fromJson(report.readAll()).object();
+        if (!file.dir().exists("." + stem + ".txn")) break;
+        QThread::msleep(5);
+    }
+    return {};
+}
+}
+
+void VerilogHandler::cancelLarge2DDWave()
+{
+    // A closed document can outlive its window, e.g. in a multi-window session.
+    if (!largeWaveRunning) return;
+    largeWaveRunning = false;
+    if (waveProcess) {
+        waveProcess->cancel();
+        waveProcess->deleteLater();
+        waveProcess = nullptr;
+    }
+    if (waveLoader) {
+        waveLoader->requestInterruption();
+        waveLoader = nullptr;
+    }
+    emit operationFailed(tr("Layout canceled."));
 }
 
 void VerilogHandler::clearWaveChoices()
@@ -840,7 +899,8 @@ void VerilogHandler::clearWaveChoices()
 
 bool VerilogHandler::hasWaveLayout(const QString &goal, int areaSlack, const QString &device) const
 {
-    return wave.results.contains(waveVariant(goal, areaSlack, device));
+    const auto it = wave.results.constFind(waveVariant(goal, areaSlack, device));
+    return it != wave.results.cend() && !it->path.isEmpty() && QFileInfo(it->path).isFile();
 }
 
 QString VerilogHandler::waveDeviceNote() const
@@ -869,6 +929,7 @@ QString VerilogHandler::waveComparison() const
         : tr("CPU evaluation");
     QStringList lines{device};
     if (wave.current == "balance") lines << tr("Balanced (cap +%1%) vs. initial").arg(wave.areaSlack);
+    if (wave.current == "sa") lines << tr("Three-stage SA vs. initial");
     lines << change(tr("Area (tiles)"), base.area, now.area)
           << change(tr("Crossings"), base.crossings, now.crossings);
     return lines.join(QLatin1Char('\n'));
@@ -876,19 +937,15 @@ QString VerilogHandler::waveComparison() const
 
 void VerilogHandler::selectWaveGoal(const QString &goal, int areaSlack, const QString &device)
 {
+    if (goal != "initial" && goal != "sa" && !waveDeviceSelectable(goal)) return;
     if (areaSlack < 0 || areaSlack > 100 || (goal != "balance" && areaSlack != 0)) return;
     if (device != "auto" && device != "cpu" && device != "gpu") return;
     const auto variant = waveVariant(goal, areaSlack, device);
     if (wave.current.isEmpty() || variant == waveVariant(wave.current, wave.areaSlack, wave.requestedDevice)
         || graphSearch || largeWaveRunning || heuristicLayoutRunning || sequentialLayoutRunning) return;
-    if (wave.results.contains(variant)) {
+    if (hasWaveLayout(goal, areaSlack, device)) {
         if (waveFingerprint(wave.source) != wave.fingerprint) {
             emit operationFailed(tr("The input file changed or is missing. Run Place & Route again."));
-            return;
-        }
-        const auto result = wave.results.value(variant);
-        if (waveFingerprint(result.path) != result.fingerprint) {
-            emit operationFailed(tr("The saved layout changed or is missing. Run Place & Route again."));
             return;
         }
         auto session = wave;
@@ -897,47 +954,165 @@ void VerilogHandler::selectWaveGoal(const QString &goal, int areaSlack, const QS
         if (goal == "balance") session.areaSlack = areaSlack;
         largeWaveRunning = true;
         emit operationStarted(LayoutMethods::title(LayoutMethod::Large2DDWave), tr("Loading saved layout"));
-        showWaveResult(session);
-    } else if (goal == "area" || goal == "cross" || goal == "balance") {
-        runLarge2DDWave(wave.source, goal, areaSlack, device);
+        showWaveResult(std::move(session));
+    } else {
+        runLarge2DDWave(wave.source, goal, areaSlack, device, true);
     }
 }
 
-void VerilogHandler::showWaveResult(WaveSession session)
+void VerilogHandler::showWaveResult(WaveSession session, std::shared_ptr<QTemporaryDir> scratch)
 {
-    // Mapping emits designEdited and savedname. Reattach the choices only after a
-    // successful load, so opening any other document cannot reuse this session.
-    const auto path = session.results.value(waveVariant(session.current, session.areaSlack, session.requestedDevice)).path;
-    if (session.results.size() > 1) {
-        // Restore the same logical netlist when switching routed candidates.
+    if (!largeWaveRunning) return;
+    const bool fromCache = !scratch;
+    const auto revision = designRevision;
+    const auto key = waveVariant(session.current, session.areaSlack, session.requestedDevice);
+    const auto result = session.results.value(key);
+    if (session.results.size() > 1)
         emit layoutInputReady(session.source, false);
-    }
-    const bool mapped = mainWindow->mapIfcnFile(path, false);
-    largeWaveRunning = false;
-    const auto method = LayoutMethods::title(LayoutMethod::Large2DDWave);
-    if (!mapped) {
-        emit operationFailed(tr("%1 cell mapping failed for %2.").arg(method, path));
-        return;
-    }
-    wave = std::move(session);
-    emit waveChoicesChanged();
-    emit operationFinished(tr("%1 layout loaded from %2").arg(method, QDir::toNativeSeparators(path)));
+
+    // Reading and validating long routes can take seconds. No worker may
+    // modify the live canvas or hold a raw pointer to its window.
+    struct Pending {
+        GateLevelMapping mapping;
+        WaveResult verified;
+        QString error;
+        QElapsedTimer elapsed;
+    };
+    auto pending = std::make_shared<Pending>();
+    auto *worker = QThread::create([pending, result, session, scratch, gui = thread()] {
+        pending->elapsed.start();
+        // Concurrent runs can replace the public path before the event loop
+        // sees completion. Load this run's bytes and remember the public path.
+        const auto input = scratch ? scratch->filePath("result/layout.ifcn") : result.path;
+        auto &verified = pending->verified;
+        const auto verify = [&](const QJsonObject &saved) {
+            verified = result;
+            if (scratch) {
+                verified.layoutFingerprint = waveLayoutFingerprint(input, result.fingerprint);
+                return;
+            }
+            if (result.layoutFingerprint.isEmpty()) return;
+            // A second window may have published the same solution. Its
+            // report alone is insufficient to authorize a replacement.
+            const QFileInfo file(result.path);
+            const auto id = saved.value("run_id").toString();
+            const auto digest = QByteArray::fromHex(saved.value("ifcn_sha256").toString().toLatin1());
+            const auto requested = waveDeviceSelectable(session.current) ? session.requestedDevice : QStringLiteral("cpu");
+            if (!id.isEmpty() && id != result.runId && digest.size() == 32
+                && saved.value("algorithm") == "2ddwave_lgd_large"
+                && saved.value("layout_legal").toBool() && saved.value("input_sync_ok").toBool()
+                && saved.value("area").toInt(-1) == result.area
+                && saved.value("crossings").toInt(-1) == result.crossings
+                && saved.value("source_sha256").toString().toLatin1() == session.fingerprint.toHex()
+                && QFileInfo(saved.value("benchmark").toString()) == QFileInfo(session.source)
+                && QFileInfo(saved.value("ifcn").toString()) == file
+                && saved.value("objective") == session.current && saved.value("requested_device") == requested
+                && saved.value("device") == result.device
+                && (session.current != "balance" || saved.value("area_slack_pct").toInt(-1) == session.areaSlack)
+                && (digest == result.fingerprint || waveLayoutFingerprint(input, digest) == result.layoutFingerprint)) {
+                verified.fingerprint = digest;
+                verified.runId = id;
+            }
+        };
+        auto saved = scratch ? QJsonObject{} : waveReport(input);
+        for (int attempt = 0; ; ++attempt) {
+            verify(saved);
+            if (pending->mapping.prepareFile(input, verified.fingerprint)) {
+                pending->mapping.currentMappingFilePath = result.path;
+                break;
+            }
+            // Another publication may have replaced the file between
+            // reading the report and opening the layout. Retry only for
+            // a changed report, before parsing any data into the candidate.
+            if (!scratch && attempt < 2 && pending->mapping.currentMappingFilePath.isEmpty()) {
+                const auto latest = waveReport(input);
+                if (!latest.isEmpty() && latest != saved) {
+                    saved = latest;
+                    continue;
+                }
+            }
+            pending->error = pending->mapping.preparationError();
+            break;
+        }
+        pending->mapping.moveToThread(gui);
+    });
+    waveLoader = worker;
+    pending->mapping.moveToThread(worker);
+    connect(this, &QObject::destroyed, worker, &QThread::requestInterruption);
+    connect(qApp, &QCoreApplication::aboutToQuit, worker, [worker] {
+        worker->requestInterruption();
+        worker->wait();
+    });
+    connect(worker, &QThread::finished, this, [this, worker, pending, session = std::move(session),
+                                             path = result.path, revision, key, fromCache]() mutable {
+        if (waveLoader != worker) return; // Canceled, possibly with another load already started.
+        waveLoader = nullptr;
+        if (revision != designRevision || waveFingerprint(session.source) != session.fingerprint) {
+            pending->error = tr("The design changed while loading. Run Place & Route again.");
+        } else if (fromCache && !pending->error.isEmpty()) {
+            // Keep baseline scores for comparison, but never offer an
+            // unreadable or substituted file as a valid solution again.
+            wave.results[key].path.clear();
+            pending->error = tr("The saved layout could not be verified. Select this goal again to rebuild it.");
+        }
+        if (!pending->error.isEmpty()) {
+            largeWaveRunning = false;
+            emit operationFailed(pending->error);
+            return;
+        }
+        auto &candidate = pending->mapping;
+        candidate.metadata.insert("load time", QString::number(pending->elapsed.elapsed() / 1000., 'f', 3) + " s");
+        const bool mapped = mainWindow->mapIfcnFile(path, false, &candidate);
+        largeWaveRunning = false;
+        const auto method = LayoutMethods::title(LayoutMethod::Large2DDWave);
+        if (!mapped) {
+            emit operationFailed(tr("%1 cell mapping failed for %2.").arg(method, path));
+            return;
+        }
+        // Loading a mapping clears the previous choices through savedname.
+        // Attach the verified session once the new canvas is installed.
+        session.results[key] = pending->verified;
+        wave = std::move(session);
+        emit waveChoicesChanged();
+        emit operationFinished(tr("%1 layout loaded from %2").arg(method, QDir::toNativeSeparators(path)));
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
 }
 
-void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goal, int areaSlack, const QString &device)
+void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goal, int areaSlack,
+                                    const QString &devicePreference, bool reuseSession)
 {
+    // Initial layouts and three-stage SA always run on the CPU. Keep the
+    // preferred device for the other goals when switching or reopening layouts.
+    const auto device = waveDeviceSelectable(goal) ? devicePreference : QStringLiteral("cpu");
     const auto method = LayoutMethods::title(LayoutMethod::Large2DDWave);
     const QFileInfo source(filePath);
-    const auto dirName = source.completeBaseName() + QStringLiteral("_large_2ddwave");
+    // Match the backend naming rule. Keep ordinary .v paths stable while
+    // distinguishing top.v, top.sv and top.sv.v in the same directory.
+    const auto base = source.completeBaseName();
+    const bool stripV = source.suffix() == "v" && !base.isEmpty()
+                     && !base.endsWith(".v", Qt::CaseInsensitive)
+                     && !base.endsWith(".sv", Qt::CaseInsensitive);
+    const auto dirName = (stripV ? base : source.fileName()) + QStringLiteral("_large_2ddwave");
     const auto stem = dirName + "_" + waveVariant(goal, areaSlack, device);
-    const QDir output(layoutOutputBase(source).filePath(dirName));
+    QDir output(layoutOutputBase(source).filePath(dirName));
     const auto fingerprint = waveFingerprint(filePath);
-    if (fingerprint.isEmpty() || (goal != "initial" && fingerprint != wave.fingerprint)) {
+    if (fingerprint.isEmpty() || (reuseSession && fingerprint != wave.fingerprint)) {
         emit operationFailed(tr("The input file changed or is missing. Run Place & Route again."));
         return;
     }
     const auto revision = designRevision;
-    auto *process = new QProcess(this);
+    if (!ensureLayoutDirectory(output, source)) {
+        emit operationFailed(tr("Cannot create layout directory %1.").arg(output.absolutePath()));
+        return;
+    }
+    auto *process = new ifcn::large2ddwave::WaveProcess(output, this);
+    if (!process->scratch->isValid()) {
+        process->deleteLater();
+        emit operationFailed(tr("Cannot create a temporary layout directory in %1.").arg(output.absolutePath()));
+        return;
+    }
     if (!configureFixedClockProcess(*process)) {
         process->deleteLater();
         emit operationFailed(tr("%1 backend not found. Check IFCN_LAYOUT_ROOT.").arg(method));
@@ -946,14 +1121,18 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goa
     // The optimizer may run for minutes. Let the event loop service the
     // workspace and tray without polling or recursively processing events.
     QStringList args{"-u", "src/algorithm/main/large_2ddwave.py", "--benchmark", source.absoluteFilePath(),
-                     "--output-dir", output.absolutePath(), "--objective", goal};
+                     "--output-dir", output.absolutePath(), "--objective", goal,
+                     "--gui-work", process->scratch->path(),
+                     "--source-sha256", QString::fromLatin1(fingerprint.toHex())};
     if (goal == "balance") args << "--area-slack" << QString::number(areaSlack);
-    if (goal != "initial") args << "--device" << device;
+    if (waveDeviceSelectable(goal)) args << "--device" << device;
     process->setArguments(args);
     connect(process, &QProcess::readyReadStandardOutput, this, [this, process, goal] {
         while (process->canReadLine()) {
             const auto line = process->readLine().trimmed();
-            if (line == "IFCN_STAGE optimize")
+            if (line == "IFCN_STAGE optimize" && goal == "sa")
+                emit operationProgress(tr("Running three-stage simulated annealing on the CPU"), -1, 0);
+            else if (line == "IFCN_STAGE optimize")
                 emit operationProgress(goal == "initial" ? tr("Building initial layout")
                                                          : tr("Optimizing track order and crossings"), -1, 0);
             else if (line == "IFCN_STAGE validate")
@@ -964,13 +1143,15 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goa
     });
     connect(process, &QProcess::errorOccurred, this, [this, process, method](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart) return;
+        waveProcess = nullptr;
         largeWaveRunning = false;
         process->deleteLater();
         emit operationFailed(tr("Cannot start the %1 Python backend with %2.")
                                  .arg(method, QDir::toNativeSeparators(process->program())));
     });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process, output, stem, method, goal, areaSlack, device, source, fingerprint, revision](int code, QProcess::ExitStatus status) {
+            [this, process, output, stem, method, goal, areaSlack, device, devicePreference, source, fingerprint, revision, reuseSession](int code, QProcess::ExitStatus status) {
+        waveProcess = nullptr;
         process->deleteLater();
         if (status != QProcess::NormalExit || code != 0) {
             largeWaveRunning = false;
@@ -980,11 +1161,20 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goa
                                  .arg(message));
             return;
         }
-        QFile report(output.filePath(stem + QStringLiteral("_summary.json")));
+        const auto scratch = process->scratch;
+        QFile report(scratch->filePath("result/summary.json"));
         QJsonObject result;
         if (report.open(QIODevice::ReadOnly))
             result = QJsonDocument::fromJson(report.readAll()).object();
         const auto path = output.filePath(stem + QStringLiteral(".ifcn"));
+        const auto digest = QByteArray::fromHex(result.value("ifcn_sha256").toString().toLatin1());
+        if (result.value("run_id").toString() != QFileInfo(scratch->path()).fileName()
+            || result.value("source_sha256").toString().toLatin1() != fingerprint.toHex()
+            || digest.size() != 32) {
+            largeWaveRunning = false;
+            emit operationFailed(tr("The result does not match this run or its input. Run Place & Route again."));
+            return;
+        }
         const int area = result.value("area").toInt();
         const auto actual = result.value("device").toString();
         const int candidates = result.value("gpu_candidates").toInt(-1);
@@ -1001,12 +1191,13 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goa
             (result.value("area_slack_pct").toInt(-1) != areaSlack || reference <= 0 ||
              result.value("area_cap").toInt() != limit || area > limit ||
              (wave.referenceArea && reference != wave.referenceArea));
+        const QFileInfo published(result.value("ifcn").toString());
         if (invalidBudget || result.value("algorithm") != QStringLiteral("2ddwave_lgd_large")
             || !result.value("layout_legal").toBool() || !result.value("input_sync_ok").toBool()
             || result.value("objective").toString() != goal || result.value("checks").toArray().size() < 18
             || result.value("area").toInt() <= 0 || result.value("crossings").toInt(-1) < 0
             || QFileInfo(result.value("benchmark").toString()) != source
-            || !QFileInfo(path).isFile() || QFileInfo(path) != QFileInfo(result.value("ifcn").toString())) {
+            || published.fileName() != QFileInfo(path).fileName() || published.absoluteDir() != output) {
             largeWaveRunning = false;
             emit operationFailed(tr("%1 found no legal layout. Check routing and clock conflicts in %2.")
                                  .arg(method, report.fileName()));
@@ -1018,11 +1209,11 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goa
                                      .arg(QDir::toNativeSeparators(path)));
             return;
         }
-        auto session = goal == "initial" ? WaveSession{} : wave;
+        auto session = reuseSession ? wave : WaveSession{};
         session.source = source.absoluteFilePath();
         session.fingerprint = fingerprint;
         session.current = goal;
-        if (goal != "initial") session.requestedDevice = device;
+        session.requestedDevice = devicePreference;
         if (goal == "balance") {
             session.areaSlack = areaSlack;
             session.referenceArea = reference;
@@ -1042,13 +1233,15 @@ void VerilogHandler::runLarge2DDWave(const QString &filePath, const QString &goa
             note = details.join(QLatin1Char('\n'));
         }
         session.results.insert(waveVariant(goal, areaSlack, device),
-                               {path, waveFingerprint(path), area, result.value("crossings").toInt(),
-                                actual, note, candidates});
-        showWaveResult(std::move(session));
+                               {path, digest, area, result.value("crossings").toInt(),
+                                actual, note, candidates, result.value("run_id").toString(), {}});
+        emit operationProgress(tr("Loading and checking layout"), -1, 0);
+        showWaveResult(std::move(session), scratch);
     });
+    waveProcess = process;
     largeWaveRunning = true;
     emit operationStarted(method, tr("Planning %1 on synchronized 2DDWave tracks").arg(source.fileName()));
-    process->start();
+    if (waveProcess == process) process->start();
 }
 
 void VerilogHandler::runNormalGraphDrawLayoutForFile(const QString &filePath,
@@ -2845,94 +3038,26 @@ void VerilogHandler::generateSVG()
         return;
     }
 
-    QFileInfo outputInfo(outputPath);
-    QString suffix = outputInfo.suffix().toLower();
-    if (suffix.isEmpty()) {
+    QString suffix = QFileInfo(outputPath).suffix().toLower();
+    if (suffix != QStringLiteral("svg") && suffix != QStringLiteral("pdf")) {
         suffix = selectedFilter.contains(QStringLiteral("SVG"), Qt::CaseInsensitive)
             ? QStringLiteral("svg")
             : QStringLiteral("pdf");
         outputPath += QLatin1Char('.') + suffix;
-    } else if (suffix != QStringLiteral("svg") && suffix != QStringLiteral("pdf")) {
-        suffix = selectedFilter.contains(QStringLiteral("SVG"), Qt::CaseInsensitive)
-            ? QStringLiteral("svg")
-            : QStringLiteral("pdf");
-        outputPath += QLatin1Char('.') + suffix;
+        // The dialog checked only the literal name entered by the user.
+        if (!DesignFile::confirmReplacement(mainWindow, outputPath)) return;
     }
 
-    const QSizeF contentSize(qMax<qreal>(1.0, itemsBoundingRect.width()),
-                             qMax<qreal>(1.0, itemsBoundingRect.height()));
-    const QSize exportSize(qMax(1, static_cast<int>(std::ceil(contentSize.width()))),
-                           qMax(1, static_cast<int>(std::ceil(contentSize.height()))));
-    const QSizeF figureSize(exportSize);
-
-    if (suffix == QStringLiteral("pdf")) {
-        QPdfWriter pdfWriter(outputPath);
-        pdfWriter.setResolution(72);
-        pdfWriter.setTitle(QStringLiteral("iFCN cell-level layout"));
-        pdfWriter.setCreator(QStringLiteral("iFCN"));
-        const QPageSize pageSize(figureSize,
-                                 QPageSize::Point,
-                                 QStringLiteral("iFCN cell-level layout"));
-        QPageLayout pageLayout(pageSize,
-                               QPageLayout::Portrait,
-                               QMarginsF(0.0, 0.0, 0.0, 0.0),
-                               QPageLayout::Point);
-        pageLayout.setMode(QPageLayout::FullPageMode);
-        pdfWriter.setPageLayout(pageLayout);
-
-        QPainter painter(&pdfWriter);
-        if (!painter.isActive()) {
-            QString message = "Failed to save cell-level layout: " + QDir::toNativeSeparators(outputPath);
-            mainWindow->printToStatusBar(message);
-            return;
-        }
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setRenderHint(QPainter::TextAntialiasing);
-        mainWindow->scene->renderForExport(&painter,
-                                           QRectF(QPointF(0.0, 0.0), figureSize),
-                                           itemsBoundingRect,
-                                           Qt::IgnoreAspectRatio);
-        painter.end();
-
-        QString message = QString("Cell-level layout saved as cropped PDF: %1 (%2x%3 pt)")
-            .arg(QDir::toNativeSeparators(outputPath))
-            .arg(qRound(figureSize.width()))
-            .arg(qRound(figureSize.height()));
-        mainWindow->printToStatusBar(message);
+    const auto path = QDir::toNativeSeparators(outputPath);
+    if (!mainWindow->saveCellLevelLayoutGraphic(outputPath)) {
+        mainWindow->printToStatusBar(tr("Failed to write %1").arg(path));
         return;
     }
-
-    const QSize svgSize = exportSize;
-
-    QSvgGenerator svgGenerator;
-    svgGenerator.setFileName(outputPath);
-    svgGenerator.setSize(svgSize);
-    svgGenerator.setViewBox(QRect(QPoint(0, 0), svgSize));
-    svgGenerator.setTitle(QStringLiteral("iFCN cell-level layout"));
-    svgGenerator.setDescription(QStringLiteral("Vector cell-level layout exported by iFCN."));
-
-    QPainter painter(&svgGenerator);
-    if (!painter.isActive()) {
-        QString message = "Failed to save cell-level layout: " + QDir::toNativeSeparators(outputPath);
-        mainWindow->printToStatusBar(message);
-        return;
-    }
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setRenderHint(QPainter::TextAntialiasing);
-
-    mainWindow->scene->renderForExport(&painter,
-                                       QRectF(QPointF(0.0, 0.0), figureSize),
-                                       itemsBoundingRect,
-                                       Qt::IgnoreAspectRatio);
-    painter.end();
-
-    //打印信息
-    QString message = QString("Cell-level layout saved as SVG: %1 (%2x%3)")
-        .arg(QDir::toNativeSeparators(outputPath))
-        .arg(svgSize.width())
-        .arg(svgSize.height());
-    mainWindow->printToStatusBar(message);
-
+    const auto message = suffix == QStringLiteral("pdf")
+        ? QStringLiteral("Cell-level layout saved as cropped PDF: %1 (%2x%3 pt)")
+        : QStringLiteral("Cell-level layout saved as SVG: %1 (%2x%3)");
+    mainWindow->printToStatusBar(message.arg(path).arg(int(std::ceil(itemsBoundingRect.width())))
+                                                .arg(int(std::ceil(itemsBoundingRect.height()))));
 }
 
 #include "VerilogHandler.moc"

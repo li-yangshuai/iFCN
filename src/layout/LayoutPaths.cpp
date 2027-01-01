@@ -1,6 +1,7 @@
 #include "LayoutPaths.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QStandardPaths>
 
 QDir layoutOutputBase(const QFileInfo &source)
@@ -33,4 +34,23 @@ QDir layoutOutputBase(const QFileInfo &source)
         return QDir(data + "/runs/" + bundled);
     }
     return sourceDir;
+}
+
+bool ensureLayoutDirectory(QDir &directory, const QFileInfo &source)
+{
+    const auto ensureWritable = [](const QDir &dir) {
+        return dir.mkpath(".") && QFileInfo(dir.absolutePath()).isWritable();
+    };
+    if (ensureWritable(directory)) return true;
+
+    // Never hide a name collision with a file or a broken link. A read-only
+    // project or working directory can still supply a valid layout input.
+    const QFileInfo target(directory.absolutePath());
+    if ((target.exists() && !target.isDir()) || target.isSymLink()) return false;
+    const auto data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (data.isEmpty()) return false;
+    const auto path = source.filePath().isEmpty() ? QDir::currentPath() : source.absoluteFilePath();
+    const auto id = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex().left(24);
+    directory = QDir(data + "/runs/" + QString::fromLatin1(id) + "/" + directory.dirName());
+    return ensureWritable(directory);
 }

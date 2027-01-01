@@ -77,17 +77,12 @@ void click(QWidget *viewport, const QPoint &position, Qt::KeyboardModifiers modi
     QApplication::processEvents();
 }
 
-void checkCanvas(QAbstractScrollArea *canvas)
+void checkWaveformColors(const QImage &selected)
 {
-    auto *viewport = canvas->viewport();
-    const auto grab = [viewport] {
-        return viewport->grab().toImage().convertToFormat(QImage::Format_RGB32);
-    };
-    const auto selected = grab();
     const auto scale = selected.devicePixelRatio();
     const int top = qRound(50 * scale);
     const int left = selected.width() / 3;
-    int black = 0, greenColumns = 0, tallestCursor = 0;
+    int slate = 0, greenColumns = 0, tallestCursor = 0;
     // Count broad color regions below the ruler, away from labels and icons.
     // A trace spans many columns, while the cursor spans many rows in one column.
     for (int x = left; x < selected.width(); ++x) {
@@ -96,17 +91,29 @@ void checkCanvas(QAbstractScrollArea *canvas)
         for (int y = top; y < selected.height(); ++y) {
             const auto pixel = selected.pixel(x, y);
             const int r = qRed(pixel), g = qGreen(pixel), b = qBlue(pixel);
-            if (r == 0 && g == 0 && b == 0) ++black;
+            if (r >= 32 && r <= 56 && g > r && b > g && b <= 80) ++slate;
             if (g > 110 && g > 2*r && g > 2*b) green = true;
             if (r > 160 && g > 150 && b < 100 && qAbs(r-g) < 60) ++yellow;
         }
         if (green) ++greenColumns;
         tallestCursor = qMax(tallestCursor, yellow);
     }
-    assert(black > (selected.width() - left) * (selected.height() - top) / 3);
+    assert(slate > (selected.width() - left) * (selected.height() - top) / 3);
     assert(greenColumns > (selected.width() - left) / 2);
     assert(tallestCursor > (selected.height() - top) / 3);
+}
 
+void checkCanvas(QAbstractScrollArea *canvas)
+{
+    auto *viewport = canvas->viewport();
+    const auto grab = [viewport] {
+        return viewport->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    };
+    const auto selected = grab();
+    checkWaveformColors(selected);
+    const auto scale = selected.devicePixelRatio();
+    const int top = qRound(50 * scale);
+    const int left = selected.width() / 3;
     // Moving down clears the first row's highlight and highlights the next row.
     QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
     QApplication::sendEvent(canvas, &down);
@@ -241,6 +248,7 @@ int main(int argc, char **argv)
     assert(metric("visibleTraceCount") == 1);
     const auto png = dir.filePath("one trace.png");
     assert(window.exportWaveform(png) && !QImage(png).isNull());
+    checkWaveformColors(QImage(png));
     search->setText("no_such_trace");
     QApplication::processEvents();
     assert(metric("visibleTraceCount") == 0);

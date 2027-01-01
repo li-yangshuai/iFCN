@@ -194,6 +194,9 @@ namespace x3 = boost::spirit::x3;
         std::string psz;
     };
 
+    // The outer skipper also consumes newlines. A blank name must stop
+    // before the closing record, without swallowing the next line.
+    auto const qcaLineText = x3::no_skip[x3::omit[*x3::ascii::blank] >> *(x3::char_ - x3::eol)];
     struct QCADLabelParser_class;
     const x3::rule<QCADLabelParser_class, QCADLabelRawData> QCADLabelParser = "QCADLabelParser";
     auto const QCADLabelParser_def =
@@ -201,7 +204,7 @@ namespace x3 = boost::spirit::x3;
             x3::lit("[TYPE:QCADStretchyObject]")                                 >
             QCADDesignObjectParser                                               >
             x3::lit("[#TYPE:QCADStretchyObject]")                                >
-            x3::lit("psz") >> x3::lit("=") >> x3::lexeme[*(x3::char_ - x3::eol)] >
+            x3::lit("psz") >> x3::lit("=") >> qcaLineText >
             x3::lit("[#TYPE:QCADLabel]")
     ;
     BOOST_SPIRIT_DEFINE(QCADLabelParser);
@@ -342,7 +345,7 @@ namespace x3 = boost::spirit::x3;
             x3::lit("[TYPE:QCADLayer]") >
             x3::lit("type")           > x3::lit("=") > QCADLayerTypeSymbol()               >
             x3::lit("status")         > x3::lit("=") > QCADLayerStatusSymbol()             >
-            x3::lit("pszDescription") > x3::lit("=") > x3::lexeme[*(x3::char_ - x3::eol)]  >
+            x3::lit("pszDescription") > x3::lit("=") > qcaLineText  >
             (*(QCADLabelParser|QCADSubstrateParser|QCADCellParser)) >
             x3::lit("[#TYPE:QCADLayer]");
     BOOST_SPIRIT_DEFINE(QCADLayerParser);
@@ -371,7 +374,7 @@ namespace x3 = boost::spirit::x3;
     const x3::rule<QCADBusParser_class, QCADBusRawData> QCADBusParser = "QCADBusParser";
     auto const QCADBusParser_def =
             x3::lit("[TYPE:BUS]")   >>
-            x3::lit("pszName")      >> x3::lit("=") >> x3::lexeme[*(x3::char_ - x3::eol)] >>
+            x3::lit("pszName")      >> x3::lit("=") >> qcaLineText >>
             x3::lit("bus_function") >> x3::lit("=") >> QCADBusFunctionSymbol() >>
             x3::lit("[BUS_DATA]")   >>
             (*x3::int_)             >>
@@ -520,6 +523,12 @@ namespace x3 = boost::spirit::x3;
                 height(  cell) = raw_data.cy_cell;
                 cell.dot_diameter = raw_data.dot_diameter;
                 name(    cell) = raw_data.label.psz;
+                if (!cell.name.empty()) {
+                    const auto &label = raw_data.label.design_object;
+                    const double dx = label.x - cell.x, dy = label.y - cell.y;
+                    if (std::isfinite(dx) && std::isfinite(dy))
+                        layer.labelOffsets.emplace(layer.cells.size() - 1, std::make_pair(dx, dy));
+                }
                 timezone(cell) = raw_data.clock;
                 layer_index(cell) = index(layer);
                 function(cell) = raw_data.function;
@@ -558,11 +567,12 @@ namespace x3 = boost::spirit::x3;
         if (!ifs.is_open()) {
             return false;
         }
-        ifs >> std::noskipws;
-
+        // Large mapped QCA files contain millions of short lines. Read blocks
+        // without constructing a formatted extraction sentry for every byte.
         std::string content;
-        std::copy(std::istream_iterator<char>(ifs), std::istream_iterator<char>(),
-                  std::back_inserter(content));
+        char block[16384];
+        while (ifs.read(block, sizeof block)) content.append(block, sizeof block);
+        content.append(block, static_cast<size_t>(ifs.gcount()));
         if (ifs.bad() || content.empty()) {
             return false;
         }

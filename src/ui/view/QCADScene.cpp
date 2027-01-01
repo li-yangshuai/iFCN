@@ -14,6 +14,7 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <utility>
 #include "ui/mainwindow/MainWindow.h"
@@ -56,9 +57,38 @@ QRectF cellRect(const QCADScene::FastCellRecord &cell)
     return QRectF(cell.x - 10.0, cell.y - 10.0, 20, 20);
 }
 
+// A zone starts half a cell pitch before its first cell. Use the same
+// half-open intervals for negative coordinates, the preview and the edit.
+int clockIndex(qreal position)
+{
+    const auto bounded = qBound<qreal>(std::numeric_limits<int>::min(), position, std::numeric_limits<int>::max());
+    return int(std::floor((bounded + GRID_SIZE / 2.0) / CLOCK_SCHEME_SIZE_5));
+}
+
+// The first grid center lies just below INT_MIN. Keep its stored key
+// representable even when Qt 5 rounds it using int(value - 1).
+constexpr int firstClockKey = std::numeric_limits<int>::min() + 1;
+
+int clockAxisCenter(int index)
+{
+    const auto center = qint64(index) * CLOCK_SCHEME_SIZE_5 + kClockHalfSize - GRID_SIZE / 2;
+    return int(qBound<qint64>(firstClockKey, center, std::numeric_limits<int>::max()));
+}
+
 QRectF clockRectForPosition(int x, int y)
 {
-    return QRectF(x - kClockHalfSize, y - kClockHalfSize, CLOCK_SCHEME_SIZE_5, CLOCK_SCHEME_SIZE_5);
+    // Use the true grid edge for that partial zone, otherwise it overlaps
+    // its neighbour and a phase sync can disagree with the preview.
+    const auto start = [](int center) {
+        if (center == firstClockKey) return qreal(clockIndex(center)) * CLOCK_SCHEME_SIZE_5 - GRID_SIZE / 2;
+        return qreal(center) - kClockHalfSize;
+    };
+    return QRectF(start(x), start(y), CLOCK_SCHEME_SIZE_5, CLOCK_SCHEME_SIZE_5);
+}
+
+int templatePhase(const int phases[4][4], int col, int row)
+{
+    return phases[(row % 4 + 4) % 4][(col % 4 + 4) % 4];
 }
 
 int fastTileIndex(qreal coordinate)
@@ -68,10 +98,22 @@ int fastTileIndex(qreal coordinate)
 
 QRectF tileRectForIndex(int tileX, int tileY)
 {
-    return QRectF(tileX * kFastRenderTileSize,
-                  tileY * kFastRenderTileSize,
+    return QRectF(qreal(tileX) * kFastRenderTileSize,
+                  qreal(tileY) * kFastRenderTileSize,
                   kFastRenderTileSize,
                   kFastRenderTileSize);
+}
+
+// Mapped fixed cells omit their implicit polarization label. Match the
+// editable item and the QCA writer, but leave imported labels untouched.
+const QString &fastCellLabel(const QCADScene::FastCellRecord &cell)
+{
+    if (!cell.name.isEmpty() || (cell.details && cell.details->importedCell)) return cell.name;
+    static const QString high = QStringLiteral("1.00");
+    static const QString low = QStringLiteral("-1.00");
+    if (cell.type == CellType::FixedCell_1) return high;
+    if (cell.type == CellType::FixedCell_0) return low;
+    return cell.name;
 }
 
 QRectF fastCellLabelRect(qreal x, qreal y, const QString &name)
@@ -83,28 +125,10 @@ QRectF fastCellLabelRect(qreal x, qreal y, const QString &name)
     QFont font;
     font.setPointSize(kCellLabelPointSize);
     const QFontMetricsF metrics(font);
-    const QRectF tightText = metrics.tightBoundingRect(name);
-    const qreal leftBearing = qMin<qreal>(0.0, tightText.left());
-    const qreal tightWidth = qMax<qreal>(1.0, tightText.width());
     return QRectF(x + kCellLabelOffsetX,
                   y + kCellLabelOffsetY,
-                  qMax<qreal>(1.0, leftBearing + tightWidth),
+                  qMax<qreal>(1.0, metrics.horizontalAdvance(name)),
                   metrics.height());
-}
-
-QRectF tightSimpleTextSceneRect(const QGraphicsSimpleTextItem *textItem)
-{
-    if (textItem == nullptr || textItem->text().isEmpty()) {
-        return QRectF();
-    }
-
-    QRectF localBounds = textItem->boundingRect();
-    const QFontMetricsF metrics(textItem->font());
-    const qreal textWidth = metrics.horizontalAdvance(textItem->text());
-    if (textWidth > 0.0) {
-        localBounds.setRight(localBounds.left() + textWidth);
-    }
-    return textItem->mapRectToScene(localBounds).normalized();
 }
 
 void includeRect(QRectF &bounds, const QRectF &rect)
@@ -127,15 +151,66 @@ QColor densityColorForLayer(int layer, int itemCount)
     return color;
 }
 
+constexpr quint32 axisMix = 0x9e3779b9u;
+
 quint64 packSceneKey(int x, int y)
 {
     const quint32 ux = static_cast<quint32>(x);
     const quint32 uy = static_cast<quint32>(y);
     // Qt 5 folds 64-bit keys into 32 bits with XOR. Mix the axes first
     // so long rows of regularly spaced sites don't hit the same hash chain.
-    return (static_cast<quint64>(ux) << 32) | (uy ^ (ux * 0x9e3779b9u));
+    return (static_cast<quint64>(ux) << 32) | (uy ^ (ux * axisMix));
+}
+
+// At normal zoom a few lookups cover the viewport. A fit-to-window view
+// can span trillions of empty bins, so cap the work at the occupied ones.
+template<class Bins, class Visit>
+void visitVisibleBins(const Bins &bins, const QRectF &area, Visit visit)
+{
+    if (bins.isEmpty() || area.isEmpty()) return;
+    const int x0 = fastTileIndex(area.left()), x1 = fastTileIndex(area.right());
+    const int y0 = fastTileIndex(area.top()), y1 = fastTileIndex(area.bottom());
+    if ((qint64(x1) - x0 + 1) * (qint64(y1) - y0 + 1) <= bins.size()) {
+        for (int x = x0; x <= x1; ++x)
+            for (int y = y0; y <= y1; ++y) {
+                const auto bin = bins.constFind(packSceneKey(x, y));
+                if (bin != bins.cend()) visit(x, y, bin.value());
+            }
+        return;
+    }
+    for (auto bin = bins.cbegin(); bin != bins.cend(); ++bin) {
+        const quint32 ux = quint32(bin.key() >> 32);
+        const int x = qint32(ux), y = qint32(quint32(bin.key()) ^ (ux * axisMix));
+        if (x >= x0 && x <= x1 && y >= y0 && y <= y1) visit(x, y, bin.value());
+    }
 }
 }
+
+// Clocks and editable cells are Qt items, while the other layers use the
+// spatial index. Insert a single paint pass between clocks and editable cells
+// so that the active layer keeps its physical stacking order, even on a pick.
+class QCADScene::LowerLayers final : public QGraphicsItem
+{
+public:
+    explicit LowerLayers(QCADScene &scene) : canvas(scene), bounds(scene.fastRenderBounds())
+    {
+        for (auto it = scene.movedLabelBounds.cbegin(); it != scene.movedLabelBounds.cend(); ++it)
+            if (it.key().first < scene.currentLayerIndex) includeRect(bounds, it.value());
+        setZValue(-0.5);
+        setFlag(ItemUsesExtendedStyleOption);
+        setAcceptedMouseButtons(Qt::NoButton);
+    }
+    QRectF boundingRect() const override { return bounds; }
+    QPainterPath shape() const override { return {}; }
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *) override
+    {
+        if (!canvas.isExportRenderMode())
+            canvas.drawFastCellRecords(painter, option->exposedRect, 0, canvas.currentLayerIndex);
+    }
+private:
+    QCADScene &canvas;
+    QRectF bounds;
+};
 
 void QCADScene::rebuildFastLayerIndex(int layer)
 {
@@ -165,6 +240,12 @@ void QCADScene::notifyClockRegionsChanged()
     emit clockRegionsChanged();
 }
 
+bool QCADScene::isGatePreview() const
+{
+    const auto *editor = qobject_cast<MainWindow *>(parent());
+    return editor && editor->isGatePreview();
+}
+
 void QCADScene::commitEdit()
 {
     // In a tabbed workspace, the scene's parent owns the document history.
@@ -180,7 +261,10 @@ void QCADScene::setEditMode(EditMode mode)
         return;
     }
     currentMode = mode;
-    if (mode != EditMode::Select) clearSelection();
+    if (mode != EditMode::Select) {
+        clearSelection();
+        releaseUnselectedCells();
+    }
     // Select, Insert and clock editing all use the same editable layer.
     if (shouldUseInteractiveFastLayer() != (interactiveFastLayerIndex >= 0))
         rebuildInteractiveFastLayer();
@@ -198,14 +282,28 @@ void QCADScene::setCurrentLayerIndex(int _layer){
     if (currentLayerIndex == _layer) return;
     clearSelection();
     currentLayerIndex = _layer;
+    if (!usesFastCells()) {
+        for (auto *item : items())
+            if (auto *cell = qgraphicsitem_cast<QCADCellItem *>(item)) updateCellInteraction(cell);
+    }
     rebuildInteractiveFastLayer();
+}
+
+void QCADScene::updateCellInteraction(QCADCellItem *cell) const
+{
+    // Inactive layers stay visible. Mouse presses must reach the cell below
+    // them, and Qt's rubber band must skip them as well.
+    const bool active = cell->zValue() == currentLayerIndex;
+    const auto buttons = active ? Qt::AllButtons : Qt::NoButton;
+    cell->setAcceptedMouseButtons(buttons);
+    if (cell->nameLabel) cell->nameLabel->setAcceptedMouseButtons(buttons);
+    cell->setFlag(QGraphicsItem::ItemIsSelectable, active);
+    if (!active) cell->setFlag(QGraphicsItem::ItemIsMovable, false);
 }
 
 QPointF QCADScene::clockCenterForPosition(const QPointF &pos) const
 {
-    const int x = static_cast<int>(std::floor((pos.x() + 10.0) / CLOCK_SCHEME_SIZE_5)) * CLOCK_SCHEME_SIZE_5 + 40;
-    const int y = static_cast<int>(std::floor((pos.y() + 10.0) / CLOCK_SCHEME_SIZE_5)) * CLOCK_SCHEME_SIZE_5 + 40;
-    return QPointF(x, y);
+    return QPointF(clockAxisCenter(clockIndex(pos.x())), clockAxisCenter(clockIndex(pos.y())));
 }
 
 QRectF QCADScene::cellZoneRect(int x, int y) const
@@ -296,7 +394,7 @@ QRectF QCADScene::clockZoneRectAt(const QPointF &pos) const
 
 void QCADScene::insertOrUpdateClockScheme(const QPointF &pos, int phase)
 {
-    if (!clockGridVisible) return;
+    if (!clockGridVisible || isGatePreview()) return;
     if (const auto clock = clockSchemeAt(pos)) {
         applyClockPhase(clock, phase);
         return;
@@ -335,6 +433,7 @@ void QCADScene::applyClockPhase(const ClockHit &clock, int phase)
 
 void QCADScene::deleteClockScheme(const ClockHit &clock)
 {
+    if (isGatePreview()) return;
     if (clock.fastIndex >= 0) {
         fastClocks.remove(clock.fastIndex);
         fastClockTiles.clear();
@@ -379,6 +478,8 @@ QCADScene::ZoneEdit QCADScene::visitZoneCells(const QRectF &region,
             visit(record.center(), record.phase, [&](int phase) {
                 if (layer == interactiveFastLayerIndex)
                     setCellPhase(static_cast<QCADCellItem *>(interactiveFastLayerItems.at(index)), phase);
+                else if (layer == currentLayerIndex && pickedFastCells.contains(index))
+                    setCellPhase(pickedFastCells.value(index), phase);
                 else
                     updateFastCellPhase(layer, index, phase);
             });
@@ -387,12 +488,9 @@ QCADScene::ZoneEdit QCADScene::visitZoneCells(const QRectF &region,
             for (int i = 0; i < fastCellsPerLayer.at(layer).size(); ++i) process(i);
         } else {
             const auto &tiles = fastCellTilesPerLayer.at(layer);
-            for (int x = fastTileIndex(region.left()); x <= fastTileIndex(region.right()); ++x)
-                for (int y = fastTileIndex(region.top()); y <= fastTileIndex(region.bottom()); ++y) {
-                    const auto tile = tiles.constFind(packTileKey(x, y));
-                    if (tile != tiles.cend())
-                        for (int index : tile->indices) process(index);
-                }
+            visitVisibleBins(tiles, region, [&](int, int, const CellBin &tile) {
+                for (int index : tile.indices) process(index);
+            });
         }
     }
     // Scene queries by rectangle skip hidden layers. The document owns the
@@ -413,16 +511,8 @@ QCADScene::ZoneEdit QCADScene::visitZoneCells(const QRectF &region,
 
 int QCADScene::countClockSchemePhaseChanges(const int phases[4][4])
 {
-    // Preview the new template without replacing the user's existing zones.
-    // Use the same origin and half-open zone edges as placeClockScheme.
-    const auto origin = clockCenterForPosition({});
-    const auto phaseAt = [this, origin, phases](QPointF pos) {
-        const auto offset = clockCenterForPosition(pos) - origin;
-        if (offset.x() < 0 || offset.x() >= SCENE_WIDTH ||
-            offset.y() < 0 || offset.y() >= SCENE_HEIGHT) return -1;
-        const int col = int(offset.x()) / CLOCK_SCHEME_SIZE_5;
-        const int row = int(offset.y()) / CLOCK_SCHEME_SIZE_5;
-        return phases[row % 4][col % 4];
+    const auto phaseAt = [phases](QPointF pos) {
+        return templatePhase(phases, clockIndex(pos.x()), clockIndex(pos.y()));
     };
     return visitZoneCells({}, phaseAt, false).changed;
 }
@@ -464,18 +554,32 @@ int QCADScene::normalizedCellPhase(int phase) const
 
 bool QCADScene::placeClockScheme(const int phases[4][4])
 {
-    // The initial viewport is centred halfway across the sheet. Cover both
-    // sides of that point without moving the view or shifting the phase origin.
-    const auto origin = clockCenterForPosition(QPointF()).toPoint();
+    if (isGatePreview()) return false;
+    // Keep the default editing sheet. Beyond it, retain existing zones and
+    // cover every occupied site, including hidden layers, without allocating
+    // the rectangle between distant components.
     constexpr int pitch = CLOCK_SCHEME_SIZE_5;
-    QVector<ClockRegionRecord> regions;
-    regions.reserve((SCENE_WIDTH / pitch) * (SCENE_HEIGHT / pitch));
-    for (int col = 0; col * pitch < SCENE_WIDTH; ++col) {
-        for (int row = 0; row * pitch < SCENE_HEIGHT; ++row) {
-            regions.append({origin.x() + col * pitch, origin.y() + row * pitch, phases[row % 4][col % 4]});
-        }
-    }
     const auto existing = clockRegions();
+    QVector<ClockRegionRecord> regions;
+    QSet<quint64> seen;
+    const auto addZone = [&](int col, int row) {
+        const int x = clockAxisCenter(col), y = clockAxisCenter(row);
+        const auto key = packSceneKey(x, y);
+        if (seen.contains(key)) return;
+        seen.insert(key);
+        regions.append({x, y, templatePhase(phases, col, row)});
+    };
+    for (int col = 0; col * pitch < SCENE_WIDTH; ++col)
+        for (int row = 0; row * pitch < SCENE_HEIGHT; ++row)
+            addZone(col, row);
+    for (const auto &zone : existing) addZone(clockIndex(zone.x), clockIndex(zone.y));
+    visitZoneCells({}, [&](QPointF pos) {
+        addZone(clockIndex(pos.x()), clockIndex(pos.y()));
+        return -1; // Collect the footprint without changing any cell phase.
+    }, false);
+    std::sort(regions.begin(), regions.end(), [](const auto &a, const auto &b) {
+        return a.x != b.x ? a.x < b.x : a.y < b.y;
+    });
     if (existing.size() == regions.size() &&
         std::equal(existing.cbegin(), existing.cend(), regions.cbegin(), [](const auto &a, const auto &b) {
             return a.x == b.x && a.y == b.y && a.phase == b.phase;
@@ -520,6 +624,33 @@ void QCADScene::beginFastRenderBuild(int layerCount)
     fastCellOccupancyPerLayer.resize(count);
 }
 
+bool QCADScene::tryLoadFastCells(const simon::QCADesign &design)
+{
+    size_t count = 0;
+    for (const auto &layer : design.layers) count += layer.cells.size();
+    if (count <= kDefaultInteractiveFastLayerCellLimit) return false;
+
+    const auto fitsIndex = [](double coordinate) {
+        return std::abs(coordinate) <= std::numeric_limits<int>::max();
+    };
+    beginFastRenderBuild(design.layers.size());
+    for (const auto &layer : design.layers) {
+        fastCellsPerLayer[layer.index].reserve(layer.cells.size());
+        for (std::size_t index = 0; index < layer.cells.size(); ++index) {
+            const auto &cell = layer.cells[index];
+            // The index accepts one cell per rounded site. Fall back to ordinary
+            // items for layouts whose distinct centers share a site.
+            if (!fitsIndex(cell.x) || !fitsIndex(cell.y) ||
+                !addFastCell(FastCellRecord::fromItem(QCADCellItem(layer, index), {cell.x, cell.y}, layer.index))) {
+                clearFastRender();
+                return false;
+            }
+        }
+    }
+    finalizeFastRenderBuild();
+    return true;
+}
+
 QCADScene::FastCellRecord QCADScene::FastCellRecord::fromItem(
     const QCADCellItem &item, QPointF center, int layer)
 {
@@ -527,9 +658,10 @@ QCADScene::FastCellRecord QCADScene::FastCellRecord::fromItem(
     FastCellRecord record{site.x(), site.y(), layer, simon::timezone(item), item.getCellType(),
                           QString::fromStdString(simon::name(item))};
     const auto offset = center - site;
-    if (item.importedCell || offset.x() != 0 || offset.y() != 0) {
+    if (item.importedCell || !item.labelShift().isNull() || offset.x() != 0 || offset.y() != 0) {
         record.details = new CellDetails;
         record.details->offset = offset;
+        record.details->labelShift = item.labelShift();
         record.details->localBounds = item.boundingRect();
         record.details->importedCell = item.importedCell;
     }
@@ -539,8 +671,10 @@ QCADScene::FastCellRecord QCADScene::FastCellRecord::fromItem(
 QCADCellItem *QCADScene::FastCellRecord::createItem() const
 {
     const auto pos = center();
-    return new QCADCellItem(pos.x(), pos.y(), layer, phase, type, name,
-                            details ? details->importedCell : nullptr);
+    auto *item = new QCADCellItem(pos.x(), pos.y(), layer, phase, type, name,
+                                  details ? details->importedCell : nullptr);
+    item->setLabelShift(labelShift());
+    return item;
 }
 
 bool QCADScene::addFastCell(int x, int y, int layer, int phase, CellType type, const QString &name)
@@ -578,6 +712,7 @@ bool QCADScene::addFastCell(const FastCellRecord &record)
     ++cellRevision;
 
     includeRect(fastBounds, cellRect(record));
+    if (!record.labelShift().isNull()) indexMovedLabel(layer, index, record);
     return true;
 }
 
@@ -595,7 +730,8 @@ bool QCADScene::insertFastCell(QCADCellItem *cell, int layer)
             interactiveFastLayerItems.size() + 1 != fastCellsPerLayer.at(layer).size()) {
             rebuildInteractiveFastLayer();
         } else {
-            appendInteractiveFastCell(pending.release());
+            attachFastCell(pending.get(), interactiveFastLayerItems.size());
+            interactiveFastLayerItems.append(pending.release());
             placeCellLabels(cell);
         }
     } else if (interactiveFastLayerIndex == layer) {
@@ -722,6 +858,7 @@ void QCADScene::clearFastRender()
     fastRenderEnabled = false;
     fastBounds = QRectF();
     fastCellsPerLayer.clear();
+    movedLabelBounds.clear();
     fastLayerVisible.clear();
     fastCellTilesPerLayer.clear();
     fastCellOccupancyPerLayer.clear();
@@ -760,29 +897,15 @@ QRectF QCADScene::exportContentBounds() const
         if (!isFastLayerVisible(layer)) {
             continue;
         }
-        const bool layerDrawnByInteractiveItems =
-            layer == interactiveFastLayerIndex && !interactiveFastLayerItems.isEmpty();
         for (const FastCellRecord &cell : fastCellsPerLayer[layer]) {
             QRectF cellBounds = cellRect(cell);
-            if (!layerDrawnByInteractiveItems && !cell.name.isEmpty()) {
+            const auto &label = fastCellLabel(cell);
+            if (!label.isEmpty()) {
                 const auto center = cell.center();
-                cellBounds = cellBounds.united(fastCellLabelRect(center.x(), center.y(), cell.name));
+                cellBounds = cellBounds.united(fastCellLabelRect(center.x(), center.y(), label)
+                                                   .translated(cell.labelShift()));
             }
             includeRect(bounds, cellBounds);
-        }
-    }
-
-    for (QGraphicsItem *item : interactiveFastLayerItems) {
-        if (item == nullptr || !item->isVisible()) {
-            continue;
-        }
-        for (QGraphicsItem *child : item->childItems()) {
-            auto *label = qgraphicsitem_cast<QGraphicsSimpleTextItem *>(child);
-            // Cell labels hidden at low screen zoom are drawn at export scale.
-            // Include their actual positions even before the export paint pass.
-            if (label != nullptr) {
-                includeRect(bounds, tightSimpleTextSceneRect(label));
-            }
         }
     }
 
@@ -791,7 +914,8 @@ QRectF QCADScene::exportContentBounds() const
         if (item == nullptr || !item->isVisible()) {
             continue;
         }
-        if (item->data(FastClockRole).toBool() || item->data(FastLayerRole).isValid()) {
+        if (item == lowerLayers || item->data(FastClockRole).toBool() || item->data(FastLayerRole).isValid() ||
+            (item->parentItem() && item->parentItem()->data(FastLayerRole).isValid())) {
             continue;
         }
         includeRect(bounds, item->sceneBoundingRect());
@@ -805,6 +929,28 @@ const QVector<QVector<QCADScene::FastCellRecord>>& QCADScene::fastCellsByLayer()
     return fastCellsPerLayer;
 }
 
+QSet<QString> QCADScene::portNames() const
+{
+    // Vector columns and output traces share one namespace, including hidden
+    // layers. On mapped layouts only the records include every port.
+    const auto isPort = [](CellType type) {
+        return type == CellType::InputCell || type == CellType::OutputCell;
+    };
+    QSet<QString> names;
+    if (usesFastCells()) {
+        for (const auto &layer : fastCellsPerLayer)
+            for (const auto &cell : layer)
+                if (isPort(cell.type)) names.insert(cell.name);
+    } else {
+        for (const auto *item : items()) {
+            const auto *cell = qgraphicsitem_cast<const QCADCellItem *>(item);
+            if (cell && isPort(cell->getCellType()))
+                names.insert(QString::fromStdString(simon::name(*cell)));
+        }
+    }
+    return names;
+}
+
 bool QCADScene::isFastCellOccupied(int layer, int x, int y) const
 {
     return layer >= 0 && layer < fastCellOccupancyPerLayer.size()
@@ -813,13 +959,19 @@ bool QCADScene::isFastCellOccupied(int layer, int x, int y) const
 
 void QCADScene::selectFastCells(int layer, int firstIndex)
 {
-    if (layer != interactiveFastLayerIndex || firstIndex < 0 ||
-        firstIndex >= interactiveFastLayerItems.size()) return;
+    if (layer != currentLayerIndex || layer < 0 || layer >= fastCellsPerLayer.size() ||
+        !isFastLayerVisible(layer) || firstIndex < 0 ||
+        firstIndex >= fastCellsPerLayer.at(layer).size()) return;
+    const bool tiled = layer != interactiveFastLayerIndex;
+    if (tiled && currentMode != EditMode::Select) return;
 
     // A large paste should update the editor actions once for the whole group.
     QSignalBlocker blocker(this);
-    for (int i = firstIndex; i < interactiveFastLayerItems.size(); ++i)
-        interactiveFastLayerItems.at(i)->setSelected(true);
+    const int count = tiled ? fastCellsPerLayer.at(layer).size() : interactiveFastLayerItems.size();
+    for (int i = firstIndex; i < count; ++i) {
+        auto *item = tiled ? tiledCellItem(i) : interactiveFastLayerItems.at(i);
+        item->setSelected(true);
+    }
     blocker.unblock();
     emit selectionChanged();
 }
@@ -829,9 +981,14 @@ void QCADScene::updateFastBounds()
     fastBounds = QRectF();
     for (const auto &clock : std::as_const(fastClocks))
         includeRect(fastBounds, clockRectForPosition(clock.x, clock.y));
-    for (const auto &layer : std::as_const(fastCellsPerLayer))
-        for (const auto &cell : layer)
+    movedLabelBounds.clear();
+    for (const auto &layer : std::as_const(fastCellsPerLayer)) {
+        for (int i = 0; i < layer.size(); ++i) {
+            const auto &cell = layer.at(i);
             includeRect(fastBounds, cellRect(cell));
+            if (!cell.labelShift().isNull()) indexMovedLabel(cell.layer, i, cell);
+        }
+    }
 }
 
 void QCADScene::replaceFastCells(const QVector<QVector<FastCellRecord>> &cellsByLayer)
@@ -890,7 +1047,9 @@ void QCADScene::setFastLayerVisible(int layer, bool visible)
     }
     fastLayerVisible[layer] = visible;
     ++cellRevision;
-    rebuildInteractiveFastLayer();
+    // Only the active layer owns interactive items. Rebuilding those for
+    // an unrelated layer would also destroy the user's current selection.
+    if (layer == currentLayerIndex) rebuildInteractiveFastLayer();
     update();
 }
 
@@ -938,6 +1097,35 @@ void QCADScene::updateFastCellPhase(int layer, int index, int phase)
     update(cellZoneRect(cells[index].x, cells[index].y));
 }
 
+void QCADScene::indexMovedLabel(int layer, int index, const FastCellRecord &cell)
+{
+    if (cell.labelShift().isNull()) {
+        movedLabelBounds.remove({layer, index});
+        return;
+    }
+    const auto p = cell.center() + cell.labelShift();
+    auto bounds = fastCellLabelRect(p.x(), p.y(), fastCellLabel(cell));
+    bounds.setSize(bounds.size() * MaxCellLabelScale);
+    movedLabelBounds.insert({layer, index}, bounds.translated(0, kCellLabelOffsetY * (MaxCellLabelScale - 1)));
+}
+
+void QCADScene::commitLabelMove(QCADCellItem &cell)
+{
+    const auto layer = cell.data(FastLayerRole);
+    if (layer.isValid()) {
+        const int index = cell.data(FastIndexRole).toInt();
+        auto &record = fastCellsPerLayer[layer.toInt()][index];
+        if (!record.details) {
+            record.details = new CellDetails;
+            record.details->localBounds = cell.boundingRect();
+        }
+        record.details->labelShift = cell.labelShift();
+        indexMovedLabel(layer.toInt(), index, record);
+        ++cellRevision;
+    }
+    commitEdit();
+}
+
 void QCADScene::updateFastCellName(int layer, int index, const QString &name)
 {
     if (layer < 0 || layer >= fastCellsPerLayer.size()) {
@@ -948,6 +1136,7 @@ void QCADScene::updateFastCellName(int layer, int index, const QString &name)
         return;
     }
     cells[index].name = name;
+    if (!cells.at(index).labelShift().isNull()) indexMovedLabel(layer, index, cells.at(index));
     ++cellRevision;
     update(cellZoneRect(cells[index].x, cells[index].y).adjusted(0, 0, 48, 20));
 }
@@ -971,11 +1160,13 @@ bool QCADScene::undoFastInsertion(int layer, const QVector<FastCellRecord> &befo
     // Only the final index disappears. Reuse the saved vector, leaving
     // other cells, selection handles and the clock overlay in place.
     fastCellsPerLayer[layer] = before;
+    movedLabelBounds.remove({layer, index});
     tile->indices.removeLast();
     tile->points.removeLast();
     if (tile->indices.isEmpty()) tiles.erase(tile);
     ++cellRevision;
     fastCellOccupancyPerLayer[layer].remove(packSceneKey(cell.x, cell.y));
+    delete pickedFastCells.take(index);
     if (interactive) {
         delete interactiveFastLayerItems.takeLast();
     } else if (shouldUseInteractiveFastLayer()) {
@@ -1178,11 +1369,10 @@ void QCADScene::drawBackground(QPainter *painter, const QRectF &rect)
 void QCADScene::drawForeground(QPainter *painter, const QRectF &rect)
 {
     if (hasFastRender()) {
-        // A thumbnail can expose many screenfuls of empty scene. Bound the
-        // spatial-index walk to the design plus a margin for cosmetic pens.
-        const auto visible = rect.intersected(fastBounds.adjusted(-kFastRenderTileSize, -kFastRenderTileSize,
-                                                                  kFastRenderTileSize, kFastRenderTileSize));
-        if (!visible.isEmpty()) drawFastCellRecords(painter, visible);
+        // Export all layers in one pass from the same records used for the
+        // page bounds, independent of which cells currently have Qt items.
+        const int first = lowerLayers && !exportRenderMode ? currentLayerIndex : 0;
+        drawFastCellRecords(painter, rect, first, fastCellsPerLayer.size());
     }
 }
 
@@ -1291,20 +1481,22 @@ void QCADScene::visitTileCells(const QRectF &rect, const std::function<void(cons
     for (int layer = 0; layer < fastCellsPerLayer.size(); ++layer) {
         if (!isFastLayerVisible(layer)) continue;
         const auto &bins = fastCellTilesPerLayer.at(layer);
-        for (int x = fastTileIndex(area.left()); x <= fastTileIndex(area.right()); ++x)
-            for (int y = fastTileIndex(area.top()); y <= fastTileIndex(area.bottom()); ++y) {
-                const auto bin = bins.constFind(packTileKey(x, y));
-                if (bin == bins.cend()) continue;
-                for (int index : bin->indices) {
-                    const auto &cell = fastCellsPerLayer.at(layer).at(index);
-                    if (area.contains(cell.x, cell.y)) visit(cell);
-                }
+        visitVisibleBins(bins, area, [&](int, int, const CellBin &bin) {
+            for (int index : bin.indices) {
+                const auto &cell = fastCellsPerLayer.at(layer).at(index);
+                if (area.contains(cell.center())) visit(cell);
             }
+        });
     }
 }
 
 void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
-
+    // The gate overview has no editable cell or clock model. In particular,
+    // a right click forwarded from pan mode must not start a clock edit.
+    if (isGatePreview()) {
+        event->ignore();
+        return;
+    }
     if (event->button() == Qt::RightButton) {
         if (showClockPhaseMenu(event->scenePos(), event->screenPos())) {
             event->accept();
@@ -1347,7 +1539,16 @@ void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
         }
 
         const int phase = phaseAtPosition(realPos, currentClockIndex, usesFastCells() ? nullptr : &hits);
-        QCADCellItem * cellItem = new QCADCellItem( realPos.x(), realPos.y(), currentLayerIndex, phase, myCellType);
+        QString name;
+        if (myCellType == CellType::InputCell || myCellType == CellType::OutputCell) {
+            const auto taken = portNames();
+            const auto prefix = myCellType == CellType::InputCell ? QStringLiteral("in") : QStringLiteral("out");
+            int index = 0;
+            do {
+                name = prefix + QString::number(index++);
+            } while (taken.contains(name));
+        }
+        auto *cellItem = new QCADCellItem(realPos.x(), realPos.y(), currentLayerIndex, phase, myCellType, name);
         cellItem->setPos(simon::x(*cellItem), simon::y(*cellItem));     //在scene层添加
 
         emit cellItemInserted(cellItem);
@@ -1355,11 +1556,16 @@ void QCADScene::mousePressEvent(QGraphicsSceneMouseEvent *event){
         return;
 
     } else if (currentMode == EditMode::Select && event->button() == Qt::LeftButton) {
+        // Materialize only the picked cell before Qt tests the item under the mouse.
+        visitTiledCells(QRectF(event->scenePos(), QSizeF(0, 0)),
+                        [this](int index) { tiledCellItem(index); });
         // Qt handles the drag itself, including an initially unselected cell.
         for (auto *item : items(event->scenePos()))
-            if (item->type() == QCADCellItem::Type) item->setFlag(QGraphicsItem::ItemIsMovable);
+            if (item->type() == QCADCellItem::Type && item->zValue() == currentLayerIndex)
+                item->setFlag(QGraphicsItem::ItemIsMovable);
         for (auto *item : selectedItems())
-            if (item->type() == QCADCellItem::Type) item->setFlag(QGraphicsItem::ItemIsMovable);
+            if (item->type() == QCADCellItem::Type && item->zValue() == currentLayerIndex)
+                item->setFlag(QGraphicsItem::ItemIsMovable);
     }
     QGraphicsScene::mousePressEvent(event);
 }
@@ -1417,11 +1623,17 @@ void QCADScene::transferTiles(const qca_tile::Declarations &tiles, QPoint offset
         const int targetLayer = layer + layerShift;
         const QPoint center = QPoint(x, y) + offset;
         QVector<qca_tile::Site> sites;
+        bool aligned = true;
         visitTileCells(QRectF(center, QSizeF(1, 1)), [&](const FastCellRecord &cell) {
-            if (cell.layer == targetLayer)
-                sites.append({(QPoint(cell.x, cell.y) - center) / GRID_SIZE, cell.type});
+            if (cell.layer != targetLayer) return;
+            // Validate the original center just as matchingTiles does for
+            // graphics items. The spatial index rounds off-grid coordinates.
+            const auto delta = cell.center() - center;
+            const auto site = (delta / GRID_SIZE).toPoint();
+            if (delta != QPointF(site * GRID_SIZE)) aligned = false;
+            sites.append({site, cell.type});
         });
-        if (qca_tile::matches(it.value(), sites))
+        if (aligned && qca_tile::matches(it.value(), sites))
             declaredTiles.insert({targetLayer, center.x(), center.y()}, it.value());
     }
 }
@@ -1442,6 +1654,7 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     };
     QVector<Move> moves;
     QSet<QGraphicsItem *> dragged;
+    QSet<quint64> vacated;
     for (auto *item : selectedItems()) {
         auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
         if (!cell) continue;
@@ -1455,11 +1668,18 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
         }
         moves.append({cell, origin, origin + offset});
         dragged.insert(item);
+        if (!pickedFastCells.isEmpty()) vacated.insert(packSceneKey(qRound(origin.x()), qRound(origin.y())));
     }
 
     // Validate the entire group before changing any records. A destination
     // vacated by another member of this drag is available.
     bool conflict = std::any_of(moves.cbegin(), moves.cend(), [&](const Move &move) {
+        // A tiled layer has no graphics items at most occupied destinations.
+        if (!pickedFastCells.isEmpty()) {
+            const QPoint site = move.target.toPoint();
+            if (isFastCellOccupied(currentLayerIndex, site.x(), site.y()) &&
+                !vacated.contains(packSceneKey(site.x(), site.y()))) return true;
+        }
         for (auto *other : items(move.target)) {
             if (other->type() == QCADCellItem::Type && other->zValue() == move.cell->zValue()
                 && !dragged.contains(other)) return true;
@@ -1481,6 +1701,11 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
         for (auto it = movedTiles.cbegin(); !conflict && it != movedTiles.cend(); ++it) {
             const auto &[layer, x, y] = it.key();
             const auto zone = clockRectForPosition(x + shift.x(), y + shift.y());
+            visitTiledCells(zone, [&](int index) {
+                const auto &cell = fastCellsPerLayer.at(currentLayerIndex).at(index);
+                if (zone.contains(cell.center()) && !vacated.contains(packSceneKey(cell.x, cell.y)))
+                    conflict = true;
+            });
             for (auto *other : items(zone, Qt::IntersectsItemBoundingRect)) {
                 if (other->type() == QCADCellItem::Type && other->zValue() == layer &&
                     zone.contains(other->pos()) && !dragged.contains(other)) {
@@ -1514,8 +1739,7 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     if (fastMoved) {
         // Only the active layer has editable proxies. Keep them alive through
         // mouse release, and rebuild its index once for the whole drag.
-        const int layer = interactiveFastLayerIndex;
-        rebuildFastLayerIndex(layer);
+        rebuildFastLayerIndex(currentLayerIndex);
         updateFastBounds();
         for (const auto &move : std::as_const(moves)) {
             update(cellZoneRect(qRound(move.origin.x()), qRound(move.origin.y())));
@@ -1524,6 +1748,7 @@ void QCADScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     }
     if (!conflict) transferTiles(movedTiles, shift);
     QGraphicsScene::mouseReleaseEvent(event);
+    releaseUnselectedCells();
     if (!moves.isEmpty() && !conflict) commitEdit();
 }
 
@@ -1545,23 +1770,13 @@ void QCADScene::drawFastClockRecords(QPainter *painter, const QRectF &rect)
     if (fastRenderEnabled && lod < kFastRenderAggregateLod) {
         painter->save();
         painter->setPen(Qt::NoPen);
-        const int minTileX = static_cast<int>(std::floor(rect.left() / kFastRenderTileSize));
-        const int maxTileX = static_cast<int>(std::floor(rect.right() / kFastRenderTileSize));
-        const int minTileY = static_cast<int>(std::floor(rect.top() / kFastRenderTileSize));
-        const int maxTileY = static_cast<int>(std::floor(rect.bottom() / kFastRenderTileSize));
-
-        for (int tileX = minTileX; tileX <= maxTileX; ++tileX) {
-            for (int tileY = minTileY; tileY <= maxTileY; ++tileY) {
-                const auto it = fastClockTiles.constFind(packTileKey(tileX, tileY));
-                if (it == fastClockTiles.constEnd() || it.value().isEmpty()) {
-                    continue;
-                }
-                QColor color(128, 128, 128);
-                color.setAlpha(qBound(18, 24 + it.value().size() / 6, 90));
-                painter->setBrush(color);
-                painter->drawRect(tileRectForIndex(tileX, tileY).intersected(rect));
-            }
-        }
+        visitVisibleBins(fastClockTiles, rect, [&](int x, int y, const QVector<int> &indices) {
+            if (indices.isEmpty()) return;
+            QColor color(128, 128, 128);
+            color.setAlpha(qBound(18, 24 + indices.size() / 6, 90));
+            painter->setBrush(color);
+            painter->drawRect(tileRectForIndex(x, y).intersected(rect));
+        });
         painter->restore();
         return;
     }
@@ -1571,47 +1786,38 @@ void QCADScene::drawFastClockRecords(QPainter *painter, const QRectF &rect)
     painter->setPen(highQualityMode ? hdClockPen : Qt::NoPen);
 
     // Partial repaints can intersect a zone whose center is in the next tile.
-    const int minTileX = fastTileIndex(rect.left() - kClockHalfSize);
-    const int maxTileX = fastTileIndex(rect.right() + kClockHalfSize);
-    const int minTileY = fastTileIndex(rect.top() - kClockHalfSize);
-    const int maxTileY = fastTileIndex(rect.bottom() + kClockHalfSize);
-
-    for (int tileX = minTileX; tileX <= maxTileX; ++tileX) {
-        for (int tileY = minTileY; tileY <= maxTileY; ++tileY) {
-            const auto it = fastClockTiles.constFind(packTileKey(tileX, tileY));
-            if (it == fastClockTiles.constEnd()) {
+    const auto area = rect.adjusted(-kClockHalfSize, -kClockHalfSize, kClockHalfSize, kClockHalfSize);
+    visitVisibleBins(fastClockTiles, area, [&](int, int, const QVector<int> &indices) {
+        for (int index : indices) {
+            const ClockRegionRecord &clock = fastClocks.at(index);
+            const QRectF clockRect = clockRectForPosition(clock.x, clock.y);
+            if (!rect.intersects(clockRect)) {
                 continue;
             }
-            for (int index : it.value()) {
-                const ClockRegionRecord &clock = fastClocks.at(index);
-                const QRectF clockRect = clockRectForPosition(clock.x, clock.y);
-                if (!rect.intersects(clockRect)) {
-                    continue;
-                }
 
-                if (clock.phase < 0) {
-                    painter->save();
-                    painter->setPen(QPen(QColor(80, 80, 80, 150), 1, Qt::DashLine));
-                    painter->setBrush(Qt::NoBrush);
-                    painter->drawRect(clockRect);
-                    painter->drawLine(clockRect.topLeft(), clockRect.bottomRight());
-                    painter->restore();
-                    continue;
-                }
-                const QColor &color = qca_palette::zone(clock.phase);
-                if (!highQualityMode) {
-                    painter->fillRect(clockRect, color);
-                } else {
-                    painter->setBrush(color);
-                    painter->drawRect(clockRect);
-                }
+            if (clock.phase < 0) {
+                painter->save();
+                painter->setPen(QPen(QColor(80, 80, 80, 150), 1, Qt::DashLine));
+                painter->setBrush(Qt::NoBrush);
+                painter->drawRect(clockRect);
+                painter->drawLine(clockRect.topLeft(), clockRect.bottomRight());
+                painter->restore();
+                continue;
+            }
+            const QColor &color = qca_palette::zone(clock.phase);
+            if (!highQualityMode) {
+                painter->fillRect(clockRect, color);
+            } else {
+                painter->setBrush(color);
+                painter->drawRect(clockRect);
             }
         }
-    }
+    });
 }
 
-void QCADScene::drawFastCellRecords(QPainter *painter, const QRectF &rect)
+void QCADScene::drawFastCellRecords(QPainter *painter, const QRectF &rect, int firstLayer, int endLayer)
 {
+    if (firstLayer >= endLayer || rect.isEmpty()) return;
     // Most mapped views contain only opaque, recognized gates. In that case
     // the view already has everything it needs and no cell scan is necessary.
     if (!exportRenderMode && tileOverlay &&
@@ -1623,17 +1829,17 @@ void QCADScene::drawFastCellRecords(QPainter *painter, const QRectF &rect)
         : QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
     // A narrow exposed strip during pan can clip a cell in the adjacent bin.
     const qreal margin = lod < kRouteOverviewLod ? 0 : qMax(GRID_SIZE / 2., .5 / lod);
-    const int minTileX = fastTileIndex(rect.left() - margin);
-    const int maxTileX = fastTileIndex(rect.right() + margin);
-    const int minTileY = fastTileIndex(rect.top() - margin);
-    const int maxTileY = fastTileIndex(rect.bottom() + margin);
+    // Bound the bin walk to occupied coordinates, even if the exposed
+    // region includes a label well outside the circuit.
+    const auto area = rect.adjusted(-margin, -margin, margin, margin).intersected(fastBounds);
+    if (area.isEmpty() && movedLabelBounds.isEmpty()) return;
 
     if (lod < kFastRenderAggregateLod) {
         painter->save();
         painter->setPen(Qt::NoPen);
         const bool showRoutes = lod >= kRouteOverviewLod;
         if (showRoutes) painter->setRenderHint(QPainter::Antialiasing, false);
-        for (int layer = 0; layer < fastCellsPerLayer.size(); ++layer) {
+        for (int layer = firstLayer; layer < endLayer; ++layer) {
             if (!isFastLayerVisible(layer)) {
                 continue;
             }
@@ -1645,21 +1851,14 @@ void QCADScene::drawFastCellRecords(QPainter *painter, const QRectF &rect)
                 painter->setPen(QPen(colors[qMin(layer, 2)], width, Qt::SolidLine, Qt::SquareCap));
             }
             const auto &tileMap = fastCellTilesPerLayer.at(layer);
-            for (int tileX = minTileX; tileX <= maxTileX; ++tileX) {
-                for (int tileY = minTileY; tileY <= maxTileY; ++tileY) {
-                    const auto it = tileMap.constFind(packTileKey(tileX, tileY));
-                    if (it == tileMap.constEnd()) {
-                        continue;
-                    }
-                    if (showRoutes) {
-                        const auto &points = it->points;
-                        painter->drawPoints(points.constData(), points.size());
-                    } else {
-                        painter->setBrush(densityColorForLayer(layer, it->indices.size()));
-                        painter->drawRect(tileRectForIndex(tileX, tileY).intersected(rect));
-                    }
+            visitVisibleBins(tileMap, area, [&](int x, int y, const CellBin &bin) {
+                if (showRoutes) {
+                    painter->drawPoints(bin.points.constData(), bin.points.size());
+                } else {
+                    painter->setBrush(densityColorForLayer(layer, bin.indices.size()));
+                    painter->drawRect(tileRectForIndex(x, y).intersected(rect));
                 }
-            }
+            });
         }
         painter->restore();
         return;
@@ -1710,43 +1909,50 @@ void QCADScene::drawFastCellRecords(QPainter *painter, const QRectF &rect)
         group.clear();
     };
 
-    for (int layer = 0; layer < fastCellsPerLayer.size(); ++layer) {
+    for (int layer = firstLayer; layer < endLayer; ++layer) {
         if (!isFastLayerVisible(layer)) {
             continue;
         }
-        if (layer == interactiveFastLayerIndex && !interactiveFastLayerItems.isEmpty()) {
+        if (!exportRenderMode && layer == interactiveFastLayerIndex && !interactiveFastLayerItems.isEmpty()) {
             continue;
         }
+        const bool hasPicks = !exportRenderMode && layer == currentLayerIndex && !pickedFastCells.isEmpty();
         const auto &tileMap = fastCellTilesPerLayer.at(layer);
         const auto &cells = fastCellsPerLayer.at(layer);
-        for (int tileX = minTileX; tileX <= maxTileX; ++tileX) {
-            for (int tileY = minTileY; tileY <= maxTileY; ++tileY) {
-                const auto it = tileMap.constFind(packTileKey(tileX, tileY));
-                if (it == tileMap.constEnd()) {
+        visitVisibleBins(tileMap, area, [&](int, int, const CellBin &bin) {
+            for (int index : bin.indices) {
+                const FastCellRecord &cell = cells[index];
+                if ((hasPicks && pickedFastCells.contains(index)) ||
+                    !rect.intersects(cellRect(cell)) ||
+                    (tileOverlay && coveredByTile(QPoint(cell.x, cell.y)))) {
                     continue;
                 }
-                for (int index : it->indices) {
-                    const FastCellRecord &cell = cells[index];
-                    if (!rect.intersects(cellRect(cell)) ||
-                        (tileOverlay && coveredByTile(QPoint(cell.x, cell.y)))) {
+                if (!cell.details && cell.type == CellType::NormalCell && cell.name.isEmpty()
+                    && cell.phase >= 0 && cell.phase < 4) {
+                    if (batch) {
+                        auto &group = bodies[cell.phase];
+                        group.append(QRectF(cell.x - kCellHalfSize, cell.y - kCellHalfSize,
+                                            2 * kCellHalfSize, 2 * kCellHalfSize));
+                        if (group.size() == 1024) flush(cell.phase);
                         continue;
                     }
-                    if (!cell.details && cell.type == CellType::NormalCell && cell.name.isEmpty()
-                        && cell.phase >= 0 && cell.phase < 4) {
-                        if (batch) {
-                            auto &group = bodies[cell.phase];
-                            group.append(QRectF(cell.x - kCellHalfSize, cell.y - kCellHalfSize,
-                                                2 * kCellHalfSize, 2 * kCellHalfSize));
-                            if (group.size() == 1024) flush(cell.phase);
-                            continue;
-                        }
-                        if (reuseDots) {
-                            drawDots(cell);
-                            continue;
-                        }
+                    if (reuseDots) {
+                        drawDots(cell);
+                        continue;
                     }
-                    drawFastCell(painter, cell, lod);
                 }
+                drawFastCell(painter, cell, lod);
+            }
+        });
+        // The cell pass above already drew labels whose owner is visible.
+        // Repaint only explicitly displaced labels outside that pass.
+        if (!movedLabelBounds.isEmpty() && (highQualityMode || lod >= kCellLabelMinLod)) {
+            for (auto it = std::as_const(movedLabelBounds).lowerBound({layer, 0});
+                 it != movedLabelBounds.cend() && it.key().first == layer; ++it) {
+                const int index = it.key().second;
+                if (!rect.intersects(it.value()) || rect.intersects(cellRect(cells.at(index))) ||
+                    (hasPicks && pickedFastCells.contains(index))) continue;
+                drawFastCellLabel(painter, cells.at(index), lod);
             }
         }
         if (batch) {
@@ -1794,8 +2000,16 @@ void QCADScene::drawFastCell(QPainter *painter, const FastCellRecord &cell, qrea
         }
     }
 
-    if (!cell.name.isEmpty() && detailLod >= kCellLabelMinLod && !coveredByTile(center)) {
+    if (detailLod >= kCellLabelMinLod) drawFastCellLabel(painter, cell, lod);
+}
+
+void QCADScene::drawFastCellLabel(QPainter *painter, const FastCellRecord &cell, qreal lod)
+{
+    const auto &label = fastCellLabel(cell);
+    const auto center = cell.center();
+    if (!label.isEmpty() && !coveredByTile(center)) {
         painter->save();
+        painter->translate(cell.labelShift());
         QFont font = painter->font();
         font.setPointSize(kCellLabelPointSize);
         painter->setFont(font);
@@ -1805,10 +2019,10 @@ void QCADScene::drawFastCell(QPainter *painter, const FastCellRecord &cell, qrea
             // Fast layers have no text items to test for collisions. Keep each
             // label in its own row and stop before the next occupied grid site.
             qreal scale = qMin(cellLabelScale(lod), GRID_SIZE / metrics.height());
-            const qreal width = qMax<qreal>(1.0, metrics.horizontalAdvance(cell.name));
-            const auto &occupied = fastCellOccupancyPerLayer[cell.layer];
+            const qreal width = qMax<qreal>(1.0, metrics.horizontalAdvance(label));
+            // A manual tile preview can precede the first indexed layer.
             for (int dx = GRID_SIZE; dx < kCellLabelOffsetX + width * scale + kCellHalfSize; dx += GRID_SIZE) {
-                if (occupied.contains(packSceneKey(cell.x + dx, cell.y))) {
+                if (isFastCellOccupied(cell.layer, cell.x + dx, cell.y)) {
                     scale = qMin(scale, (dx - kCellHalfSize - kCellLabelOffsetX) / width);
                     break;
                 }
@@ -1820,9 +2034,9 @@ void QCADScene::drawFastCell(QPainter *painter, const FastCellRecord &cell, qrea
         }
         const QRectF labelRect(center.x() + kCellLabelOffsetX,
                                center.y() + kCellLabelOffsetY,
-                               qMax<qreal>(80.0, metrics.horizontalAdvance(cell.name) + 4.0),
+                               qMax<qreal>(80.0, metrics.horizontalAdvance(label) + 4.0),
                                metrics.height() + 4.0);
-        painter->drawText(labelRect, Qt::AlignLeft | Qt::AlignTop, cell.name);
+        painter->drawText(labelRect, Qt::AlignLeft | Qt::AlignTop, label);
         painter->restore();
     }
 }
@@ -1879,7 +2093,7 @@ void QCADScene::rebuildFastClockOverlay()
     fastClockOverlayItems.reserve(fastClocks.size());
     for (const auto &clock : std::as_const(fastClocks)) {
         auto *item = new QCADClockScheme(clock.phase);
-        item->setPos(clock.x, clock.y);
+        item->setPos(clockRectForPosition(clock.x, clock.y).center());
         item->setZValue(-1);
         item->setVisible(true);
         item->setData(FastClockRole, true);
@@ -1891,22 +2105,87 @@ void QCADScene::rebuildFastClockOverlay()
 
 void QCADScene::clearInteractiveFastLayer()
 {
+    delete lowerLayers;
+    lowerLayers = nullptr;
     // Let Qt remove each item during destruction. Its BSP index then purges
     // the item and child labels by identity, even if a label's effect changed
     // the indexed bounds since the last paint.
+    qDeleteAll(pickedFastCells);
+    pickedFastCells.clear();
     qDeleteAll(interactiveFastLayerItems);
     interactiveFastLayerItems.clear();
     interactiveFastLayerIndex = -1;
 }
 
-void QCADScene::appendInteractiveFastCell(QCADCellItem *item)
+void QCADScene::attachFastCell(QCADCellItem *item, int index)
 {
+    if (!lowerLayers && currentLayerIndex > 0) {
+        lowerLayers = new LowerLayers(*this);
+        addItem(lowerLayers);
+    }
     item->setPos(simon::x(*item), simon::y(*item));
-    item->setZValue(interactiveFastLayerIndex);
-    item->setData(FastLayerRole, interactiveFastLayerIndex);
-    item->setData(FastIndexRole, interactiveFastLayerItems.size());
+    item->setZValue(currentLayerIndex);
+    item->setData(FastLayerRole, currentLayerIndex);
+    item->setData(FastIndexRole, index);
     addItem(item);
-    interactiveFastLayerItems.push_back(item);
+}
+
+// For a large layer the tile index supplies hit tests. Keep Qt's selection,
+// drag, rename and clipboard behavior without creating an item for every site.
+QCADCellItem *QCADScene::tiledCellItem(int index)
+{
+    if (auto *item = pickedFastCells.value(index)) return item;
+    auto *item = fastCellsPerLayer.at(currentLayerIndex).at(index).createItem();
+    attachFastCell(item, index);
+    pickedFastCells.insert(index, item);
+    return item;
+}
+
+void QCADScene::visitTiledCells(const QRectF &rect, const std::function<void(int)> &visit) const
+{
+    if (!fastRenderEnabled || currentMode != EditMode::Select || interactiveFastLayerIndex >= 0 ||
+        currentLayerIndex < 0 || currentLayerIndex >= fastCellsPerLayer.size() ||
+        !isFastLayerVisible(currentLayerIndex)) return;
+    const auto &cells = fastCellsPerLayer.at(currentLayerIndex);
+    const auto &bins = fastCellTilesPerLayer.at(currentLayerIndex);
+    // A cell can straddle two bins. Clip to the design before scanning so a
+    // rubber band extending across empty canvas never traverses the whole scene.
+    const auto area = rect.adjusted(-GRID_SIZE, -GRID_SIZE, GRID_SIZE, GRID_SIZE).intersected(fastBounds);
+    if (area.isEmpty()) return;
+    visitVisibleBins(bins, area, [&](int, int, const CellBin &bin) {
+        for (int index : bin.indices) {
+            const auto bounds = cellRect(cells.at(index));
+            if (rect.isNull() ? bounds.contains(rect.topLeft()) : rect.intersects(bounds)) visit(index);
+        }
+    });
+}
+
+void QCADScene::selectTiledCells(const QRectF &rect)
+{
+    if (rect.isEmpty()) return;
+    QSignalBlocker blocker(this);
+    bool added = false;
+    visitTiledCells(rect, [&](int index) {
+        auto *item = tiledCellItem(index);
+        if (item->isSelected()) return;
+        item->setSelected(true);
+        added = true;
+    });
+    blocker.unblock();
+    if (added) emit selectionChanged();
+}
+
+void QCADScene::releaseUnselectedCells()
+{
+    for (auto it = pickedFastCells.begin(); it != pickedFastCells.end();) {
+        auto *item = it.value();
+        if (item->isSelected() || item == mouseGrabberItem()) {
+            ++it;
+        } else {
+            it = pickedFastCells.erase(it);
+            delete item;
+        }
+    }
 }
 
 void QCADScene::rebuildInteractiveFastLayer()
@@ -1920,6 +2199,9 @@ void QCADScene::rebuildInteractiveFastLayer()
     const auto &cells = fastCellsPerLayer.at(interactiveFastLayerIndex);
     interactiveFastLayerItems.reserve(cells.size());
 
-    for (const auto &cell : cells)
-        appendInteractiveFastCell(cell.createItem());
+    for (const auto &cell : cells) {
+        auto *item = cell.createItem();
+        attachFastCell(item, interactiveFastLayerItems.size());
+        interactiveFastLayerItems.append(item);
+    }
 }

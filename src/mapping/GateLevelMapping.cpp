@@ -1,10 +1,12 @@
 #include "GateLevelMapping.h"
 #include <QFile>
+#include <QCryptographicHash>
 #include <QTextStream>
 #include <QDebug>
 #include <QRegularExpression>
 #include <QMessageBox>
 #include <QTimer>
+#include <QThread>
 #include <QApplication>
 #include <QScreen>
 #include <QSet>
@@ -346,8 +348,22 @@ bool GateLevelMapping::parseGateLevelMappingFile(const QString &filePath, bool s
     // An invalid file must leave both the circuit metadata and the editable
     // device intact, even if it fails only during physical mapping.
     GateLevelMapping candidate;
+    if (!candidate.prepareFile(filePath)) {
+        mainWindow->printToStatusBar(candidate.loadError);
+        if (showDialogs)
+            showCenteredMessageBox(mainWindow, QMessageBox::Warning,
+                                   QStringLiteral("Invalid Mapping"), candidate.loadError);
+        return false;
+    }
+    return installPrepared(candidate, showDialogs);
+}
+
+bool GateLevelMapping::installPrepared(GateLevelMapping &candidate, bool showDialogs)
+{
+    if (!candidate.prepared || candidate.mainWindow || !mainWindow) return false;
+    candidate.prepared = false;
     candidate.mainWindow = mainWindow;
-    if (!candidate.loadCandidate(filePath, showDialogs)) return false;
+    if (!candidate.renderCandidate(showDialogs)) return false;
     const bool refit = overviewOnly() || candidate.overviewOnly();
     swapMappingData(candidate);
     mainWindow->view->setTileMapping(*this);
@@ -379,29 +395,45 @@ QVector<QPoint> GateLevelMapping::previewPath(const QVector<QPoint> &path)
     return result;
 }
 
-bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
+bool GateLevelMapping::prepareFile(const QString &filePath, const QByteArray &expectedSha256)
 {
-    if (filePath.isEmpty()) {
-        qWarning() << "[GateLevelMapping] Empty file path.";
-        return false;
+    if (mainWindow || !currentMappingFilePath.isEmpty()) return false;
+    try {
+        prepared = readCandidate(filePath, expectedSha256);
+    } catch (const std::exception &ex) {
+        loadError = QStringLiteral("Cell-level mapping failed: %1").arg(QString::fromUtf8(ex.what()));
+    } catch (...) {
+        loadError = QStringLiteral("Cell-level mapping failed with an unknown error.");
     }
+    if (!prepared) qWarning().noquote() << "[GateLevelMapping]" << loadError;
+    return prepared;
+}
 
+bool GateLevelMapping::readCandidate(const QString &filePath, const QByteArray &expectedSha256)
+{
     QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        if (showDialogs) {
-            showCenteredMessageBox(mainWindow,
-                                   QMessageBox::Warning,
-                                   "File Error",
-                                   "Cannot open file:\n" + filePath);
-        }
+    if (!file.open(QIODevice::ReadOnly)) {
+        loadError = QStringLiteral("Cannot open file: %1").arg(filePath);
         return false;
     }
 
+    // Hash and parse the same open file, even if another run replaces
+    // the directory entry while this candidate is being loaded.
+    if (!expectedSha256.isEmpty()) {
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!hash.addData(&file) || hash.result() != expectedSha256 || !file.seek(0)) {
+            loadError = tr("The saved layout changed or is missing. Run Place & Route again.");
+            return false;
+        }
+    }
+    file.setTextModeEnabled(true);
     QTextStream in(&file);
     currentMappingFilePath = filePath;
 
     bool nodeSection = false;
     bool pathSection = false;
+    fcngraph::IfcnLargeWaveMetadata largeWave;
+    const auto section = [&] { return nodeSection ? "nodes" : pathSection ? "paths" : ""; };
     bool phaseSection = false;
     bool phaseMapSeen = false;
     bool physicalPhaseSection = false;
@@ -456,20 +488,28 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     };
 
     while (!in.atEnd()) {
+        if (QThread::currentThread()->isInterruptionRequested()) {
+            loadError = tr("Layout loading canceled.");
+            return false;
+        }
         QString line = in.readLine().trimmed();
         if (line.isEmpty()) continue;
-        try {
-            if (line.startsWith('#') && primaryOutputs.observeLine(line.toStdString())) {
-                if (nodeSection || pathSection || phaseSection || physicalPhaseSection)
-                    throw std::runtime_error("IFCN primary output declaration must precede data sections");
-                continue;
+        if (line.startsWith('#')) {
+            try {
+                const auto record = line.toStdString();
+                largeWave.observeLine(record, section());
+                if (primaryOutputs.observeLine(record)) {
+                    if (nodeSection || pathSection || phaseSection || physicalPhaseSection)
+                        throw std::runtime_error("IFCN primary output declaration must precede data sections");
+                    continue;
+                }
+            } catch (const std::exception &error) {
+                parseError = QString::fromStdString(error.what());
+                break;
             }
-        } catch (const std::exception &error) {
-            parseError = QString::fromStdString(error.what());
-            break;
         }
 
-        if (physicalPhaseSectionKeyPattern.match(line).hasMatch()) {
+        if (line.startsWith('#') && physicalPhaseSectionKeyPattern.match(line).hasMatch()) {
             if (!physicalPhaseSectionPattern.match(line).hasMatch()) {
                 parseError = QStringLiteral(
                     "malformed IFCN physical phase map section marker");
@@ -529,7 +569,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             continue;
         }
 
-        if (physicalPhaseTraceKeyPattern.match(line).hasMatch()) {
+        if (line.startsWith('#') && physicalPhaseTraceKeyPattern.match(line).hasMatch()) {
             if (!physicalPhaseTracePattern.match(line).hasMatch()) {
                 parseError = QStringLiteral(
                     "malformed or unsupported IFCN physical phase trace declaration");
@@ -546,7 +586,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             continue;
         }
 
-        if (phaseGranularityKeyPattern.match(line).hasMatch()) {
+        if (line.startsWith('#') && phaseGranularityKeyPattern.match(line).hasMatch()) {
             const QRegularExpressionMatch granularityMatch =
                 phaseGranularityPattern.match(line);
             if (!granularityMatch.hasMatch() ||
@@ -578,7 +618,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             parseMetadataLine(line);
         }
 
-        if (mappingModeKeyPattern.match(line).hasMatch()) {
+        if (line.startsWith('#') && mappingModeKeyPattern.match(line).hasMatch()) {
             const QRegularExpressionMatch mappingModeMatch =
                 mappingModePattern.match(line);
             if (!mappingModeMatch.hasMatch()) {
@@ -635,7 +675,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
             }
             continue;
         }
-        else if (iterationDistanceKeyPattern.match(line).hasMatch()) {
+        else if (line.startsWith('#') && iterationDistanceKeyPattern.match(line).hasMatch()) {
             if (!pathSection) {
                 parseError = QStringLiteral(
                     "iteration_distance is only valid inside the paths section");
@@ -710,6 +750,42 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     if (parseError.isEmpty() && hasPendingIterationDistance) {
         rejectDanglingDistance();
     }
+    if (parseError.isEmpty() && largeWave.enabled) {
+        try {
+            largeWave.finish(section());
+            metadata.insert("algorithm", "2ddwave_lgd_large");
+            // Legacy preview and phase-map readers use the canonical field names.
+            if (largeWave.width) {
+                const qulonglong w = *largeWave.width, h = *largeWave.height;
+                metadata.insert("layout area", QStringLiteral("width: %1, height: %2, area: %3")
+                                .arg(w).arg(h).arg(w * h));
+            }
+            if (largeWave.aligned) metadata.insert("input sync", "Aligned");
+            if (largeWave.phaseMarkers && !phaseMapSeen)
+                throw std::runtime_error("Invalid 2DDWave phase map section");
+            if (!phaseMapSeen && !phaseCodecDeclared)
+                phasePeriod = largeWave.implicitPeriod();
+            for (const auto &[site, phase] : physicalPhaseMap)
+                largeWave.observePhysical(std::get<0>(site), std::get<1>(site), phase);
+            largeWave.validateClock(phaseCodecPhaseCount, phasePeriod ? &*phasePeriod : nullptr);
+            std::size_t wireLength = 0;
+            QSet<int> drivers;
+            for (auto it = routes.cbegin(); it != routes.cend(); ++it) {
+                drivers.insert(it.key().first);
+                if (!it->isEmpty()) wireLength += it->size() - 1;
+            }
+            fcngraph::IfcnLargeWavePorts ports;
+            for (const auto &node : std::as_const(nodes)) {
+                largeWave.validatePosition(node.pos.x(), node.pos.y());
+                ports.add(node.index, node.type.toStdString(), node.name.toStdString(),
+                          !drivers.contains(node.index), primaryOutputs);
+            }
+            largeWave.validateCounts(nodes.size(), routes.size(), wireLength, ports);
+            for (const int id : ports.passiveTerminals) nodes[id].type = QStringLiteral("output");
+        } catch (const std::exception &error) {
+            parseError = QString::fromStdString(error.what());
+        }
+    }
     if (parseError.isEmpty() && phaseSection)
         parseError = QStringLiteral("IFCN phase map section is not closed");
     if (parseError.isEmpty() && phaseCodecDeclared && metadata.contains("phase count") &&
@@ -724,24 +800,45 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     const qulonglong areaLimit = environmentLimit("IFCN_MAX_INTERACTIVE_LAYOUT_AREA", 300000);
     const bool skipByCellCount = cellCount > 0 && exceedsInteractiveLimit(cellCount, cellLimit);
     const bool skipByArea = cellCount == 0 && layoutArea > 0 && exceedsInteractiveLimit(layoutArea, areaLimit);
-    if (parseError.isEmpty() && (packedPhasesSeen || phaseCodecDeclared || legacyEncodedPhaseMap ||
-                                 (phaseMapSeen && !hasPhysicalPhaseMap))) {
+    bool skipByTiles = false;
+    if (parseError.isEmpty() && (phasePeriod || packedPhasesSeen || phaseCodecDeclared || legacyEncodedPhaseMap ||
+                                 (phaseMapSeen && (largeWave.enabled || !hasPhysicalPhaseMap)))) {
         QSet<QPoint> occupied;
-        for (const auto &node : nodes) occupied.insert(node.pos);
-        // The period defines all phases. A gate preview only draws clock
-        // markers at pins and bends. Keep full paths for geometry checks.
-        const bool compact = phasePeriod && (skipByCellCount || skipByArea)
-            && metadata.value("mapping mode") == "combinational";
-        for (const auto &path : std::as_const(routes)) {
-            const auto points = compact ? previewPath(path) : path;
-            for (const auto &point : points) occupied.insert(point);
+        // One occupied routing tile needs at least one cell. Bound the
+        // temporary set even if a compact file understates the site count.
+        const bool canCompact = phasePeriod && metadata.value("mapping mode") == "combinational";
+        const bool compact = canCompact && (skipByCellCount || skipByArea);
+        if (!compact) {
+            for (const auto &path : std::as_const(routes)) {
+                for (const auto &point : path) {
+                    occupied.insert(point);
+                    if (canCompact && largeWave.enabled && exceedsInteractiveLimit(occupied.size(), cellLimit)) {
+                        skipByTiles = true;
+                        break;
+                    }
+                }
+                if (skipByTiles) break;
+            }
         }
+        if (compact || skipByTiles) {
+            occupied.clear();
+            for (const auto &path : std::as_const(routes))
+                for (const auto &point : previewPath(path)) occupied.insert(point);
+        }
+        for (const auto &node : nodes) occupied.insert(node.pos);
         if (phasePeriod) {
             parseError = expandPeriodicPhases(occupied);
         } else {
+            auto clock = largeWave.physicalClock;
             for (const auto &point : occupied) {
-                if (!coordPhaseMap.contains(point)) {
+                const auto entry = coordPhaseMap.constFind(point);
+                if (entry == coordPhaseMap.cend()) {
                     parseError = QStringLiteral("IFCN phase map is missing occupied tile (%1,%2)")
+                        .arg(point.x()).arg(point.y());
+                    break;
+                }
+                if (largeWave.enabled && !clock.matches(point.x(), point.y(), entry.value())) {
+                    parseError = QStringLiteral("Invalid 2DDWave clock template at (%1,%2)")
                         .arg(point.x()).arg(point.y());
                     break;
                 }
@@ -798,15 +895,21 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     if (!parseError.isEmpty()) {
         const QString message = QStringLiteral(
             "Invalid .ifcn metadata: %1").arg(parseError);
-        qWarning().noquote() << "[GateLevelMapping]" << message;
-        mainWindow->printToStatusBar(message);
-        if (showDialogs) {
-            showCenteredMessageBox(mainWindow,
-                                   QMessageBox::Warning,
-                                   QStringLiteral("Invalid Mapping"),
-                                   message);
-        }
+        loadError = message;
         return false;
+    }
+
+    if (largeWave.enabled) {
+        // Show the result of checking the imported map. An old export with
+        // no map cannot substantiate a successful check in its header.
+        for (const auto &key : {"clock scheme consistency", "clock scheme conflicts",
+                                "random phase scheme consistency", "random phase scheme conflicts",
+                                "2ddwave template consistency", "2ddwave template conflicts"})
+            metadata.remove(key);
+        if (phaseMapSeen) {
+            metadata.insert("2ddwave template consistency", "success");
+            metadata.insert("2ddwave template conflicts", "0");
+        }
     }
 
     metadata.insert(QStringLiteral("mapping mode resolved"),
@@ -822,14 +925,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
     if (!routeGeometryError.isEmpty()) {
         const QString message = QStringLiteral("Invalid .ifcn route geometry: %1")
                                     .arg(routeGeometryError);
-        qWarning().noquote() << "[GateLevelMapping]" << message;
-        mainWindow->printToStatusBar(message);
-        if (showDialogs) {
-            showCenteredMessageBox(mainWindow,
-                                   QMessageBox::Warning,
-                                   QStringLiteral("Invalid Mapping"),
-                                   message);
-        }
+        loadError = message;
         return false;
     }
 
@@ -849,28 +945,14 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
                 const QString message = QStringLiteral(
                     "Invalid .ifcn metadata: sequential IFCN tile phase map is missing occupied tile (%1,%2)")
                                             .arg(tile.x()).arg(tile.y());
-                qWarning().noquote() << "[GateLevelMapping]" << message;
-                mainWindow->printToStatusBar(message);
-                if (showDialogs) {
-                    showCenteredMessageBox(mainWindow,
-                                           QMessageBox::Warning,
-                                           QStringLiteral("Invalid Mapping"),
-                                           message);
-                }
+                loadError = message;
                 return false;
             }
             if (phase.value() < 0 || phase.value() > 3) {
                 const QString message = QStringLiteral(
                     "Invalid .ifcn metadata: sequential IFCN tile phase is out of range at (%1,%2)")
                                             .arg(tile.x()).arg(tile.y());
-                qWarning().noquote() << "[GateLevelMapping]" << message;
-                mainWindow->printToStatusBar(message);
-                if (showDialogs) {
-                    showCenteredMessageBox(mainWindow,
-                                           QMessageBox::Warning,
-                                           QStringLiteral("Invalid Mapping"),
-                                           message);
-                }
+                loadError = message;
                 return false;
             }
         }
@@ -942,14 +1024,7 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
         if (!tilePhaseDrcError.isEmpty()) {
             const QString message = QStringLiteral(
                 "Invalid .ifcn metadata: %1").arg(tilePhaseDrcError);
-            qWarning().noquote() << "[GateLevelMapping]" << message;
-            mainWindow->printToStatusBar(message);
-            if (showDialogs) {
-                showCenteredMessageBox(mainWindow,
-                                       QMessageBox::Warning,
-                                       QStringLiteral("Invalid Mapping"),
-                                       message);
-            }
+            loadError = message;
             return false;
         }
         metadata.insert(QStringLiteral("tile phase drc"), QStringLiteral("passed"));
@@ -957,38 +1032,63 @@ bool GateLevelMapping::loadCandidate(const QString &filePath, bool showDialogs)
 
     if (!phasePeriod) applyClockSchemePhaseTemplate();
     if (skipByCellCount || skipByArea) {
-        resetSceneLayers(mainWindow);
-        overview = new GatePreview(*this, primaryOutputs.nodes());
-        mainWindow->scene->addItem(overview.data());
-        const QString reason = skipByCellCount
+        previewReason = skipByCellCount
             ? QStringLiteral("cell count %1 exceeds interactive limit %2").arg(cellCount).arg(cellLimit)
             : QStringLiteral("layout area %1 exceeds interactive limit %2").arg(layoutArea).arg(areaLimit);
-        const QString skipMessage = QStringLiteral(
+    } else if (skipByTiles) {
+        metadata.remove("cell count");
+        previewReason = QStringLiteral("occupied routing tiles alone exceed the cell limit %1").arg(cellLimit);
+    }
+    // A physical trace promises coverage of the mapped sites even when
+    // the user only wants a gate preview. Normal Large exports have no trace.
+    if (previewReason.isEmpty() || (largeWave.enabled && hasPhysicalPhaseMap)) {
+        const auto limit = largeWave.enabled && mappingMode == MappingMode::Combinational ? cellLimit : 0;
+        if (!mapCells(preparedCells, limit)) return false;
+        if (previewReason.isEmpty()) return true;
+    }
+
+    // Keep the full paths until validation and counting finish. A preview
+    // only draws the pins, their neighbours and bends.
+    for (auto &path : routes) path = previewPath(path);
+    if (phasePeriod && !skipByCellCount && !skipByArea && !skipByTiles) {
+        coordPhaseMap.clear();
+        const auto remember = [this](QPoint p) {
+            coordPhaseMap.insert(p, (*phasePeriod)[p.y() % phaseCodecBlockSize][p.x() % phaseCodecBlockSize]);
+        };
+        for (const auto &node : nodes) remember(node.pos);
+        for (const auto &path : std::as_const(routes))
+            for (const auto &point : path) remember(point);
+    }
+    return true;
+}
+
+bool GateLevelMapping::renderCandidate(bool showDialogs)
+{
+    if (!previewReason.isEmpty()) {
+        auto *item = new GatePreview(*this, primaryOutputs.nodes());
+        resetSceneLayers(mainWindow);
+        overview = item;
+        mainWindow->scene->addItem(item);
+        const QString message = QStringLiteral(
             "Gate-level .ifcn loaded, but cell-level interactive rendering was skipped because %1. "
             "Set IFCN_MAX_INTERACTIVE_MAPPING_CELLS=0 or IFCN_MAX_INTERACTIVE_LAYOUT_AREA=0 to disable this guard."
-        ).arg(reason);
-        qWarning() << "[GateLevelMapping]" << skipMessage;
-        mainWindow->printToStatusBar(skipMessage);
-        if (showDialogs) {
-            showCenteredMessageBox(mainWindow,
-                                   QMessageBox::Information,
-                                   QStringLiteral("Large Mapping Loaded"),
-                                   skipMessage);
-        }
+        ).arg(previewReason);
+        qWarning() << "[GateLevelMapping]" << message;
+        mainWindow->printToStatusBar(message);
+        if (showDialogs)
+            showCenteredMessageBox(mainWindow, QMessageBox::Information,
+                                   QStringLiteral("Large Mapping Loaded"), message);
         return true;
     }
 
     bool batchStarted = false;
     try {
-        QVector<QCADScene::FastCellRecord> cells;
-        if (!mapCells(cells)) {
-            throw std::runtime_error("cell mapping rejected the parsed IFCN geometry");
-        }
+        mainWindow->printToStatusBar(loadStatus);
         mainWindow->beginSceneBatchUpdate();
         batchStarted = true;
         resetSceneLayers(mainWindow);
         mainWindow->scene->beginFastRenderBuild(mainWindow->layers.size());
-        for (const auto &cell : cells) {
+        for (const auto &cell : std::as_const(preparedCells)) {
             mainWindow->scene->addFastCell(cell.x, cell.y, cell.layer, cell.phase, cell.type, cell.name);
         }
         putClock();
@@ -1275,7 +1375,7 @@ void GateLevelMapping::parsePhaseLine(const QString &line)
                 if (!blockText.isEmpty() && !block.hasMatch())
                     throw std::runtime_error("invalid legacy phase block size");
                 size = block.hasMatch() ? block.captured(1).toInt() : count;
-                const QRegularExpression originPattern(QStringLiteral("\\((\\d+)\\s*,\\s*(\\d+)\\)"));
+                static const QRegularExpression originPattern(R"(^\s*\(?\s*(\d+)\s*,\s*(\d+)\s*\)?)");
                 const auto origin = originPattern.match(metadataValue({QStringLiteral("absolute bbox")}));
                 if (origin.hasMatch()) {
                     bool originXOk = false, originYOk = false;
@@ -1436,7 +1536,11 @@ QString GateLevelMapping::expandPeriodicPhases(const QSet<QPoint> &occupied)
         return (*phasePeriod)[p.y() % phaseCodecBlockSize][p.x() % phaseCodecBlockSize];
     };
     const QSize size = phaseLayoutSize(metadata.value("layout area"));
-    const QRect bounds(QPoint(0, 0), size);
+    // Older absolute-coordinate exports describe a box at the original
+    // origin. The template still uses absolute tile indices.
+    static const QRegularExpression originPattern(R"(^\s*\(?\s*(\d+)\s*,\s*(\d+)\s*\)?)");
+    const auto origin = originPattern.match(metadata.value("absolute bbox"));
+    const QRect bounds(QPoint(origin.captured(1).toInt(), origin.captured(2).toInt()), size);
     for (const auto &p : occupied) {
         if (p.x() < 0 || p.y() < 0 || (bounds.isValid() && !bounds.contains(p)))
             return QStringLiteral("occupied tile (%1,%2) outside periodic phase map").arg(p.x()).arg(p.y());
@@ -1448,7 +1552,7 @@ QString GateLevelMapping::expandPeriodicPhases(const QSet<QPoint> &occupied)
     } else {
         for (int y = 0; y < size.height(); ++y)
             for (int x = 0; x < size.width(); ++x)
-                coordPhaseMap.insert({x, y}, phaseAt({x, y}));
+                coordPhaseMap.insert(bounds.topLeft() + QPoint(x, y), phaseAt(bounds.topLeft() + QPoint(x, y)));
     }
     return {};
 }
@@ -1492,7 +1596,7 @@ void GateLevelMapping::applyClockSchemePhaseTemplate()
     const auto dimensions = QRegularExpression(R"(width\s*:\s*(\d+)\s*,\s*height\s*:\s*(\d+))").match(area);
     // Older expanded maps keep absolute coordinates. Their width and height
     // describe the box at that origin, not a second box starting at (0, 0).
-    const auto absolute = QRegularExpression(R"(\((\d+)\s*,\s*(\d+)\))")
+    const auto absolute = QRegularExpression(R"(^\s*\(?\s*(\d+)\s*,\s*(\d+)\s*\)?)")
                               .match(metadata.value("absolute bbox"));
     if (dimensions.hasMatch() && !absolute.hasMatch())
         bounds = QRect(0, 0, dimensions.captured(1).toInt(), dimensions.captured(2).toInt());
@@ -1530,9 +1634,20 @@ void GateLevelMapping::applyClockSchemePhaseTemplate()
 QString GateLevelMapping::validateParsedRouteGeometry() const
 {
     if (nodes.isEmpty()) return QStringLiteral("IFCN layout contains no nodes");
+    // A gate preview bypasses the physical mapper. Reject incomplete
+    // exports and invalid output IDs before either path can install them.
+    for (const int id : primaryOutputs.nodes()) {
+        const auto node = nodes.constFind(id);
+        if (node == nodes.cend())
+            return QStringLiteral("IFCN primary output references unknown node %1").arg(id);
+        if (node->type == "input")
+            return QStringLiteral("IFCN primary output cannot replace a driven input cell");
+    }
+    const bool large = metadata.value("algorithm") == "2ddwave_lgd_large";
     QHash<QPoint, int> nodeAtCoordinate;
     QMap<int, QSet<QPoint>> inputPortsBySink;
     QMap<int, QPoint> gateLaunchPorts;
+    fcngraph::IfcnLargeWaveTracks tracks;
     for (auto nodeIt = nodes.cbegin(); nodeIt != nodes.cend(); ++nodeIt) {
         const auto &node = nodeIt.value();
         const auto prior = nodeAtCoordinate.constFind(node.pos);
@@ -1580,14 +1695,22 @@ QString GateLevelMapping::validateParsedRouteGeometry() const
             gateLaunchPorts.insert(edge.first, path[1]);
         }
 
+        qsizetype start = 0;
         for (qsizetype index = 1; index < path.size(); ++index) {
             const QPoint delta = path[index] - path[index - 1];
+            if (large && (delta.x() < 0 || delta.y() < 0))
+                return QStringLiteral("2DDWave route %1->%2 runs backwards").arg(edge.first).arg(edge.second);
             if (qAbs(delta.x()) + qAbs(delta.y()) != 1) {
                 return QStringLiteral(
                            "route %1->%2 contains a non-adjacent step at (%3,%4)->(%5,%6)")
                     .arg(edge.first).arg(edge.second)
                     .arg(path[index - 1].x()).arg(path[index - 1].y())
                     .arg(path[index].x()).arg(path[index].y());
+            }
+            if (large && (index + 1 == path.size() || path[index + 1] - path[index] != delta)) {
+                tracks.add(path[start].x(), path[start].y(), path[index].x(), path[index].y(),
+                           edge.first, start == 0, index + 1 == path.size());
+                start = index;
             }
         }
 
@@ -1601,10 +1724,30 @@ QString GateLevelMapping::validateParsedRouteGeometry() const
                 .arg(path[index].x()).arg(path[index].y());
         }
     }
+    if (large) {
+        try {
+            tracks.validate();
+        } catch (const std::runtime_error &error) {
+            return QString::fromUtf8(error.what());
+        }
+        std::optional<qint64> inputWave;
+        for (const auto &node : nodes) {
+            const int expected = fcngraph::largeWaveFanin(node.type.toStdString());
+            if (expected < 0)
+                return QStringLiteral("Unsupported 2DDWave gate type '%1'").arg(node.type);
+            if (inputPortsBySink.value(node.index).size() != expected)
+                return QStringLiteral("2DDWave gate %1 needs %2 input ports").arg(node.name).arg(expected);
+            if (node.type != "input") continue;
+            const qint64 wave = qint64(node.pos.x()) + node.pos.y();
+            if (metadata.value("input sync") == "Aligned" && inputWave && *inputWave != wave)
+                return QStringLiteral("2DDWave inputs do not share a common launch wave");
+            inputWave = wave;
+        }
+    }
     return {};
 }
 
-bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
+bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells, qulonglong cellLimit)
 {
     Mapping mapping;
     emittedPhysicalSites.clear();
@@ -1614,17 +1757,7 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
                         static_cast<unsigned int>(point.y())};
     };
 
-    std::map<position, int> positionPhaseMap;
     std::unordered_map<position, QString, MappingPositionHash> nodeNameByPos;
-    for (auto it = coordPhaseMap.begin(); it != coordPhaseMap.end(); ++it)
-    {
-        const QPoint &p = it.key();
-        int phase = it.value();
-
-        positionPhaseMap[{static_cast<unsigned int>(p.x()), 
-                        static_cast<unsigned int>(p.y())}] = phase;
-    }
-
     std::vector<std::vector<position>> circle_line;
     std::vector<unsigned int> circleIterationDistances;
     circle_line.clear();
@@ -1732,11 +1865,30 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
     if(Nodelink.empty())
     {
         QString message = "Nodelink empty!";
-        mainWindow->customStatusBar->addMessage(message);
+        loadError = message;
         return false;
     }
 
     mapping.node_mapping(Nodelink, mappingMode);
+    // A header count can skip work, but cannot authorize a large allocation.
+    // Use the metrics tool's exact sweep before expanding single-bend wires.
+    const auto previewIfOversized = [&](qulonglong count, qulonglong crossings) {
+        if (!exceedsInteractiveLimit(count, cellLimit)) return false;
+        updateMappingMetrics(count, crossings);
+        previewReason = QStringLiteral("cell count %1 exceeds interactive limit %2").arg(count).arg(cellLimit);
+        return true;
+    };
+    const bool checkTrace = hasPhysicalPhaseMap && metadata.value("algorithm") == "2ddwave_lgd_large";
+    if (cellLimit || checkTrace) {
+        const auto metrics = mapping.singleBendMetrics(circle_line);
+        if (metrics && checkTrace) {
+            if (physicalPhaseMap.size() < metrics->cells ||
+                (exactPhysicalPhaseTrace && physicalPhaseMap.size() != metrics->cells))
+                throw std::runtime_error("Physical phase map size disagrees with the 2DDWave layout");
+        } else if (metrics && previewIfOversized(metrics->cells, metrics->crossings)) {
+            return true;
+        }
+    }
     auto routeexample = mapping.mapping_line(
         circle_line, mappingMode, circleIterationDistances);
     std::string crossoverError;
@@ -1744,7 +1896,7 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
         const QString message = QStringLiteral("Cell mapping rejected: invalid crossover: %1")
                                     .arg(QString::fromStdString(crossoverError));
         qWarning().noquote() << message;
-        mainWindow->customStatusBar->addMessage(message);
+        loadError = message;
         return false;
     }
     // Validate and materialize the same layer-aware geometry in every mode.
@@ -1752,7 +1904,26 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
     // item is created, including for compacted combinational templates.
     const std::set<PhysicalCellSite> validatedPhysicalSites =
         mapping.physicalCellSites(circle_line, mappingMode);
-    cells.reserve(static_cast<int>(validatedPhysicalSites.size()));
+    const auto total_count = validatedPhysicalSites.size();
+    std::size_t total_cross = 0;
+    for (const auto &entry : mapping.crossline_list) total_cross += entry.second.size();
+    // Full mapping checks every emitted site in appendCell. A preview
+    // returns before that step, so check its expected sites here instead.
+    if (checkTrace && (!previewReason.isEmpty() || exceedsInteractiveLimit(total_count, cellLimit))) {
+        for (const auto &site : validatedPhysicalSites)
+            if (!physicalPhaseMap.count({site.xy.first, site.xy.second, site.layer}))
+                throw std::runtime_error("IFCN physical phase map is missing mapped cell");
+        if (exactPhysicalPhaseTrace && physicalPhaseMap.size() != total_count)
+            throw std::runtime_error("layer_aware_xyz physical phase trace contains extra site");
+    }
+    // Noncanonical paths and shared prefixes need the full geometry count.
+    if (previewIfOversized(total_count, total_cross)) return true;
+    updateMappingMetrics(total_count, total_cross);
+    if (!previewReason.isEmpty()) return true;
+    std::map<position, int> positionPhaseMap;
+    for (auto it = coordPhaseMap.cbegin(); it != coordPhaseMap.cend(); ++it)
+        positionPhaseMap.emplace(toPosition(it.key()), it.value());
+    cells.reserve(static_cast<int>(total_count));
     primaryOutputCellNames.clear();
     if (primaryOutputs.isExplicit()) {
         std::map<int, fcngraph::IfcnObservationNode> observationNodes;
@@ -1771,12 +1942,11 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
                 throw std::runtime_error("mapped primary output observation cell is unavailable: " + output.second);
         }
     }
-    const auto &crossexample = mapping.crossline_list;
     const auto &nodeexample = mapping.nodecell_list;
     if(nodeexample.empty())
     {
         QString message = "nodeexample empty!";
-        mainWindow->customStatusBar->addMessage(message);
+        loadError = message;
         return false;
     }
     if (mappingMode == MappingMode::Sequential) {
@@ -1885,20 +2055,8 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
         }
     }
 
-    std::size_t total_cross = 0;
-    for (const auto &entry : crossexample) 
-    {
-        total_cross += entry.second.size();
-    }
-
-    const size_t total_count = validatedPhysicalSites.size();
-    updateMappingMetrics(static_cast<qulonglong>(total_count),
-                         static_cast<qulonglong>(total_cross));
-
     // PhysicalCellSite sorts by (xy, layer). Validate and emit each stack
     // together without constructing a separate tree for each coordinate.
-    if (total_count <= static_cast<size_t>(std::numeric_limits<int>::max()))
-        cells.reserve(static_cast<int>(total_count));
     for (auto first = validatedPhysicalSites.begin(); first != validatedPhysicalSites.end();) {
         auto end = first;
         bool isPillar = false;
@@ -1930,37 +2088,23 @@ bool GateLevelMapping::mapCells(QVector<QCADScene::FastCellRecord> &cells)
         }
     }
 
-    if (exactPhysicalPhaseTrace) {
-        std::set<std::tuple<unsigned int, unsigned int, int>> declaredSites;
-        for (const auto &entry : physicalPhaseMap) {
-            declaredSites.insert(entry.first);
-        }
-        if (emittedPhysicalSites != declaredSites) {
-            for (const auto &site : emittedPhysicalSites) {
-                if (declaredSites.count(site) == 0) {
-                    throw std::runtime_error(
-                        "layer_aware_xyz physical phase trace is missing emitted site (" +
-                        std::to_string(std::get<0>(site)) + "," +
-                        std::to_string(std::get<1>(site)) + "," +
-                        std::to_string(std::get<2>(site)) + ")");
-                }
-            }
-            for (const auto &site : declaredSites) {
-                if (emittedPhysicalSites.count(site) == 0) {
-                    throw std::runtime_error(
-                        "layer_aware_xyz physical phase trace contains extra site (" +
-                        std::to_string(std::get<0>(site)) + "," +
-                        std::to_string(std::get<1>(site)) + "," +
-                        std::to_string(std::get<2>(site)) + ")");
-                }
-            }
+    // appendCell already verified that every unique emitted site has a
+    // phase. Equal counts then prove exact coverage without copying the map.
+    if (exactPhysicalPhaseTrace && emittedPhysicalSites.size() != physicalPhaseMap.size()) {
+        for (const auto &[site, phase] : physicalPhaseMap) {
+            if (!emittedPhysicalSites.count(site))
+                throw std::runtime_error(
+                    "layer_aware_xyz physical phase trace contains extra site (" +
+                    std::to_string(std::get<0>(site)) + "," +
+                    std::to_string(std::get<1>(site)) + "," +
+                    std::to_string(std::get<2>(site)) + ")");
         }
     }
 
     QString message = QStringLiteral("Mapped .ifcn: %1 cells, %2 crossings")
                           .arg(static_cast<qulonglong>(total_count))
                           .arg(static_cast<qulonglong>(total_cross));
-    mainWindow->printToStatusBar(message);
+    loadStatus = message;
 
     return true;
 }

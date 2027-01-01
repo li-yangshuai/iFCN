@@ -97,6 +97,8 @@ void MainWindow::clearIoContractionPreviewState()
     ioContractionOriginalFastCells.clear();
     ioContractionOriginalClockRegions.clear();
     ioContractionOriginalSnapshot = DesignSnapshot();
+    ioContractionOriginalHistory.clear();
+    ioContractionOriginalUndoIndex = ioContractionOriginalSavedIndex = -1;
     ioContractionRequiresSaveAs = false;
     ioContractionSourceFilePath.clear();
     syncIoContractionControls(false);
@@ -181,6 +183,12 @@ bool MainWindow::contractCurrentCellLevelIo()
         ioContractionOriginalFastCells.clear();
         ioContractionOriginalSnapshot = regularSnapshot;
     }
+    // The preview has its own edit history. Keep the source's entire
+    // undo/redo branch and its save point until the user leaves the preview.
+    ioContractionOriginalHistory = std::move(undoSnapshots);
+    ioContractionOriginalUndoIndex = undoSnapshotIndex;
+    ioContractionOriginalSavedIndex = savedSnapshotIndex;
+    undoSnapshotIndex = savedSnapshotIndex = -1;
     ioContractionPreviewActive = true;
 
     scene->clearSelection();
@@ -227,8 +235,10 @@ bool MainWindow::contractCurrentCellLevelIo()
                 if (const auto *source = sources.value(cell.sourceIndex, nullptr)) {
                     snapshotCell.x += source->x - qRound(source->x);
                     snapshotCell.y += source->y - qRound(source->y);
-                    if (source->type == cell.type)
+                    if (source->type == cell.type) {
                         snapshotCell.importedCell = source->importedCell;
+                        snapshotCell.labelShift = source->labelShift;
+                    }
                 }
                 snapshotLayer.push_back(std::move(snapshotCell));
             }
@@ -318,11 +328,20 @@ void MainWindow::restoreOriginalLayoutBeforeIoContraction()
 
     ioContractionPreviewActive = false;
     layoutFileDigest = ioContractionOriginalDigest;
+    // setCurrentFile clears preview state and resets the save point.
+    auto history = std::move(ioContractionOriginalHistory);
+    const int originalUndoIndex = ioContractionOriginalUndoIndex;
+    const int originalSavedIndex = ioContractionOriginalSavedIndex;
     setCurrentFile(originalFilePath);
     emit savedname(originalFilePath);
     if (!originalDirty) analysisDesignChanged();
     setDirty(originalDirty);
-    resetUndoHistory();
+    undoSnapshots = std::move(history);
+    undoSnapshotIndex = originalUndoIndex;
+    savedSnapshotIndex = originalSavedIndex;
+    canAppendCellToSnapshot = false;
+    if (undoSnapshots.isEmpty()) resetUndoHistory();
+    updateEditActions();
     const bool mappedIfcn = QFileInfo(originalFilePath).suffix().compare(
                                 QStringLiteral("ifcn"), Qt::CaseInsensitive) == 0 &&
                             gateLevelMapping != nullptr &&

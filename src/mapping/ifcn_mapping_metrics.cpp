@@ -13,7 +13,7 @@
 #include <vector>
 
 #include <mapping/mapping.h>
-#include <mapping/io/ifcnGeometry.h>
+#include <mapping/io/ifcnTilePhases.h>
 #include <mapping/io/ifcnMappingMetadata.h>
 
 namespace {
@@ -64,6 +64,12 @@ int main(int argc, char **argv)
     IfcnMappingModeResolver mappingModeResolver;
     std::string line;
     std::string section;
+    fcngraph::IfcnLargeWaveMetadata largeWave;
+    std::map<position, int> phases;
+    fcngraph::IfcnTilePhases tilePhases(phases);
+    std::map<std::tuple<unsigned, unsigned, int>, int> physicalPhases;
+    bool exactPhysicalTrace = false;
+    fcngraph::IfcnPrimaryOutputMetadata primaryOutputs;
 
     const std::regex mappingModePattern(
         R"(^\s*#\s*mapping\s+mode\s*:\s*(.*?)\s*$)",
@@ -86,7 +92,20 @@ int main(int argc, char **argv)
         }
     };
 
-    while (std::getline(input, line)) {
+    while (fcngraph::readIfcnLine(input, line)) {
+        largeWave.observeLine(line, section);
+        if (largeWave.enabled && tilePhases.readHeader(line)) continue;
+        if (largeWave.enabled && (tilePhases.readPhysical(line, section, largeWave, physicalPhases) ||
+                                  tilePhases.toggle(line, section))) {
+            rejectDanglingDistance();
+            continue;
+        }
+        if (tilePhases.readTrace(line, exactPhysicalTrace)) continue;
+        if (primaryOutputs.observeLine(line)) {
+            if (!section.empty())
+                throw std::runtime_error("IFCN primary output declaration must precede data sections");
+            continue;
+        }
         std::smatch metadataMatch;
         if (std::regex_match(line, metadataMatch, mappingModePattern)) {
             mappingModeResolver.observeModeValue(metadataMatch[1].str());
@@ -130,9 +149,10 @@ int main(int argc, char **argv)
             continue;
         }
 
-        const auto first = line.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos || line[first] == '#') continue;
-        if (section == "nodes") {
+        if (line.front() == '#') continue;
+        if (section == "phase") {
+            tilePhases.readLine(line, largeWave);
+        } else if (section == "nodes") {
             auto [id, node] = fcngraph::IfcnGeometryLine(line).node();
             if (!nodes.emplace(id, std::move(node)).second)
                 throw std::runtime_error("duplicate IFCN node " + std::to_string(id));
@@ -157,6 +177,13 @@ int main(int argc, char **argv)
         }
     }
     rejectDanglingDistance();
+    largeWave.finish(section);
+    if (largeWave.enabled) {
+        tilePhases.finish(section, largeWave);
+        if (exactPhysicalTrace && physicalPhases.empty())
+            throw std::runtime_error("layer_aware_xyz physical phase trace requires a physical phase map");
+        tilePhases.validate(nodes, routes, largeWave, true, false);
+    }
 
     const fcngraph::IfcnMappingModeResolution modeResolution =
         mappingModeResolver.resolve();
@@ -173,13 +200,26 @@ int main(int argc, char **argv)
     std::vector<unsigned int> routeIterationDistances;
     routePaths.reserve(routes.size());
     routeIterationDistances.reserve(routes.size());
-    auto nodeLinks = fcngraph::ifcnNodeLinks(nodes, routes);
+    auto nodeLinks = fcngraph::ifcnNodeLinks(nodes, routes, largeWave, primaryOutputs);
     for (auto &route : routes) {
         routePaths.push_back(std::move(route.second));
         routeIterationDistances.push_back(iterationDistances.at(route.first));
     }
 
     mapping.node_mapping(nodeLinks, mappingMode);
+    const auto report = [&](std::size_t cellCount, std::size_t crossCount, double ioContractionSeconds) {
+        if (cellCount == 0) throw std::runtime_error("IFCN layout mapped to zero cells");
+        std::cout << cellCount << ' ' << crossCount;
+        if (printTiming) {
+            std::cout << ' ' << std::fixed << std::setprecision(9) << ioContractionSeconds;
+        }
+        std::cout << '\n';
+        return 0;
+    };
+    if (largeWave.enabled && physicalPhases.empty() && !contractIoPorts && mappingMode == MappingMode::Combinational) {
+        if (const auto metrics = mapping.singleBendMetrics(routePaths))
+            return report(metrics->cells, metrics->crossings, 0.0);
+    }
     mapping.mapRoutes(routePaths, mappingMode, routeIterationDistances);
     std::string crossoverError;
     if (!mapping.validate_crossovers(&crossoverError)) {
@@ -191,10 +231,21 @@ int main(int argc, char **argv)
     std::size_t cellCount;
     double ioContractionSeconds = 0.0;
     const auto &crossCellsByPath = mapping.crossline_list;
-    if (!contractIoPorts) {
+    std::size_t crossCount = 0;
+    for (const auto &route : crossCellsByPath) crossCount += route.second.size();
+    if (!contractIoPorts && physicalPhases.empty()) {
         cellCount = mapping.physicalCellCount(routePaths, mappingMode);
     } else {
         auto physicalSites = mapping.physicalCellSites(routePaths, mappingMode);
+        // Explicit physical maps refer to the sites before optional I/O contraction.
+        if (!physicalPhases.empty()) {
+            for (const auto &site : physicalSites)
+                if (!physicalPhases.count({site.xy.first, site.xy.second, site.layer}))
+                    throw std::runtime_error("IFCN physical phase map is missing mapped cell");
+            if (exactPhysicalTrace && physicalPhases.size() != physicalSites.size())
+                throw std::runtime_error("layer_aware_xyz physical phase trace contains extra site");
+        }
+        if (!contractIoPorts) return report(physicalSites.size(), crossCount, 0.0);
         auto routeCellsByPath = mapping.deviatemapping_list;
         const auto contractionStart = std::chrono::steady_clock::now();
         mapping.contract_io_ports(nodeLinks, routeCellsByPath);
@@ -220,15 +271,7 @@ int main(int argc, char **argv)
         }
         cellCount = physicalSites.size();
     }
-    std::size_t crossCount = 0;
-    for (const auto &route : crossCellsByPath) crossCount += route.second.size();
-    if (cellCount == 0) throw std::runtime_error("IFCN layout mapped to zero cells");
-    std::cout << cellCount << ' ' << crossCount;
-    if (printTiming) {
-        std::cout << ' ' << std::fixed << std::setprecision(9) << ioContractionSeconds;
-    }
-    std::cout << '\n';
-    return 0;
+    return report(cellCount, crossCount, ioContractionSeconds);
     } catch (const std::exception &error) {
         std::cerr << "invalid IFCN mapping input: " << error.what() << '\n';
         return 5;

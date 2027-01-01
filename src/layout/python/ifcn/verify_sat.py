@@ -14,7 +14,8 @@ from pathlib import Path
 import re
 import time
 
-from ifcn.logic import expression_tree, canonicalize_identifiers
+from ifcn.logic import (expression_postorder, expression_tree, scalar_port_list,
+                        validate_port_declarations, verification_source)
 from ifcn.verify_logic import SEMANTICS, Unsupported, compile_graph
 
 IDENT = r"[A-Za-z_]\w*"
@@ -23,24 +24,15 @@ CONSTANTS = {"0", "1", "1'b0", "1'b1"}
 
 def source_structure(data):
     """Parse original expressions without the synthesis frontend's rewrites."""
-    text, identifier_map = canonicalize_identifiers(data.decode("utf-8-sig"))
+    text, identifier_map = verification_source(data)
     module = re.fullmatch(rf"\s*module\s+({IDENT})\s*\(([^)]*)\)\s*;(.*?)\bendmodule\s*", text, re.S)
     if not module:
         raise Unsupported("Expected one scalar continuous-assignment module")
     header, body = module[2], module[3]
     declarations = {"input": [], "output": [], "wire": []}
-    header_names = []
-    if re.search(r"\b(input|output)\b", header):
-        direction = None
-        for field in header.split(","):
-            port = re.fullmatch(rf"\s*(?:(input|output)\s+(?:wire\s+)?)?({IDENT})\s*", field)
-            if not port or not (port[1] or direction):
-                raise Unsupported("Only scalar ANSI ports are supported")
-            direction = port[1] or direction
-            declarations[direction].append(port[2])
-            header_names.append(port[2])
-    else:
-        header_names = [name.strip() for name in header.split(",")]
+    header_names, ansi = scalar_port_list(header)
+    if ansi:
+        declarations.update(ansi)
     assignments = {}
     statements = body.split(";")
     if statements[-1].strip():
@@ -60,6 +52,7 @@ def source_structure(data):
         elif statement.strip():
             raise Unsupported("Unsupported statement in original source")
     ports = declarations["input"] + declarations["output"]
+    validate_port_declarations(header_names, ports)
     if len(ports) != len(set(ports)) or len(declarations["wire"]) != len(set(declarations["wire"])):
         raise Unsupported("Duplicate signal or port declaration")
     port_names = set(ports)
@@ -69,17 +62,14 @@ def source_structure(data):
         raise Unsupported("Missing or duplicate input/output/declaration names")
     inputs, declared = set(declarations["input"]), set(names)
 
-    def references(tree):
-        if tree[0] == "value":
-            return set() if tree[1] in CONSTANTS else {tree[1]}
-        return set().union(*(references(child) for child in tree[1:]))
-
     dependencies = {}
+    driven = inputs | assignments.keys()
     for target, tree in assignments.items():
-        refs = references(tree)
+        refs = {node[1] for node in expression_postorder(tree)
+                if node[0] == "value" and node[1] not in CONSTANTS}
         if target not in declared or target in inputs or not refs <= declared:
             raise Unsupported("Undeclared signal or assignment to primary input")
-        if not refs <= inputs | assignments.keys():
+        if not refs <= driven:
             raise Unsupported("Undriven source signal")
         dependencies[target] = refs - inputs
     if not set(declarations["output"]) <= assignments.keys():
@@ -90,7 +80,7 @@ def source_structure(data):
         raise Unsupported("Combinational source cycle") from error
     return {"module": module[1], "input_ports": declarations["input"], "identifier_map": identifier_map,
             "output_ports": declarations["output"], "assignments": assignments, "order": order,
-            "header_matches_declarations": set(header_names) == inputs | set(declarations["output"]),
+            "header_matches_declarations": True,
             "pure_aliases": {name: tree[1] for name, tree in assignments.items()
                              if tree[0] == "value" and tree[1] not in CONSTANTS}}
 
@@ -120,16 +110,20 @@ def verify_sat_bytes(source_bytes, dag_bytes, *, z3_root=None, timeout_seconds=3
         report["solver_version"] = z3.get_version_string()
         values = {name: z3.Bool("input_" + str(i)) for i, name in enumerate(source["input_ports"])}
 
-        def expression(tree):
-            op = tree[0]
-            if op == "value":
-                return z3.BoolVal(tree[1] in {"1", "1'b1"}) if tree[1] in CONSTANTS else values[tree[1]]
-            if op == "~":
-                return z3.Not(expression(tree[1]))
-            return {"&": z3.And, "|": z3.Or, "^": z3.Xor}[op](expression(tree[1]), expression(tree[2]))
-
+        binary = {"&": z3.And, "|": z3.Or, "^": z3.Xor}
         for name in source["order"]:
-            values[name] = expression(source["assignments"][name])
+            operands = []
+            for node in expression_postorder(source["assignments"][name]):
+                op = node[0]
+                if op == "value":
+                    token = node[1]
+                    operands.append(z3.BoolVal(token[-1] == "1") if token in CONSTANTS else values[token])
+                elif op == "~":
+                    operands[-1] = z3.Not(operands[-1])
+                else:
+                    right = operands.pop()
+                    operands[-1] = binary[op](operands[-1], right)
+            values[name] = operands[0]
         routed = {input_nodes[name]: values[name] for name in source["input_ports"]}
         for node_id in order:
             kind = nodes[node_id]["type"].lower()

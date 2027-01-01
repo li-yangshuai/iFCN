@@ -53,7 +53,9 @@ public:
     void draw(QPainter *painter) override
     {
         const auto *scene = qobject_cast<QCADScene *>(label->scene());
-        if (scene && label->parentItem() && scene->coveredByTile(label->parentItem()->scenePos())) return;
+        const auto *owner = label->parentItem();
+        if (scene && owner && ((scene->isExportRenderMode() && owner->data(QCADScene::FastLayerRole).isValid()) ||
+                               scene->coveredByTile(owner->scenePos()))) return;
         const qreal lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
         qreal scale = scene ? scene->cellLabelScale(lod) : 1.0;
         if (scale <= 1.0) {
@@ -95,6 +97,33 @@ public:
 
 private:
     QGraphicsSimpleTextItem *label;
+};
+
+// Record a single edit on release. Automatic label placement also calls
+// setPos(), so position-change notifications alone are not user edits.
+class CellNameLabel final : public QGraphicsSimpleTextItem
+{
+public:
+    using QGraphicsSimpleTextItem::QGraphicsSimpleTextItem;
+
+    void mousePressEvent(QGraphicsSceneMouseEvent *event) override
+    {
+        start = pos();
+        QGraphicsSimpleTextItem::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override
+    {
+        QGraphicsSimpleTextItem::mouseReleaseEvent(event);
+        auto *canvas = qobject_cast<QCADScene *>(scene());
+        if (!canvas || pos() == start) return;
+        auto *cell = static_cast<QCADCellItem *>(parentItem());
+        cell->setLabelShift(pos() - QPointF(kCellLabelOffsetX, kCellLabelOffsetY));
+        canvas->commitLabelMove(*cell);
+    }
+
+private:
+    QPointF start;
 };
 
 void configureCellNameLabel(QGraphicsSimpleTextItem *label, const QString &text)
@@ -332,6 +361,21 @@ QCADCellItem::QCADCellItem(const QCACell &cell)
 {
 }
 
+QCADCellItem::QCADCellItem(const QCALayer &layer, std::size_t index)
+    : QCADCellItem(layer.cells.at(index))
+{
+    if (!nameLabel) return;
+    const auto it = layer.labelOffsets.find(index);
+    if (it != layer.labelOffsets.end())
+        setLabelShift(QPointF(it->second.first, it->second.second) - qcaLabelOrigin());
+}
+
+void QCADCellItem::setLabelShift(QPointF shift)
+{
+    manualLabelShift = shift;
+    if (nameLabel) nameLabel->setPos(QPointF(kCellLabelOffsetX, kCellLabelOffsetY) + shift);
+}
+
 QRectF QCADCellItem::boundingRect() const 
 {
     QRectF bounds(-width / 2, -height / 2, width, height);
@@ -348,6 +392,10 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 {
     Q_UNUSED(widget);
 
+    // During export the scene paints the mapped layers from their records.
+    const auto *canvas = qobject_cast<QCADScene *>(scene());
+    if (canvas && canvas->isExportRenderMode() && data(QCADScene::FastLayerRole).isValid()) return;
+
     const qreal lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
     const bool isFixed = simon::function(*this) == FCNCellFunction::FIXED;
     const bool isCrossover = simon::cellMode(*this) == QCACellMode::CROSSOVER;
@@ -359,14 +407,15 @@ void QCADCellItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         }
     }
 
+    const bool selected = option->state.testFlag(QStyle::State_Selected) &&
+                          (!canvas || !canvas->isExportRenderMode());
     if (isFixed) {
-        drawFixedCell(painter, QRectF(-width/2, -height/2, width, height), getCellType(),
-                      this, option->state & QStyle::State_Selected);
+        drawFixedCell(painter, QRectF(-width/2, -height/2, width, height), getCellType(), this, selected);
         return;
     }
     static const QColor input(INPUT_COLOR), output(OUTPUT_COLOR);
     const auto role = simon::function(*this);
-    const QColor color = (option->state & QStyle::State_Selected) ? QColor(Qt::red)
+    const QColor color = selected ? QColor(Qt::red)
                        : role == FCNCellFunction::INPUT ? input
                        : role == FCNCellFunction::OUTPUT ? output
                        : qca_palette::cell(simon::timezone(*this));
@@ -471,9 +520,17 @@ void QCADCellItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
                 parentWindow = views.first()->window();
             }
         }
-        QString newName = QInputDialog::getText(parentWindow, "Edit Cell Name", "Enter new name:", QLineEdit::Normal, oldName);
+        const QString newName = QInputDialog::getText(parentWindow, "Edit Cell Name", "Enter new name:",
+                                                      QLineEdit::Normal, oldName).trimmed();
 
         if (!newName.isEmpty() && newName != oldName) {
+            const auto *canvas = qobject_cast<QCADScene *>(scene());
+            if (canvas && canvas->portNames().contains(newName)) {
+                if (auto *editor = qobject_cast<MainWindow *>(canvas->parent()))
+                    editor->printToStatusBar(MainWindow::tr("Port name %1 is already in use.").arg(newName));
+                event->accept();
+                return;
+            }
             createNameLabel(newName);
             IOName = newName;
             simon::name(*this) = newName.toStdString();
@@ -502,6 +559,8 @@ QVariant QCADCellItem::itemChange(GraphicsItemChange change, const QVariant &val
     // New items must also follow the current zoom after an import or undo.
     if (change == ItemSceneHasChanged && scene())
         setCacheMode(QCADView::useCellCache(scene()) ? DeviceCoordinateCache : NoCache);
+    if (change == ItemSceneHasChanged || change == ItemZValueHasChanged)
+        if (auto *canvas = qobject_cast<QCADScene *>(scene())) canvas->updateCellInteraction(this);
     return QGraphicsItem::itemChange(change, value);
 }
 
@@ -513,9 +572,9 @@ void QCADCellItem::createNameLabel(const QString &name) {
         return;
     }
     if (nameLabel == nullptr) {
-        nameLabel = new QGraphicsSimpleTextItem(name, this);
+        nameLabel = new CellNameLabel(name, this);
         nameLabel->setGraphicsEffect(new CellLabelEffect(nameLabel));
-        nameLabel->setPos(kCellLabelOffsetX, kCellLabelOffsetY);
+        setLabelShift(manualLabelShift);
     }
     configureCellNameLabel(nameLabel, name);
     nameLabel->setVisible(true);

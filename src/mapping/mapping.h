@@ -2,6 +2,7 @@
 #include <iostream>
 #include <vector>
 #include <map>
+#include <optional>
 #include <algorithm>
 #include <cstdlib>
 #include <unordered_map>
@@ -104,6 +105,14 @@ namespace fcngraph{
                        const std::vector<unsigned int>& iterationDistances);
         std::size_t physicalCellCount(
             const std::vector<std::vector<position>>& coarseRoutes, MappingMode mode) const;
+        struct PhysicalMetrics {
+            std::size_t cells = 0;
+            std::size_t crossings = 0;
+        };
+        // For combinational metrics after ifcnNodeLinks and node_mapping.
+        // Return nullopt when geometry needs the full route mapper.
+        std::optional<PhysicalMetrics> singleBendMetrics(
+            const std::vector<std::vector<position>>& coarseRoutes) const;
         // Reconstruct one directed, 4-neighbour physical-cell path for every
         // coarse route passed to mapping_line().  This is a geometry/export
         // view; sequential clock constraints remain on the ordered coarse

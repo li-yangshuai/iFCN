@@ -189,6 +189,13 @@ void WindowMenuBar::toggleMaximized()
         frame->showMaximized();
 }
 
+bool WindowMenuBar::needsNativeFrame(const QString &platform, const QString &kernel)
+{
+    // The WSL kernel remains identifiable for launches from the Windows
+    // desktop where WSL_DISTRO_NAME and other shell variables may be absent.
+    return platform == QStringLiteral("xcb") && kernel.contains("microsoft", Qt::CaseInsensitive);
+}
+
 bool WindowMenuBar::needsMaximizedCorrection(const QRect &client, const QRect &work)
 {
     // The maximized size can arrive before the move to the screen origin.

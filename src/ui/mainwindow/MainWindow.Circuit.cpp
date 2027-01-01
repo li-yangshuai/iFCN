@@ -6,6 +6,7 @@
 #include <QDialog>
 #include <QDockWidget>
 #include <QGraphicsRectItem>
+#include <QGraphicsPathItem>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
@@ -300,6 +301,32 @@ void MainWindow::highlightCircuitEdge(int sourceNodeIndex, int sinkNodeIndex)
     }
 
     const QPair<int, int> routeKey(sourceNodeIndex, sinkNodeIndex);
+    if (isGatePreview()) {
+        // The preview stores bends and pin neighbours, not individual cells.
+        // Trace each entire segment with one item, even for very long nets.
+        const auto route = gateLevelMapping->routes.constFind(routeKey);
+        if (route == gateLevelMapping->routes.cend() || route->size() < 2) return;
+        const auto center = [](QPoint tile) {
+            const int offset = kMappedCellOrigin + (kNodeBlockCells / 2) * kMappedCellPitch;
+            return QPointF(tile) * (kNodeBlockCells * kMappedCellPitch) + QPointF(offset, offset);
+        };
+        QPainterPath line(center(route->first()));
+        qint64 steps = 0;
+        for (int i = 1; i < route->size(); ++i) {
+            line.lineTo(center(route->at(i)));
+            steps += (route->at(i) - route->at(i - 1)).manhattanLength();
+        }
+        QPen pen(QColor(224, 36, 76), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        pen.setCosmetic(true);
+        auto *marker = scene->addPath(line, pen);
+        marker->setZValue(kHighlightZ + 20);
+        marker->setAcceptedMouseButtons(Qt::NoButton);
+        circuitNodeHighlightItems.push_back(marker);
+        if (view) view->centerOn(line.boundingRect().center());
+        printToStatusBar(tr("Selected route #%1 -> #%2, length %3 grid steps")
+                         .arg(sourceNodeIndex).arg(sinkNodeIndex).arg(steps));
+        return;
+    }
     QVector<QPoint> mappedCells = gateLevelMapping->mappedRouteCells.value(routeKey);
     if (mappedCells.isEmpty()) {
         const QVector<QPoint> routePath = gateLevelMapping->routes.value(routeKey);

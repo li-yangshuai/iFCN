@@ -13,6 +13,73 @@ from ifcn.verify_sat import source_structure
 
 
 class ScalarLogicTests(unittest.TestCase):
+    def test_normalized_header_preserves_positional_connections(self):
+        for header, expected in (
+            ("(a,b,z,y); input wire a,b; output wire y,z;", ["a", "b", "z", "y"]),
+            ("(input a,output z,input b,output y);", ["a", "z", "b", "y"]),
+        ):
+            source = "module top" + header + " assign y=a; assign z=b; endmodule"
+            normalized, _ = normalize_verilog(source)
+            result = analyze(normalized.encode())
+            self.assertEqual(result["header_ports"], expected)
+            self.assertEqual(result["truth_table"], source_analysis(source.encode(), 2)["truth_table"])
+
+    def test_escaped_and_plain_verilog_2005_references_share_a_signal(self):
+        for name in ("always_ff", "always_comb", "always_latch"):
+            for declaration, use in ((name, "\\" + name), ("\\" + name, name)):
+                source = f"module top(input {declaration} ,output y); assign y=~{use} ; endmodule"
+                normalized, metadata = normalize_verilog(source)
+                self.assertEqual(analyze(normalized.encode())["truth_table"], [[1], [0]])
+                self.assertEqual(source_analysis(source.encode(), 1)["truth_table"], [[1], [0]])
+                self.assertEqual(source_structure(source.encode())["input_ports"], metadata["inputs"])
+
+    def test_escape_starts_a_new_token_even_next_to_a_keyword(self):
+        for source in (
+            r"module top(input wire\a , input wire\wirea , output y); assign y=wirea; endmodule",
+            r"module\top (a,wirea,y); input\a ,wirea; output\y ; wire\n ; assign\n =wirea; assign\y =n; endmodule",
+        ):
+            with self.subTest(source=source):
+                normalized, _ = normalize_verilog(source)
+                normalized_truth = analyze(normalized.encode())
+                self.assertEqual(normalized_truth["header_ports"], ["a", "wirea", "y"])
+                self.assertEqual(normalized_truth["truth_table"], [[0], [1], [0], [1]])
+                self.assertEqual(source_analysis(source.encode(), 2)["truth_table"], normalized_truth["truth_table"])
+                self.assertEqual(source_structure(source.encode())["input_ports"], ["a", "wirea"])
+
+    def test_latch_is_a_legal_signal_name(self):
+        source = "module top(input latch,output y); assign y=~latch; endmodule"
+        normalized, _ = normalize_verilog(source)
+        self.assertEqual(analyze(normalized.encode())["truth_table"], [[1], [0]])
+        with self.assertRaises(ValueError):
+            normalize_verilog("module top(input a,output reg y); always @(a) y=a; endmodule")
+
+    def test_iterative_frontend_handles_wide_reductions_and_unary_chains(self):
+        for op, count in (("&", 4128), ("|", 1050)):
+            names = [f"a{i}" for i in range(count)]
+            source = f"module top(input {','.join(names)},output y); assign y={op.join(names)}; endmodule"
+            normalized, _ = normalize_verilog(source)
+            graph = source_structure(normalized.encode())
+            self.assertEqual(len(graph["order"]), count - 1)
+            for bit in (0, 1):
+                signals = dict.fromkeys(names, bit)
+                signals[names[-1]] ^= 1
+                for target in graph["order"]:
+                    signals[target] = evaluate(graph["assignments"][target], signals)
+                self.assertEqual(signals["y"], int(op == "|"))
+        for count in (1200, 1201):
+            source = f"module top(input a,output y); assign y={'~' * count}a; endmodule"
+            normalized, _ = normalize_verilog(source)
+            self.assertEqual(analyze(normalized.encode())["truth_table"], [[count % 2], [1 - count % 2]])
+
+    def test_expression_limits_are_independent_of_python_stack(self):
+        parity = "(" * 256 + "a" + " ~^ b)" * 256
+        for expr in (parity, "a" + " ^ b" * 2048, "~" * 8000 + "a"):
+            source = f"module top(input a,b,output y); assign y={expr}; endmodule".encode()
+            self.assertEqual(source_analysis(source, 2)["truth_table"], [[0], [0], [1], [1]])
+            self.assertEqual(source_structure(source)["order"], ["y"])
+        with self.assertRaisesRegex(ValueError, "nesting"):
+            expression_tree("(" + parity + ")")
+
     def test_scalar_precedence_and_parentheses(self):
         for a, b, c in itertools.product((0, 1), repeat=3):
             signals = dict(a=a, b=b, c=c)

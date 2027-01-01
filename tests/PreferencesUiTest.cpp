@@ -27,6 +27,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QSysInfo>
 #include <QTabBar>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -45,6 +46,20 @@ void checkWindowControls(TabbedMainWindow &host)
     QApplication::processEvents();
     auto *bar = host.menuBar();
     auto *controls = bar->cornerWidget(Qt::TopRightCorner);
+    assert(WindowMenuBar::needsNativeFrame("xcb", "6.6.87.1-microsoft-standard-WSL2"));
+    assert(!WindowMenuBar::needsNativeFrame("wayland", "6.6.87.1-microsoft-standard-WSL2"));
+    assert(!WindowMenuBar::needsNativeFrame("offscreen", "6.6.87.1-microsoft-standard-WSL2"));
+    assert(!WindowMenuBar::needsNativeFrame("xcb", "6.8.0-generic"));
+    if (WindowMenuBar::needsNativeFrame(QGuiApplication::platformName(), QSysInfo::kernelVersion())) {
+        assert(!(host.windowFlags() & Qt::FramelessWindowHint) && !controls);
+        assert(!bar->actions().isEmpty());
+        host.showMaximized();
+        QApplication::processEvents();
+        host.showNormal();
+        QApplication::processEvents();
+        host.close();
+        return;
+    }
     assert((host.windowFlags() & Qt::FramelessWindowHint) && controls && controls->isVisible());
     assert(bar->y() == 0 && bar->actionGeometry(bar->actions().last()).right() < controls->x());
     auto *minimize = controls->findChild<QAbstractButton *>("windowMinimize");

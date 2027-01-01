@@ -73,6 +73,11 @@ public:
         return legacyPhasePeriod ? &*legacyPhasePeriod : nullptr;
     }
     static QPoint clockGridOrigin() { return {2, 2}; }
+    // Prepare a parentless candidate without touching any widget. Only the
+    // owning window may install it, after checking its document revision.
+    bool prepareFile(const QString &filePath, const QByteArray &expectedSha256 = {});
+    bool installPrepared(GateLevelMapping &candidate, bool showDialogs = false);
+    QString preparationError() const { return loadError; }
     void resetForCellLayout(const QStringList &layerNames);
 
 public slots:
@@ -84,8 +89,12 @@ signals:
 
 private:
     void swapMappingData(GateLevelMapping &other);
-    bool loadCandidate(const QString &filePath, bool showDialogs);
-    bool mapCells(QVector<QCADScene::FastCellRecord> &cells);
+    QVector<QCADScene::FastCellRecord> preparedCells;
+    QString loadError, loadStatus, previewReason;
+    bool prepared = false;
+    bool readCandidate(const QString &filePath, const QByteArray &expectedSha256);
+    bool renderCandidate(bool showDialogs);
+    bool mapCells(QVector<QCADScene::FastCellRecord> &cells, qulonglong cellLimit);
     void putClock();
     void appendCell(QVector<QCADScene::FastCellRecord> &cells, position cell, int layer,
                     CellType type, const std::map<position, int> &phases, QString name = {});

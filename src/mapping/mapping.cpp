@@ -2594,6 +2594,103 @@ static const char* crossoverError(const std::vector<position>& cells)
     return nullptr;
 }
 
+// The general mapper only offsets wires when two paths need the same
+// direction in one tile. On disjoint one-bend runs, XMIDDLE, YMIDDLE and
+// XMYM give exactly the four centre-line tiles below. Check these templates
+// once and sweep their translated intervals instead of storing every site.
+std::optional<Mapping::PhysicalMetrics> Mapping::singleBendMetrics(
+    const std::vector<std::vector<position>>& routes) const
+{
+    const position tile{1, 1};
+    for (position in : {position{0, 1}, position{1, 0}}) {
+        for (position out : {position{2, 1}, position{1, 2}}) {
+            const auto cells = centerlineUnitMapping(tile, in, out);
+            if (cells.size() != 5 || crossoverError(cells) ||
+                cells[2] != position{7, 7} ||
+                cells.front() != nodeBoundaryCell(tile, in).pos ||
+                cells.back() != nodeBoundaryCell(tile, out).pos)
+                return std::nullopt;
+        }
+    }
+
+    // Keep the exact mapped gate templates, including diagonal coupling to
+    // forked inverters. No wire may touch a fixed gate input.
+    std::unordered_set<position, MappingPositionHash> nodes, fixed;
+    for (const auto& [kind, cells] : nodecell_list) {
+        nodes.insert(cells.begin(), cells.end());
+        if (kind == "fix0" || kind == "fix1")
+            fixed.insert(cells.begin(), cells.end());
+    }
+    PhysicalMetrics metrics{nodes.size(), 0};
+    enum Event { Open, Vertical, Close };
+    using Entry = std::tuple<unsigned, Event, unsigned, unsigned, std::size_t>;
+    std::vector<Entry> events;
+    events.reserve(3 * routes.size());
+    for (std::size_t id = 0; id < routes.size(); ++id) {
+        const auto& path = routes[id];
+        if (path.size() < 3) return std::nullopt;
+        const auto [x, y] = path.front();
+        const auto [u, v] = path.back();
+        if (u <= x || v <= y || path.size() - 1 != std::uint64_t(u - x) + (v - y))
+            return std::nullopt;
+        // ifcnNodeLinks checked unit steps, node locations and fanin ports.
+        // The minimum possible path length forces every step right or down.
+        // Reaching the specified corner then forces a single turn.
+        const bool right = path[1].second == y;
+        if (right ? path[u - x] != position{u, y} : path[v - y] != position{x, v})
+            return std::nullopt;
+        const auto start = nodeBoundaryCell(path.front(), path[1]);
+        const auto finish = nodeBoundaryCell(path.back(), path[path.size() - 2]);
+        if (!start.valid || !finish.valid || !nodes.count(start.pos) ||
+            (!nodes.count(finish.pos) && !multi_output_not_input_boundaries.count(finish.pos)) ||
+            fixed.count(start.pos) || fixed.count(finish.pos))
+            return std::nullopt;
+
+        // Include the bend on both axes: any other path touching it would
+        // have a parallel overlap. Exclude the two occupied gate tiles.
+        const unsigned row = right ? y : v;
+        events.emplace_back(x + right, Open, row, row, id);
+        events.emplace_back(u - !right, Close, row, row, id);
+        events.emplace_back(right ? u : x, Vertical, y + !right, v - right, id);
+        metrics.cells += 5 * (path.size() - 2);
+    }
+
+    // At a straight crossing the two templates meet only at their centre.
+    // The earlier route in crossline_mapping is lifted: a neighbouring
+    // centre-line lift always continues for at least two cells, so it never
+    // triggers nextToLiftedEnd. All route orders tie on the mapping score.
+    // A contiguous lifted run uses layer 2 throughout, with two additional
+    // sites at each end for the 0-1-2 pillars. Count adjacent lifts once.
+    std::sort(events.begin(), events.end());
+    std::map<unsigned, std::size_t> rows;
+    std::optional<position> lastVertical;
+    std::vector<unsigned> nextX(routes.size()), nextY(routes.size());
+    for (const auto& [x, event, low, high, id] : events) {
+        if (event == Open) {
+            if (!rows.emplace(low, id).second) return std::nullopt;
+        } else if (event == Close) {
+            rows.erase(low);
+        } else {
+            if (lastVertical && lastVertical->first == x && lastVertical->second >= low)
+                return std::nullopt;
+            lastVertical = {x, high};
+            for (auto it = rows.lower_bound(low); it != rows.end() && it->first <= high; ++it) {
+                const auto [y, horizontal] = *it;
+                if (horizontal == id) continue; // own bend
+                ++metrics.crossings;
+                // A bend is never lifted. Track the two legs independently.
+                auto& next = horizontal < id ? nextX[horizontal] : nextY[id];
+                // All crossing coordinates are positive. The first horizontal
+                // step or vertical step starts beyond its source or bend.
+                const unsigned offset = horizontal < id ? x : y;
+                if (next != offset) metrics.cells += 4;
+                next = offset + 1;
+            }
+        }
+    }
+    return metrics;
+}
+
 bool Mapping::validate_crossovers(std::string* error) const
 {
     const auto fail = [&](const auto& routeKey,

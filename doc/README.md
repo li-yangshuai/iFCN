@@ -2,7 +2,7 @@
 
 Use **File → Open** to load a layout from [results](../results/). Try [XOR2](../results/Combinational/01-GA-USE/TOY/xor2_demo/GA-USE__TOY__xor2_demo.ifcn) or [Toggle FF](../results/Sequential/01-Register-Cut/RTL/toggle_ff/Register-Cut__RTL__toggle_ff.ifcn).
 
-The Start page lets you choose **FCN** or **MolFCN**. Each project opens in a separate tab. Use **File → Start Page** or **Ctrl+Alt+Home** to return. In the development build, under MolFCN choose **New MolFCN Design** for the SIM(7) library, **2×2 Switch** for a populated circuit, or **32-lane FPGA** for the fixed array.
+The Start page lets you choose **FCN** or **MolFCN**. Each project opens in a separate tab. Use **File → Start Page** or **Ctrl+Alt+Home** to return. Under **MolFCN**, choose **New MolFCN Design** for the SIM(7) library, **2×2 Switch** for a populated circuit, or **32-lane FPGA** for the fixed array.
 
 Use **Edit → Preferences → Appearance → Tile library font size** to adjust the text inside the QCA and MolFCN **Tiles** panels. The default is 10 px at 100% window zoom. **Apply** saves the new size, and **Restore Defaults** resets it when applied.
 
@@ -50,7 +50,13 @@ Choose **Bistable** or **Coherence** and press Ctrl+Enter. The solver takes a sn
 
 Under **Place & Route → Combinational**, choose **2DDWave-LGD** (Layered Graph Drawing) for smaller circuits. It removes spare rows and columns while keeping primary inputs in the same launch cycle.
 
-For larger scalar netlists, choose **2DDWave-LGD Large**. Try [c432.v](../benchmarks/ISCAS85/c432.v). iFCN checks and opens the initial layout before any search. Choose **Area first**, **Crossings first** or **Balanced** in **Layout Info** and click **Optimize** to run a background search. Select **GPU** for additional CUDA trial packing or **CPU** for the base search. **Auto** tries CUDA from 256 parsed nodes and can fall back to CPU. **Balanced** limits area relative to the CPU Area first result. Increase the allowance from 0% up to 100% to permit extra tiles. Each allowance is saved separately. Click **Show** to reopen the initial layout or a saved result without repeating the search. With the sidebar folded, use **Place & Route → Optimization goal**. Layouts above the interactive cell limit open in gate preview. Use the wheel to inspect gates and **Fit** to return to the full layout.
+For larger scalar combinational netlists, choose **2DDWave-LGD Large**. Try [c432.v](../benchmarks/ISCAS85/c432.v). The desktop solver accepts up to 8,255 parsed nodes, including inputs and fanouts. iFCN checks and opens the initial layout before any search. In **Layout Info**, choose **Crossings first**, **Area first**, **Balanced** or **High Quality (SA)** and click **Optimize**. With the sidebar folded, choose **Place & Route → Optimization goal**.
+
+**Balanced** limits area to the CPU Area first result by default. Raise the allowance up to 100% to permit extra tiles. **High Quality (SA)** runs three-stage simulated annealing on the CPU to optimize area, crossings and wire length together.
+
+For the first three modes, **Candidate evaluation** defaults to **Auto**. For circuits with at least 256 parsed nodes, Auto tries CUDA to evaluate extra candidates. It falls back to the CPU if CUDA is unavailable. **CPU** skips the extra search. **GPU** requires the [optional Large CUDA solver](../src/layout/backend/README.md#optional-cuda-refinement), built from source with `-DIFCN_LARGE_CUDA=ON`. Desktop packages omit this solver. The Windows package includes a separate GPU backend for PULSE molecular simulation.
+
+Click **Show** to reopen a verified result for the selected settings. Rerun placement and routing after editing the netlist or saving it to a new path. Above 500,000 cells, the default view is a read-only gate preview. Use the wheel to inspect gates and **Fit** to return to the full layout.
 
 Both LGD methods require synchronized inputs. Older [LGD Max layouts](../results/Combinational/04-Fixed-2DDWave-Max-Compaction/) still open with their original algorithm name. If **Layout Info → Input sync** reads **Misaligned**, inspect the geometry only. To regenerate a synchronized layout, open the source Verilog and run LGD or Large.
 

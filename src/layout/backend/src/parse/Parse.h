@@ -129,10 +129,6 @@ namespace iFCN_Lab{
         std::multimap<uint64_t, std::pair<uint64_t, uint64_t>> hide_not_place_pair;
         
     private:
-        //parse verilog file
-        void parse_logicNode_string(const std::string& nodeName, const std::string& lineString,
-                                    bool allowMajority);
-        
         // create logic node
         inline void insert_input_node       (const std::string &_string);
         inline void insert_output_node      (const std::string &_string);

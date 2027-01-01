@@ -12,11 +12,13 @@
 #include <utility>
 
 namespace {
-using Cell = QCADScene::FastCellRecord;
+struct ClipboardCell : QCADScene::FastCellRecord {
+    bool followsZone;
+};
 
 // Layout tabs share a cell clipboard. Copying a circuit must not replace the
 // system text clipboard used by the source editor.
-QVector<Cell> cellClipboard;
+QVector<ClipboardCell> cellClipboard;
 qca_tile::Declarations tileClipboard;
 
 bool canPasteCells(LayerComboBox *layers)
@@ -30,7 +32,7 @@ bool canPasteCells(LayerComboBox *layers)
         if (layer + shift >= layers->count()) break; // New layers start visible.
         if (layers->GetItem(layer + shift)->checkState() != Qt::Checked) return false;
         it = std::upper_bound(it, cellClipboard.cend(), layer,
-                              [](int value, const Cell &cell) { return value < cell.layer; });
+                              [](int value, const ClipboardCell &cell) { return value < cell.layer; });
     }
     return true;
 }
@@ -81,6 +83,18 @@ void MainWindow::connectEditActions()
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateEditActions);
     connect(layerComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::updateEditActions);
     connect(layerComboBox->model(), &QAbstractItemModel::dataChanged, this, &MainWindow::updateEditActions);
+    // Switching or hiding a layer is a view change, so it does not create an
+    // undo step. Remember the latest view just before the layer list changes.
+    const auto rememberLayerView = [this] {
+        if (restoringSnapshot || isBatchUpdating || undoSnapshotIndex < 0) return;
+        auto &snapshot = undoSnapshots[undoSnapshotIndex];
+        if (snapshot.layerVisible.size() != layerComboBox->GetNumRows()) return;
+        snapshot.activeLayer = layerComboBox->currentIndex();
+        for (int i = 0; i < snapshot.layerVisible.size(); ++i)
+            snapshot.layerVisible[i] = layerComboBox->GetItem(i)->checkState() == Qt::Checked;
+    };
+    connect(layerComboBox->model(), &QAbstractItemModel::rowsAboutToBeInserted, this, rememberLayerView);
+    connect(layerComboBox->model(), &QAbstractItemModel::rowsAboutToBeRemoved, this, rememberLayerView);
     connect(editMenu, &QMenu::aboutToShow, this, &MainWindow::updateEditActions);
     connect(verilogSourceDock, &QDockWidget::visibilityChanged, this, &MainWindow::updateEditActions);
 }
@@ -159,14 +173,19 @@ void MainWindow::refreshInputNames()
 
 bool MainWindow::copySelectedCells()
 {
-    QVector<Cell> cells;
+    QVector<ClipboardCell> cells;
     const auto selection = scene->selectedItems();
     for (auto *item : selection) {
-        if (const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item))
-            cells.append(Cell::fromItem(*cell, cell->pos(), qRound(cell->zValue())));
+        if (const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item)) {
+            const auto record = QCADScene::FastCellRecord::fromItem(*cell, cell->pos(), qRound(cell->zValue()));
+            // The clipboard may outlive its source tab. Only follow destination
+            // clocks for cells that matched an assigned zone when copied.
+            const int phase = scene->clockPhaseAt(cell->pos());
+            cells.append(ClipboardCell{record, phase >= 0 && phase == record.phase});
+        }
     }
     if (cells.isEmpty()) return false;
-    std::sort(cells.begin(), cells.end(), [](const Cell &a, const Cell &b) {
+    std::sort(cells.begin(), cells.end(), [](const ClipboardCell &a, const ClipboardCell &b) {
         return std::tie(a.layer, a.y, a.x) < std::tie(b.layer, b.y, b.x);
     });
     cellClipboard = std::move(cells);
@@ -201,7 +220,7 @@ void MainWindow::slotDeleteItem()
     QHash<int, QSet<int>> indices;
     QSet<QGraphicsItem *> regular;
     for (auto *item : scene->selectedItems()) {
-        if (item->type() != QCADCellItem::Type) continue;
+        if (item->type() != QCADCellItem::Type || item->zValue() != layerComboBox->currentIndex()) continue;
         scene->forgetTileAt(qRound(item->zValue()), item->pos());
         const auto layer = item->data(QCADScene::FastLayerRole);
         const auto index = item->data(QCADScene::FastIndexRole);
@@ -293,6 +312,9 @@ void MainWindow::slotPasteItems()
         if (offset > std::numeric_limits<int>::max() - step) return;
         offset += step;
     }
+    // A pasted group must be immediately movable. Large layers materialize
+    // selected cells only while the selection tool is active.
+    selectModeButton->setChecked(true);
     scene->clearSelection();
     ensureLayerExists(cellClipboard.last().layer + shift);
     for (const auto &cell : cellClipboard)
@@ -300,12 +322,38 @@ void MainWindow::slotPasteItems()
     const bool fast = scene->usesFastCells();
     const auto &cells = scene->fastCellsByLayer();
     const int first = active < cells.size() ? cells.at(active).size() : 0;
+    // Port names identify vector columns and output traces across layers.
+    // Reserve the group's original names before allocating any suffixes.
+    const auto isPort = [](CellType type) {
+        return type == CellType::InputCell || type == CellType::OutputCell;
+    };
+    QSet<QString> reserved, used;
+    for (const auto &cell : std::as_const(cellClipboard))
+        if (isPort(cell.type)) reserved.insert(cell.name);
+    if (!reserved.isEmpty()) used = scene->portNames();
+    QHash<QString, int> suffix;
     {
         const QSignalBlocker selection(scene);
         for (auto cell : std::as_const(cellClipboard)) {
+            if (isPort(cell.type)) {
+                if (cell.name.trimmed().isEmpty())
+                    cell.name = cell.type == CellType::InputCell ? QStringLiteral("in") : QStringLiteral("out");
+                if (used.contains(cell.name)) {
+                    const auto base = cell.name;
+                    auto &index = suffix[base];
+                    do {
+                        cell.name = base + '_' + QString::number(++index);
+                    } while (used.contains(cell.name) || reserved.contains(cell.name));
+                }
+                used.insert(cell.name);
+            }
             cell.x += offset;
             cell.y += offset;
             cell.layer += shift;
+            if (cell.followsZone) {
+                const int phase = scene->clockPhaseAt(cell.center());
+                if (phase >= 0) cell.phase = phase;
+            }
             if (fast) {
                 scene->addFastCell(cell);
             } else {

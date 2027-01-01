@@ -10,6 +10,7 @@
 #include <QFileDialog>
 #include <QGraphicsPathItem>
 #include <QGraphicsSceneMouseEvent>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
@@ -22,6 +23,7 @@
 #include <QTimer>
 #include <QWheelEvent>
 #include <cassert>
+#include <limits>
 
 namespace {
 QAction *action(MainWindow *editor, const char *name)
@@ -493,9 +495,10 @@ void checkCustomCellPaste(TabbedMainWindow &host, MainWindow *source, MainWindow
     model.dot_diameter = 4.25;
     model.dots = {{{3204.875, 2796.25, 4.625, 1.25e-20, 0.125, -0.03125},
                    {3204.5, 2805}, {3195.5, 2805}, {3195.5, 2796}}};
-    const auto check = [&](QGraphicsItem *item, int shift, int phase) {
+    const auto check = [&](QGraphicsItem *item, int shift, int phase, const std::string &suffix = {}) {
         const auto *cell = qgraphicsitem_cast<QCADCellItem *>(item);
-        assert(cell && cell->name == model.name && cell->function == model.function);
+        assert(cell && cell->name == model.name + suffix && cell->function == model.function);
+        assert(cell->IOName == QString::fromStdString(cell->name));
         assert(cell->pos() == QPointF(model.x + shift, model.y + shift) && simon::timezone(*cell) == phase);
         assert(cell->width == model.width && cell->height == model.height && cell->dot_diameter == model.dot_diameter);
         for (size_t i = 0; i < model.dots.size(); ++i) {
@@ -526,6 +529,14 @@ void checkCustomCellPaste(TabbedMainWindow &host, MainWindow *source, MainWindow
     mapped->scene->selectFastCells(0, mapped->scene->fastCellsByLayer().first().size() - 1);
     check(selected(mapped), GRID_SIZE, phase);
     click(mapped, "editCopy");
+    // Repeated pastes reserve distinct input names without renaming the
+    // clipboard or changing the imported model's geometry.
+    click(mapped, "editPaste");
+    check(selected(mapped), 2 * GRID_SIZE, phase, "_1");
+    click(mapped, "editPaste");
+    check(selected(mapped), 3 * GRID_SIZE, phase, "_2");
+    click(mapped, "editUndo");
+    click(mapped, "editUndo");
     const auto checkDrawing = [&] {
         QFile svg(file + ".svg");
         assert(mapped->exportCellLevelLayout(svg.fileName()) && svg.open(QIODevice::ReadOnly));
@@ -544,7 +555,11 @@ void checkCustomCellPaste(TabbedMainWindow &host, MainWindow *source, MainWindow
     assert(reopened && !reopened->scene->usesFastCells());
     check(reopened->layers.first().last(), GRID_SIZE, phase);
     click(reopened, "editPaste");
-    check(selected(reopened), 2 * GRID_SIZE, phase);
+    check(selected(reopened), 2 * GRID_SIZE, phase, "_1");
+    assert(QMetaObject::invokeMethod(reopened, "slotSave", Q_RETURN_ARG(bool, saved)) && saved);
+    auto *copy = host.openFileInNewTab(file);
+    assert(copy);
+    check(copy->layers.first().last(), 2 * GRID_SIZE, phase, "_1");
 
     // Two distinct centers that round to the same mapped site must not
     // result in a partial paste.
@@ -613,6 +628,519 @@ void checkFastInsertLimit()
     if (previous.isNull()) qunsetenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT");
     else qputenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT", previous);
 }
+
+void checkStandaloneOpen(const QString &path)
+{
+    MainWindow editor;
+    editor.disableStartupRestore();
+    editor.show();
+    auto *scene = editor.scene;
+    scene->beginFastRenderBuild(1);
+    scene->addFastCell(100, 100, 0, 0, CellType::NormalCell);
+    scene->addFastCell(120, 100, 0, 0, CellType::NormalCell);
+    scene->finalizeFastRenderBuild();
+    editor.pushUndoSnapshot();
+    scene->selectFastCells(0, 1);
+    action(&editor, "editDelete")->trigger();
+    assert(editor.isWindowModified() && editor.layers.first().isEmpty() && fastCount(&editor) == 1);
+    editor.view->recentRequested(path);
+    assert(editor.isWindowModified() && fastCount(&editor) == 1 && editor.currentFilePath().isEmpty());
+    MainWindow *opened = nullptr;
+    for (auto *widget : QApplication::topLevelWidgets()) {
+        auto *other = qobject_cast<MainWindow *>(widget);
+        if (other && other != &editor && other->currentFilePath() == path) opened = other;
+    }
+    assert(opened && opened->isVisible());
+    opened->close();
+    action(&editor, "editUndo")->trigger();
+    assert(fastCount(&editor) == 2);
+}
+
+void checkCrossingPaintOrder(bool tiled)
+{
+    const auto previous = qgetenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT");
+    qputenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT", tiled ? "1" : "100");
+    QCADScene scene;
+    scene.beginFastRenderBuild(3);
+    scene.addFastClock(40, 40, 0);
+    scene.addFastCell(20, 40, 0, 1, CellType::NormalCell);
+    scene.addFastCell(40, 40, 0, 1, CellType::NormalCell);
+    scene.addFastCell(40, 40, 2, 1, CellType::CrossoverCell);
+    scene.addFastCell(60, 40, 2, 1, CellType::CrossoverCell);
+    scene.finalizeFastRenderBuild();
+    const auto paint = [&](bool exporting = true) {
+        QImage image(320, 120, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRectF source(8, 28, 64, 24);
+        if (exporting) scene.renderForExport(&painter, image.rect(), source);
+        else scene.render(&painter, image.rect(), source);
+        painter.end();
+        return image;
+    };
+    // Three neighboring sites: lower wire, crossing, upper wire. Both the
+    // crossing and the isolated wire below the active layer must be retained.
+    const auto base = paint();
+    assert(base.pixelColor(160, 60).lightness() < 50);
+    assert(base.pixelColor(60, 60).lightness() > 50);
+    assert(paint(false).pixelColor(160, 60).lightness() < 50);
+    scene.setCurrentLayerIndex(2);
+    assert(paint(false).pixelColor(160, 60).lightness() < 50);
+    assert(paint() == base);
+    scene.selectFastCells(2, 0);
+    assert(scene.selectedItems().size() == 2);
+    assert(paint() == base && scene.selectedItems().size() == 2);
+    scene.setFastLayerVisible(2, false);
+    const auto lower = paint();
+    assert(lower.pixelColor(160, 60) == base.pixelColor(60, 60));
+    scene.setFastLayerVisible(2, true);
+    assert(paint() == base);
+    if (previous.isNull()) qunsetenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT");
+    else qputenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT", previous);
+}
+
+void checkPortInsertion(bool fast)
+{
+    QCADScene scene;
+    if (fast) {
+        scene.beginFastRenderBuild(2);
+        scene.addFastCell(40, 40, 1, 0, CellType::OutputCell, "in0");
+        scene.finalizeFastRenderBuild();
+        scene.setFastLayerVisible(1, false);
+    } else {
+        auto *hidden = new QCADCellItem(40, 40, 1, 0, CellType::OutputCell, "in0");
+        scene.addItem(hidden);
+        hidden->setVisible(false);
+    }
+    QStringList names;
+    QObject::connect(&scene, &QCADScene::cellItemInserted, [&](QCADCellItem *cell) {
+        names << cell->IOName;
+        if (fast) {
+            assert(scene.insertFastCell(cell, 0));
+        } else {
+            scene.addItem(cell);
+        }
+    });
+    scene.setEditMode(EditMode::Insert);
+    for (const auto type : {CellType::InputCell, CellType::OutputCell, CellType::InputCell, CellType::OutputCell}) {
+        scene.setItemType(type);
+        QGraphicsSceneMouseEvent event(QEvent::GraphicsSceneMousePress);
+        event.setScenePos({100.0 + names.size() * 100, 100});
+        event.setButton(Qt::LeftButton);
+        event.setButtons(Qt::LeftButton);
+        QApplication::sendEvent(&scene, &event);
+    }
+    assert(names == QStringList({"in1", "out0", "in2", "out1"}));
+}
+
+void checkPortsAndGraphics(const QString &path)
+{
+    MainWindow editor;
+    editor.disableStartupRestore();
+    editor.resize(1200, 760);
+    editor.show();
+    editor.enterManualDesign();
+    assert(QMetaObject::invokeMethod(&editor, "slotAddLayer"));
+    editor.layerComboBox->setCurrentIndex(0);
+    auto *scene = editor.scene;
+    scene->beginFastRenderBuild(2);
+    scene->addFastCell(100, 100, 0, 0, CellType::FixedCell_0);
+    scene->addFastCell(200, 100, 0, 1, CellType::FixedCell_1);
+    scene->addFastCell(300, 100, 0, 2, CellType::OutputCell, "probe");
+    scene->addFastCell(400, 100, 0, 3, CellType::InputCell, "probe_2");
+    scene->addFastCell(500, 100, 1, 0, CellType::OutputCell, "probe_1");
+    scene->finalizeFastRenderBuild();
+    editor.refreshInputNames();
+    editor.pushUndoSnapshot();
+    editor.selectModeButton->click();
+    editor.view->setFocus();
+    QApplication::processEvents();
+
+    auto *output = qgraphicsitem_cast<QCADCellItem *>(scene->itemAt(300, 100, QTransform()));
+    assert(output);
+    for (const QString name : {"   ", "probe_1", "  probe_2 "}) {
+        QTimer::singleShot(0, [name] {
+            auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+            assert(dialog);
+            dialog->setTextValue(name);
+            dialog->accept();
+        });
+        QGraphicsSceneMouseEvent rename(QEvent::GraphicsSceneMouseDoubleClick);
+        rename.setButton(Qt::LeftButton);
+        rename.setScenePos(output->pos());
+        scene->sendEvent(output, &rename);
+        assert(output->IOName == "probe" && scene->fastCellsByLayer().first().at(2).name == "probe");
+    }
+
+    // Changing the active layer must not drop fixed polarization labels.
+    // Selection is visible on the canvas and must survive a clean export.
+    const auto checkSvg = [&] {
+        QFile svg(path + ".svg");
+        assert(editor.exportCellLevelLayout(svg.fileName()) && svg.open(QIODevice::ReadOnly));
+        const auto xml = svg.readAll();
+        assert(!xml.contains("#ff0000"));
+        assert(xml.contains(">-1.00</text>") && xml.contains(">1.00</text>"));
+    };
+    const auto render = [&] {
+        QImage image(1200, 80, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        scene->renderForExport(&painter, image.rect(), scene->exportContentBounds());
+        painter.end();
+        return image;
+    };
+    scene->selectFastCells(0, 0);
+    checkSvg();
+    const auto selected = render();
+    assert(scene->selectedItems().size() == 4);
+    editor.layerComboBox->setCurrentIndex(1);
+    checkSvg();
+    assert(render() == selected);
+    editor.layerComboBox->setCurrentIndex(0);
+
+    // The hidden layer reserves probe_1 and the clipboard reserves probe_2.
+    editor.layerComboBox->GetItem(1)->setCheckState(Qt::Unchecked);
+    assert(QMetaObject::invokeMethod(editor.layerComboBox, "slotVisible", Q_ARG(int, 1)));
+    scene->selectFastCells(0, 2);
+    click(&editor, "editCopy");
+    click(&editor, "editPaste");
+    const auto checkPorts = [&] {
+        const auto &cells = scene->fastCellsByLayer().first();
+        assert(cells.size() == 6 && cells.at(4).name == "probe_3" && cells.at(5).name == "probe_2_1");
+    };
+    checkPorts();
+    click(&editor, "editUndo");
+    assert(scene->fastCellsByLayer().first().size() == 4);
+    click(&editor, "editRedo");
+    checkPorts();
+    QTimer::singleShot(0, [path] {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        assert(dialog);
+        dialog->selectFile(path);
+        QMetaObject::invokeMethod(dialog, "accept");
+    });
+    bool saved = false;
+    assert(QMetaObject::invokeMethod(&editor, "slotSaveAs", Q_RETURN_ARG(bool, saved)) && saved);
+    assert(editor.loadFile(path, false) && !scene->usesFastCells());
+    checkSvg();
+    auto *pasted = qgraphicsitem_cast<QCADCellItem *>(editor.layers.first().at(4));
+    assert(pasted && pasted->IOName == "probe_3");
+    pasted->setSelected(true);
+    click(&editor, "editCopy");
+    click(&editor, "editPaste");
+    const auto *again = qgraphicsitem_cast<QCADCellItem *>(editor.layers.first().last());
+    assert(again && again->IOName == "probe_3_1");
+}
+
+void checkPhasePaste(bool fast)
+{
+    MainWindow editor;
+    editor.disableStartupRestore();
+    editor.resize(1200, 760);
+    editor.show();
+    editor.enterManualDesign();
+    auto *scene = editor.scene;
+    const QVector<QCADScene::ClockRegionRecord> zones{{40, 40, 3}, {140, 40, 1}, {40, 140, 3}, {140, 240, 1}};
+    // Same-phase source, manual override, missing destination, missing source.
+    const int y[] = {0, 20, 100, 200};
+    const int source[] = {3, 2, 3, 2};
+    const int expected[] = {1, 2, 3, 2};
+    if (fast) {
+        scene->beginFastRenderBuild(1);
+        for (int i = 0; i < 4; ++i) scene->addFastCell(80, y[i], 0, source[i], CellType::NormalCell);
+        scene->replaceFastClockRegions(zones);
+        scene->finalizeFastRenderBuild();
+    } else {
+        scene->restoreClockRegions(zones);
+        for (int i = 0; i < 4; ++i) scene->cellItemInserted(new QCADCellItem(80, y[i], 0, source[i]));
+    }
+    editor.pushUndoSnapshot();
+    editor.selectModeButton->click();
+    editor.view->setFocus();
+    QApplication::processEvents();
+    if (fast) scene->selectFastCells(0, 0);
+    else for (auto *item : editor.layers.first()) item->setSelected(true);
+    assert(scene->selectedItems().size() == 4);
+    click(&editor, "editCopy");
+    scene->setClockGridVisible(false);
+    // On a tiled destination, an insertion tool must not prevent the pasted
+    // group from becoming the current selection.
+    const auto priorLimit = qgetenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT");
+    if (fast) qputenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT", "1");
+    editor.insertModeButton->click();
+    assert(editor.insertModeButton->isChecked() && scene->selectedItems().isEmpty());
+    click(&editor, "editPaste");
+    assert(editor.selectModeButton->isChecked() && scene->selectedItems().size() == 4);
+    if (priorLimit.isNull()) qunsetenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT");
+    else qputenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT", priorLimit);
+    const auto check = [&] {
+        for (int i = 0; i < 4; ++i) {
+            if (fast) {
+                const auto &cell = scene->fastCellsByLayer().first().at(4 + i);
+                assert(cell.center() == QPointF(100, y[i] + GRID_SIZE) && cell.phase == expected[i]);
+            } else {
+                const auto *cell = qgraphicsitem_cast<QCADCellItem *>(editor.layers.first().at(4 + i));
+                assert(cell && cell->pos() == QPointF(100, y[i] + GRID_SIZE) && simon::timezone(*cell) == expected[i]);
+            }
+        }
+    };
+    check();
+    click(&editor, "editUndo");
+    assert((fast ? fastCount(&editor) : editor.layers.first().size()) == 4);
+    click(&editor, "editRedo");
+    check();
+}
+
+void checkSparseRendering()
+{
+    const auto previousCells = qgetenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT");
+    const auto previousClocks = qgetenv("IFCN_FAST_CLOCK_OVERLAY_ITEM_LIMIT");
+    qputenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT", "1");
+    qputenv("IFCN_FAST_CLOCK_OVERLAY_ITEM_LIMIT", "1");
+    QCADScene scene;
+    scene.beginFastRenderBuild(1);
+    for (int xy : {-999999960, 1000000040}) {
+        scene.addFastCell(xy, xy, 0, 2, CellType::NormalCell);
+        scene.addFastClock(xy, xy, 2);
+    }
+    scene.finalizeFastRenderBuild();
+    assert(scene.items().isEmpty());
+    // Only two of more than six trillion bins are occupied. Both the
+    // overview and export paths must finish without scanning empty space.
+    const auto bounds = scene.fastRenderBounds();
+    QImage frame(400, 400, QImage::Format_ARGB32_Premultiplied);
+    QPainter painter(&frame);
+    scene.render(&painter, {}, bounds);
+    scene.renderForExport(&painter, {}, bounds);
+    // A clipped view spanning more bins than the entire index exercises
+    // decoding a negative bin key, including the clock and the cell body.
+    scene.render(&painter, {}, QRectF(-1000000960, -1000000960, 2000, 2000));
+    painter.end();
+    assert(frame.pixelColor(206, 200) != QColor(Qt::white));
+    assert(frame.pixelColor(200, 200) != frame.pixelColor(206, 200));
+    int count = 0;
+    scene.visitTileCells(bounds, [&](const auto &) { ++count; });
+    assert(count == 2);
+    scene.selectTiledCells(bounds);
+    assert(scene.selectedItems().size() == 2);
+    if (previousCells.isNull()) qunsetenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT");
+    else qputenv("IFCN_FAST_INTERACTIVE_LAYER_CELL_LIMIT", previousCells);
+    if (previousClocks.isNull()) qunsetenv("IFCN_FAST_CLOCK_OVERLAY_ITEM_LIMIT");
+    else qputenv("IFCN_FAST_CLOCK_OVERLAY_ITEM_LIMIT", previousClocks);
+}
+
+void checkSparseClockPreset()
+{
+    QCADScene scene;
+    scene.beginFastRenderBuild(2);
+    scene.addFastCell(1000000140, 240, 0, 0, CellType::NormalCell);
+    scene.addFastCell(-60, 9040, 1, 0, CellType::NormalCell);
+    scene.addFastClock(40, 12840, 3);
+    scene.setFastLayerVisible(1, false);
+    scene.finalizeFastRenderBuild();
+    int phases[4][4];
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) phases[y][x] = (x + y) % 4;
+    assert(scene.countClockSchemePhaseChanges(phases) == 2);
+    assert(scene.placeClockScheme(phases));
+    // Only two occupied zones and one empty pre-existing zone extend the sheet.
+    const auto regions = scene.clockRegions();
+    assert(regions.size() == (SCENE_WIDTH / CLOCK_SCHEME_SIZE_5) * (SCENE_HEIGHT / CLOCK_SCHEME_SIZE_5) + 3);
+    assert(!scene.placeClockScheme(phases));
+    assert(scene.syncCellPhasesToZones() == 2);
+    assert(scene.fastCellsByLayer()[0].first().phase == 3);
+    assert(scene.fastCellsByLayer()[1].first().phase == 1);
+    assert(scene.countClockSchemePhaseChanges(phases) == 0);
+    QCADScene edge;
+    edge.beginFastRenderBuild(1);
+    edge.addFastCell(std::numeric_limits<int>::min(), std::numeric_limits<int>::max(),
+                     0, 0, CellType::NormalCell);
+    edge.addFastCell(std::numeric_limits<int>::min() + 48, std::numeric_limits<int>::max(),
+                     0, 0, CellType::NormalCell);
+    edge.finalizeFastRenderBuild();
+    const auto expected = edge.countClockSchemePhaseChanges(phases);
+    assert(expected == 1);
+    assert(edge.placeClockScheme(phases) && edge.syncCellPhasesToZones() == expected);
+    assert(edge.countClockSchemePhaseChanges(phases) == 0);
+}
+
+void checkLayeredReload(const QString &path, bool large)
+{
+    MainWindow editor;
+    editor.disableStartupRestore();
+    editor.resize(1200, 760);
+    editor.show();
+    editor.enterManualDesign();
+    for (int i = 1; i < 3; ++i) assert(QMetaObject::invokeMethod(&editor, "slotAddLayer"));
+    auto *scene = editor.scene;
+    auto *view = editor.view;
+    const QPoint site(100, 100);
+    const CellType types[]{CellType::NormalCell, CellType::VerticalCell, CellType::CrossoverCell};
+    const auto wire = qca_tile::sites(qca_tile::Kind::Wire);
+    scene->beginFastRenderBuild(3);
+    for (int i = 0; i < 3; ++i) scene->addFastCell(site.x(), site.y(), i, i, types[i]);
+    if (large) {
+        for (int i = 0; i < 20000; ++i)
+            scene->addFastCell(400 + i % 200 * GRID_SIZE, 400 + i / 200 * GRID_SIZE, 0, 0, types[0]);
+        // A third-party edit can leave a declaration behind after moving a
+        // wire off-grid. Only the exact wire should be restored.
+        for (int x : {5040, 5240}) {
+            for (const auto &part : wire) {
+                const QPointF pos = QPointF(x == 5040 ? x : x + 0.125, 40) + part.offset * GRID_SIZE;
+                QCADCellItem item(pos.x(), pos.y(), 0, 0, part.type);
+                scene->addFastCell(QCADScene::FastCellRecord::fromItem(item, pos, 0));
+            }
+            scene->declaredTiles.insert({0, x, 40}, {qca_tile::Kind::Wire});
+        }
+        simon::QCACell probe;
+        probe.x = 160.125;
+        probe.y = 160.375;
+        probe.width = 17.625;
+        probe.function = simon::FCNCellFunction::INPUT;
+        probe.name = "probe";
+        probe.dots = {{{164.75, 156, 4.25}, {164.75, 165}, {156, 165}, {156, 156}}};
+        scene->addFastCell(QCADScene::FastCellRecord::fromItem(QCADCellItem(probe), {probe.x, probe.y}, 0));
+        scene->addFastCell(12540, 10040, 1, 0, CellType::NormalCell);
+        scene->addFastClock(15440, 10440, 3);
+    }
+    scene->finalizeFastRenderBuild();
+    QTimer::singleShot(0, [path] {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        assert(dialog);
+        dialog->selectFile(path);
+        QMetaObject::invokeMethod(dialog, "accept");
+    });
+    bool saved = false;
+    assert(QMetaObject::invokeMethod(&editor, "slotSaveAs", Q_RETURN_ARG(bool, saved)) && saved);
+    bool processedEvents = false;
+    if (large) QTimer::singleShot(0, &editor, [&] {
+        processedEvents = true;
+        assert(!editor.loadFile(path, false)); // Reject a second load during parsing.
+    });
+    assert(editor.loadFile(path, false));
+    assert(processedEvents == large && scene->usesFastCells() == large);
+    editor.selectModeButton->click();
+    view->setPreviewMode(PreviewMode::Cells);
+    view->setCanvasScale(1.0, view->viewport()->rect().center());
+    view->centerOn(site);
+    QApplication::processEvents();
+    if (large) {
+        const int count = 20005 + 2 * wire.size();
+        assert(scene->items().size() <= 1 && fastCount(&editor) == count);
+        assert(scene->declaredTiles.size() == 1 && scene->declaredTiles.contains({0, 5040, 40}));
+        assert(scene->clockRegions().size() == 1 && scene->clockRegions().first().phase == 3);
+        const auto &probe = scene->fastCellsByLayer().first().last();
+        assert(probe.name == "probe" && probe.type == CellType::InputCell);
+        assert(probe.center() == QPointF(160.125, 160.375) && probe.details && probe.details->importedCell);
+        const auto &model = *probe.details->importedCell;
+        assert(model.width == 17.625 && model.dots[0].diameter == 4.25 && model.dots[0].x == 4.625);
+        QFile malformed(path + ".broken.qca");
+        assert(malformed.open(QIODevice::WriteOnly) && malformed.resize(9 * 1024 * 1024));
+        malformed.close();
+        assert(!editor.loadFile(malformed.fileName(), false));
+        assert(editor.currentFilePath() == path && fastCount(&editor) == count && !editor.isWindowModified());
+    }
+
+    const auto gesture = [&](QPoint from, QPoint to) {
+        const auto send = [&](QEvent::Type type, QPoint point, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            const auto pos = view->mapFromScene(point);
+            QMouseEvent event(type, pos, view->viewport()->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(view->viewport(), &event);
+        };
+        send(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        if (to != from) send(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        QApplication::processEvents();
+        const auto selected = scene->selectedItems();
+        const int active = editor.layerComboBox->currentIndex();
+        assert(selected.size() == 1 && selected.first()->zValue() == active);
+        const auto *cell = qgraphicsitem_cast<QCADCellItem *>(selected.first());
+        assert(cell && cell->getCellType() == types[active] && simon::timezone(*cell) == active);
+    };
+    for (int i : {0, 1, 2, 0}) {
+        editor.layerComboBox->setCurrentIndex(i);
+        gesture(site, site);
+        // All three cells share a center. The active one must remain visibly
+        // selected even when opaque cells on other layers cover it.
+        const QRect area(view->mapFromScene(site) - QPoint(10, 10), QSize(21, 21));
+        const auto frame = view->viewport()->grab(area).toImage();
+        int red = 0;
+        for (int y = 0; y < frame.height(); ++y)
+            for (int x = 0; x < frame.width(); ++x) {
+                const auto color = frame.pixelColor(x, y);
+                if (color.red() > 245 && color.green() < 60 && color.blue() < 60) ++red;
+            }
+        assert(red > 0);
+        const auto selected = scene->selectedItems();
+        const int other = (i + 1) % 3;
+        for (auto state : {Qt::Unchecked, Qt::Checked}) {
+            editor.layerComboBox->GetItem(other)->setCheckState(state);
+            assert(QMetaObject::invokeMethod(editor.layerComboBox, "slotVisible", Q_ARG(int, other)));
+            assert(scene->selectedItems() == selected && action(&editor, "editDelete")->isEnabled());
+        }
+    }
+    const auto occupied = [&](int layer) {
+        if (large) return scene->isFastCellOccupied(layer, site.x(), site.y());
+        return !editor.layers[layer].isEmpty() && editor.layers[layer].first()->pos() == site;
+    };
+    scene->clearSelection();
+    gesture(site - QPoint(25, 25), site + QPoint(25, 25));
+    click(&editor, "editDelete");
+    assert(!occupied(0) && occupied(1) && occupied(2));
+    click(&editor, "editUndo");
+    assert(occupied(0) && occupied(1) && occupied(2));
+    gesture(site, site + QPoint(GRID_SIZE, 0));
+    assert(!occupied(0) && occupied(1) && occupied(2));
+
+    // Layer visibility and activation changed after the last design edit.
+    // Deleting the active middle layer must not lose that view on undo.
+    auto *combo = editor.layerComboBox;
+    combo->setCurrentIndex(1);
+    combo->GetItem(2)->setCheckState(Qt::Unchecked);
+    assert(QMetaObject::invokeMethod(combo, "slotVisible", Q_ARG(int, 2)));
+    action(&editor, "deleteCellLayer")->trigger();
+    for (int i = 0; i < 2; ++i) {
+        assert(editor.layers.size() == 2 && !scene->isFastLayerVisible(1));
+        click(&editor, "editUndo");
+        assert(editor.layers.size() == 3 && combo->currentIndex() == 1);
+        assert(occupied(1) && occupied(2) && scene->isFastLayerVisible(1));
+        assert(combo->GetItem(2)->checkState() == Qt::Unchecked && !scene->isFastLayerVisible(2));
+        if (!large) assert(!editor.layers.at(2).first()->isVisible());
+        gesture(site, site);
+        if (!i) click(&editor, "editRedo");
+    }
+    combo->setCurrentIndex(0);
+    combo->GetItem(2)->setCheckState(Qt::Checked);
+    assert(QMetaObject::invokeMethod(combo, "slotVisible", Q_ARG(int, 2)));
+
+    if (large) {
+        // The preset should retain the off-sheet clock and also cover the
+        // previously unclocked remote cell on the hidden layer.
+        editor.layerComboBox->GetItem(1)->setCheckState(Qt::Unchecked);
+        assert(QMetaObject::invokeMethod(editor.layerComboBox, "slotVisible", Q_ARG(int, 1)));
+        int phases[4][4];
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) phases[y][x] = (x + y) % 4;
+        const int changes = scene->countClockSchemePhaseChanges(phases);
+        assert(changes > 0 && scene->placeClockScheme(phases));
+        assert(scene->syncCellPhasesToZones() == changes);
+        const auto remotePhase = [&] { return scene->fastCellsByLayer().at(1).last().phase; };
+        const auto checkPreset = [&] {
+            assert(remotePhase() == 1 && scene->countClockSchemePhaseChanges(phases) == 0);
+            const auto regions = scene->clockRegions();
+            assert(regions.last().x == 15440 && regions.last().y == 10440 && regions.last().phase == 2);
+        };
+        checkPreset();
+        click(&editor, "editUndo");
+        assert(remotePhase() == 0 && scene->clockRegions().size() == 1);
+        click(&editor, "editRedo");
+        checkPreset();
+        assert(QMetaObject::invokeMethod(&editor, "slotSave", Q_RETURN_ARG(bool, saved)) && saved);
+        assert(editor.loadFile(path, false));
+        checkPreset();
+    }
+}
 }
 
 int main(int argc, char **argv)
@@ -631,6 +1159,12 @@ int main(int argc, char **argv)
     checkImmediatePlacement();
     checkPlacementLog();
     checkFastInsertLimit();
+    checkSparseClockPreset();
+    checkSparseRendering();
+    checkCrossingPaintOrder(false);
+    checkCrossingPaintOrder(true);
+    checkPortInsertion(false);
+    checkPortInsertion(true);
     TabbedMainWindow host(TabbedMainWindow::InitialPage::FCN);
     auto *editor = host.findChild<MainWindow *>();
     editor->disableStartupRestore();
@@ -824,6 +1358,9 @@ int main(int argc, char **argv)
     assert(count == original + 3 && editor->layers[0].size() == 3);
     checkCustomCellPaste(host, loaded, mapped, file);
     checkContinuousInsert();
+    checkPhasePaste(false);
+    checkPhasePaste(true);
+    checkPortsAndGraphics(dir.filePath("ports.qca"));
     MainWindow workspaceEditor;
     workspaceEditor.disableStartupRestore();
     workspaceEditor.resize(1360, 830);
@@ -832,4 +1369,7 @@ int main(int argc, char **argv)
     app.processEvents();
     checkPhaseSelection(&workspaceEditor);
     checkWorkspaceScreenshot(&workspaceEditor, dir);
+    checkLayeredReload(dir.filePath("small-layers.qca"), false);
+    checkStandaloneOpen(dir.filePath("small-layers.qca"));
+    checkLayeredReload(dir.filePath("large-layers.qca"), true);
 }

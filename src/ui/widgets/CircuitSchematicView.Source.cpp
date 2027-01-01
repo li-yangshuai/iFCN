@@ -100,8 +100,15 @@ bool CircuitSchematicView::previewSource(const QString &text, bool submitted)
         };
         for (const auto &name : module.inputs) dag.addNode(name, "input");
         for (const auto &assignment : module.assignments) {
-            // Nested XOR lowering expands both operand expressions at each step.
-            if (std::count(assignment.second.begin(), assignment.second.end(), '^') > 10) return false;
+            // Retain the preview's per-assignment XOR budget after parsing.
+            std::vector<Expression> pending{assignment.second};
+            int xorCount = 0;
+            while (!pending.empty()) {
+                const auto term = pending.back();
+                pending.pop_back();
+                if (term->kind == ExpressionKind::Xor && ++xorCount > 10) return false;
+                pending.insert(pending.end(), term->operands.begin(), term->operands.end());
+            }
             lowerScalarAssignment(assignment.first, assignment.second, dag);
             if (nodes.size() > maxNodes) return false;
         }

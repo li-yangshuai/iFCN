@@ -32,6 +32,8 @@ The comparison checks both CSV files and every selected layout byte for byte. It
 
 The original input manifest and `inputs/build.sha256` describe the paper run before refactoring. For scripts that pin the old parser by its full file hash, use the pre-refactor iFCN revision `15bde2d`. The new runner imports the parser directly.
 
+The [coverage manifest](inputs/coverage.csv) retains the original SHA-256 of `benchmarks/TOY/xor2.v` at revision `85aa2a6` (`a609d8a0cfc61fb3d9e0c5c545009994ee3ec795a533ac3786d8a523d3ed80bf`). The current file (`83f8a5bb72512bf03fef78b22937aab8a786d5472c5efee71fdfe80d51651c55`) changes only the module header from `in0, in1` to `a, b` to match the input declarations. The full runner reuses the archived result for this standard case and reparses only the ten node-limit cases.
+
 ## Algorithm and limits
 
 * `parse.py` calls `parse_sparse_circuit` and `make_rank_seed`. It retains the desktop parser's port and topology checks while skipping dense track assignment. The sparse limit is 1,000,000 nodes. The largest tested netlist has 580,667 nodes. Primary inputs occupy opposite prefixes.

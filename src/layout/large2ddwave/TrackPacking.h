@@ -48,7 +48,7 @@ inline void Optimizer::prepareIntervals()
     }
 }
 
-inline double Optimizer::pack()
+inline double Optimizer::pack(double wireWeight, double crossingWeight)
 {
     prepareIntervals();
     for (int a : {0, 1}) {
@@ -123,7 +123,7 @@ inline double Optimizer::pack()
             area *= extent;
         }
         if (!redo)
-            return std::fma(0.67, state.crossings, std::fma(0.24, wire, area));
+            return std::fma(crossingWeight, state.crossings, std::fma(wireWeight, wire, area));
     }
     throw std::logic_error("input synchronization failed");
 }

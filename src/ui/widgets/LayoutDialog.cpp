@@ -75,7 +75,7 @@ QString description(LayoutMethod method)
                            "It places gates in layers, routes right and down, then removes spare rows and columns.");
     case LayoutMethod::Large2DDWave:
         return QObject::tr("Build an initial layout with aligned inputs. "
-                           "Then choose area, crossings or a balance of both in Layout Info.");
+                           "In Layout Info, choose Crossings first, Area first, Balanced or High Quality (SA).");
     case LayoutMethod::Heuristic:
         return QObject::tr("A genetic algorithm places gates on the selected clock grid. A* routes the connections.");
     case LayoutMethod::MultiAgent:
@@ -293,19 +293,19 @@ LayoutDialog::LayoutDialog(const LayoutOptions &initial, bool hasEditorSource,
         source->addItem(name.isEmpty() ? tr("Current editor") : tr("Current editor · %1").arg(name));
         source->setItemData(0, tr("Use current text, including unsaved changes"), Qt::ToolTipRole);
     } else {
-        source->addItem(tr("Choose a .v file…"));
+        source->addItem(tr("Choose a Verilog file…"));
     }
     source->setEnabled(hasEditor);
     input->addWidget(source, 1);
     auto *browse = new QPushButton(tr("Choose File…"), this);
-    browse->setToolTip(tr("Select a Verilog file (.v) for placement and routing."));
+    browse->setToolTip(tr("Select a Verilog file (.v or .sv) for placement and routing."));
     browse->setAutoDefault(false);
     input->addWidget(browse);
     outer->addLayout(input);
     connect(browse, &QPushButton::clicked, this, [this, editorPath, hasEditorSource] {
         const auto path = QFileDialog::getOpenFileName(this, tr("Open Verilog"),
             QFileInfo(selectedFile().isEmpty() ? editorPath : selectedFile()).absolutePath(),
-            tr("Verilog source (*.v)"));
+            tr("Verilog source (*.v *.sv)"));
         if (path.isEmpty()) return;
         const int index = hasEditorSource ? 1 : 0;
         if (source->count() == index) source->addItem(QString());
